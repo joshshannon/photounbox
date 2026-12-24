@@ -1,0 +1,188 @@
+"""End-to-end tests for multi-part zips, album dedupe, disk space check, dry-run, and Drive cleanup."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from gphotos_takeout_sync.config import AccountConfig, AppConfig
+from gphotos_takeout_sync.drive_fetcher import (
+    ExportBatch,
+    RcloneDriveFetcher,
+    RemoteZipFile,
+    discover_local_inbox_batches,
+)
+from gphotos_takeout_sync.extractor import (
+    InsufficientDiskSpaceError,
+    check_staging_disk_space,
+)
+from gphotos_takeout_sync.pipeline import SyncPipeline
+
+from conftest import make_takeout_json, save_image, write_zip
+
+
+def test_multipart_zip_splits_photo_and_json_plus_album_duplicate(
+    app_config: AppConfig, tmp_path: Path
+) -> None:
+    """Photo in part 001 and JSON in part 002 must match cleanly; duplicate copy in an
+    album folder must be ignored so only one copy ends up in /photos."""
+    ts = int(datetime(2024, 5, 20, 17, 0, 0, tzinfo=timezone.utc).timestamp())  # 13:00:00 EDT
+    img_bytes = save_image(tmp_path / "split.jpg", width=640, height=480, seed=77).read_bytes()
+
+    batch_dir = app_config.staging_dir / "account_a"
+    # Part 1 holds the photo (in both Photos from 2024 AND an album folder)
+    write_zip(
+        batch_dir / "takeout-20260501T080000Z-001.zip",
+        {
+            "Takeout/Google Photos/Photos from 2024/IMG_SPLIT.jpg": img_bytes,
+            "Takeout/Google Photos/Summer Vacation/IMG_SPLIT.jpg": img_bytes,
+        },
+    )
+    # Part 2 holds the JSON sidecar!
+    write_zip(
+        batch_dir / "takeout-20260501T080000Z-002.zip",
+        {
+            "Takeout/Google Photos/Photos from 2024/IMG_SPLIT.jpg.supplemental-metadata.json": make_takeout_json(
+                title="IMG_SPLIT.jpg",
+                taken_ts=ts,
+                geo=(40.7128, -74.0060, 10.0),
+            ),
+        },
+    )
+
+    pipeline = SyncPipeline(app_config)
+    summary = pipeline.run(local_only=True)
+
+    acc = summary.accounts["account_a"]
+    assert acc.errors == 0
+    assert acc.total_files == 2
+    assert acc.new_imported == 1
+    assert acc.exact_dupes_skipped_same_account == 1
+    assert acc.gps_written == 1
+
+    photos = list((app_config.photos_dir / "2024" / "05").glob("*.jpg"))
+    assert len(photos) == 1
+    assert photos[0].name == "2024-05-20_13-00-00_IMG_SPLIT.jpg"
+
+    # Staged zips cleaned up after successful batch
+    assert not list(app_config.staging_dir.rglob("*.zip"))
+
+
+def test_incomplete_multipart_batch_is_deferred(tmp_path: Path) -> None:
+    """If part 001 and part 003 exist without part 002, batch must be skipped safely."""
+    staging = tmp_path / "staging"
+    write_zip(staging / "account_a" / "takeout-20260501T080000Z-001.zip", {"a.txt": "1"})
+    write_zip(staging / "account_a" / "takeout-20260501T080000Z-003.zip", {"c.txt": "3"})
+
+    batches = discover_local_inbox_batches(staging)
+    assert batches == []
+
+
+def test_insufficient_disk_space_fails_gracefully(tmp_path: Path) -> None:
+    zpath = write_zip(tmp_path / "big.zip", {"data.bin": b"A" * 50_000})
+    fake_usage = type("Usage", (), {"total": 1000, "used": 950, "free": 50})()
+    with patch("gphotos_takeout_sync.extractor.shutil.disk_usage", return_value=fake_usage):
+        with pytest.raises(InsufficientDiskSpaceError, match="Insufficient disk space"):
+            check_staging_disk_space([zpath], tmp_path)
+
+
+def test_dry_run_makes_zero_filesystem_or_db_mutations(
+    app_config: AppConfig, tmp_path: Path
+) -> None:
+    app_config.dry_run = True
+    img_bytes = save_image(tmp_path / "dry.jpg", seed=9).read_bytes()
+    zpath = write_zip(
+        app_config.staging_dir / "takeout-20260601T000000Z-001.zip",
+        {
+            "Takeout/Google Photos/Photos from 2024/IMG_DRY.jpg": img_bytes,
+            "Takeout/Google Photos/Photos from 2024/IMG_DRY.jpg.json": make_takeout_json(
+                title="IMG_DRY.jpg", taken_ts=1718454600
+            ),
+        },
+    )
+
+    pipeline = SyncPipeline(app_config)
+    summary = pipeline.run(local_only=True)
+
+    assert summary.accounts["local"].new_imported == 1
+    assert summary.total_errors == 0
+    # Nothing created in /photos, /dupes_review, or /data/sync.db, and staging zip remains intact!
+    assert not app_config.photos_dir.exists() or not list(app_config.photos_dir.rglob("*"))
+    assert not app_config.dupes_review_dir.exists() or not list(app_config.dupes_review_dir.rglob("*"))
+    assert not app_config.db_path.exists()
+    assert zpath.exists()
+
+
+class _FakeDriveFetcher(RcloneDriveFetcher):
+    def __init__(self, config: AppConfig, zip_source: Path) -> None:
+        super().__init__(config)
+        self.zip_source = zip_source
+        self.deleted_batches: list[tuple[str, str]] = []
+
+    def list_batches(self, account: AccountConfig, *, now_utc=None) -> list[ExportBatch]:
+        return [
+            ExportBatch(
+                account=account.name,
+                batch_id="takeout-20260701T000000Z",
+                source="drive",
+                remote_account=account,
+                remote_files=[
+                    RemoteZipFile(
+                        name="takeout-20260701T000000Z-001.zip",
+                        remote_rel_path="takeout-20260701T000000Z-001.zip",
+                        size=self.zip_source.stat().st_size,
+                        mod_time=None,
+                        part_num=1,
+                    )
+                ],
+            )
+        ]
+
+    def download_batch(self, batch: ExportBatch) -> list[Path]:
+        dest = self.config.staging_dir / batch.account / batch.batch_id
+        dest.mkdir(parents=True, exist_ok=True)
+        out = dest / "takeout-20260701T000000Z-001.zip"
+        out.write_bytes(self.zip_source.read_bytes())
+        batch.local_zips = [out]
+        return [out]
+
+    def delete_remote_batch(self, batch: ExportBatch) -> None:
+        self.deleted_batches.append((batch.account, batch.batch_id))
+
+
+def test_delete_from_drive_flag_respected(app_config: AppConfig, tmp_path: Path) -> None:
+    app_config.accounts_config_path.write_text(
+        """
+accounts:
+  - name: "account_a"
+    remote: "gdrive_a"
+    path: "Takeout"
+    enabled: true
+""",
+        encoding="utf-8",
+    )
+    img_bytes = save_image(tmp_path / "drv.jpg", seed=13).read_bytes()
+    src_zip = write_zip(
+        tmp_path / "drv.zip",
+        {
+            "Takeout/Google Photos/Photos from 2024/IMG_DRV.jpg": img_bytes,
+            "Takeout/Google Photos/Photos from 2024/IMG_DRV.jpg.json": make_takeout_json(
+                title="IMG_DRV.jpg", taken_ts=1718454600
+            ),
+        },
+    )
+
+    # 1. Default DELETE_FROM_DRIVE=false -> does NOT delete remote batch
+    app_config.delete_from_drive = False
+    fetcher1 = _FakeDriveFetcher(app_config, src_zip)
+    SyncPipeline(app_config, drive_fetcher=fetcher1).run()
+    assert fetcher1.deleted_batches == []
+
+    # 2. DELETE_FROM_DRIVE=true -> deletes remote batch after zero-error run
+    app_config.delete_from_drive = True
+    fetcher2 = _FakeDriveFetcher(app_config, src_zip)
+    SyncPipeline(app_config, drive_fetcher=fetcher2).run()
+    assert fetcher2.deleted_batches == [("account_a", "takeout-20260701T000000Z")]

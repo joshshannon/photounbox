@@ -1,0 +1,41 @@
+# Secrets & personal configuration
+config/rclone.conf
+config/accounts.yaml
+rclone.conf
+accounts.yaml
+.env
+.env.*
+!.env.example
+
+# Runtime data, staging, and media directories
+data/
+staging/
+photos/
+dupes_review/
+
+# Databases & archives
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite*
+*.zip
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+dist/
+build/
+.mypy_cache/
+.ruff_cache/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db

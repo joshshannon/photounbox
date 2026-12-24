@@ -1,0 +1,825 @@
+"""End-to-end multi-account Google Photos Takeout sync pipeline."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import hashlib
+import logging
+import os
+from pathlib import Path
+import shutil
+from typing import Optional
+from zoneinfo import ZoneInfo
+
+from .config import AccountConfig, AppConfig, load_accounts
+from .dedupe_db import DedupeDB, MediaRecord
+from .drive_fetcher import (
+    DriveFetchError,
+    ExportBatch,
+    RcloneDriveFetcher,
+    discover_local_inbox_batches,
+)
+from .exif_writer import ExifToolError, ExifToolWrapper
+from .extractor import (
+    DiscoveredMedia,
+    ExtractionError,
+    InsufficientDiskSpaceError,
+    discover_media_files,
+    extract_batch_zips,
+    is_phash_eligible_image,
+)
+from .logging_utils import BatchSummary, RunSummary
+from .organizer import (
+    apply_ownership,
+    atomic_move_file,
+    cleanup_empty_dirs,
+    resolve_destination_path,
+    resolve_paired_video_path,
+    resolve_quarantine_path,
+)
+from .phash_matcher import (
+    compute_image_metrics,
+    find_best_phash_match,
+    incoming_wins_over_existing,
+)
+from .takeout_matcher import (
+    DirectoryJsonIndex,
+    TakeoutMetadata,
+    detect_edited,
+    find_sidecar_json,
+    parse_takeout_json,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def compute_sha256(file_path: Path, chunk_size: int = 1024 * 1024) -> str:
+    """Compute SHA-256 hex digest using streaming reads."""
+    digest = hashlib.sha256()
+    with open(file_path, "rb") as fh:
+        while True:
+            chunk = fh.read(chunk_size)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+@dataclass
+class _LivePairPlacement:
+    dest_dir: Path
+    stem: str
+    resolved_dt_utc: Optional[datetime]
+
+
+class SyncPipeline:
+    """Orchestrates Drive fetch, extraction, metadata merge, dedupe, organization, and cleanup."""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        *,
+        drive_fetcher: Optional[RcloneDriveFetcher] = None,
+        exiftool: Optional[ExifToolWrapper] = None,
+    ) -> None:
+        self.config = config
+        self.drive_fetcher = drive_fetcher or RcloneDriveFetcher(config)
+        self.exiftool = exiftool or ExifToolWrapper()
+        self.tz: ZoneInfo = config.get_zoneinfo()
+
+    def run(
+        self,
+        *,
+        account_filter: Optional[str] = None,
+        local_only: bool = False,
+    ) -> RunSummary:
+        """Run one complete sync pass across all enabled accounts + local staging inbox."""
+        summary = RunSummary()
+
+        if not self.config.dry_run:
+            self.config.data_dir.mkdir(parents=True, exist_ok=True)
+            self.config.photos_dir.mkdir(parents=True, exist_ok=True)
+            self.config.dupes_review_dir.mkdir(parents=True, exist_ok=True)
+            self.config.staging_dir.mkdir(parents=True, exist_ok=True)
+
+        # In dry-run mode, never create or mutate /data/sync.db if it doesn't exist;
+        # if it does exist, open it read-only in effect (we never call write methods in dry-run).
+        db: Optional[DedupeDB] = None
+        if not self.config.dry_run or self.config.db_path.exists():
+            db = DedupeDB(self.config.db_path)
+
+        # In-run state ensures DRY_RUN accurately tracks intra-run exact & pHash dupes
+        # without mutating SQLite or disk.
+        seen_hashes_in_run: dict[str, str] = {}  # raw_sha256 -> source_account
+        dry_run_phash_records: list[MediaRecord] = []
+        reserved_photo_paths: set[Path] = set()
+        reserved_quarantine_paths: set[Path] = set()
+        processed_drive_keys: set[tuple[str, str]] = set()
+
+        try:
+            # 1. Process configured Google Drive accounts (with per-account failure isolation)
+            if not local_only:
+                accounts = self._load_filtered_accounts(account_filter)
+                for account in accounts:
+                    acc_summary = summary.get_or_create_account(account.name)
+                    try:
+                        batches = self.drive_fetcher.list_batches(account)
+                    except (DriveFetchError, Exception) as exc:
+                        logger.error(
+                            "Account %s failed while listing Drive exports (isolated; continuing others): %s",
+                            account.name,
+                            exc,
+                        )
+                        acc_summary.errors += 1
+                        acc_summary.failed_reason = str(exc)
+                        acc_summary.log(logger, dry_run=self.config.dry_run)
+                        continue
+
+                    if not batches:
+                        logger.info("No ready Drive export batches for account %s", account.name)
+
+                    for batch in batches:
+                        processed_drive_keys.add((batch.account, batch.batch_id))
+                        batch_summary = self._process_batch(
+                            batch,
+                            db=db,
+                            seen_hashes_in_run=seen_hashes_in_run,
+                            dry_run_phash_records=dry_run_phash_records,
+                            reserved_photo_paths=reserved_photo_paths,
+                            reserved_quarantine_paths=reserved_quarantine_paths,
+                        )
+                        acc_summary.add_batch(batch_summary)
+
+                    acc_summary.log(logger, dry_run=self.config.dry_run)
+
+            # 2. Local-inbox fallback mode: process manually dropped zips in /staging
+            local_batches = discover_local_inbox_batches(
+                self.config.staging_dir,
+                account_filter=account_filter,
+                exclude_keys=processed_drive_keys,
+            )
+            local_accounts_touched: set[str] = set()
+            for batch in local_batches:
+                acc_summary = summary.get_or_create_account(batch.account)
+                local_accounts_touched.add(batch.account)
+                batch_summary = self._process_batch(
+                    batch,
+                    db=db,
+                    seen_hashes_in_run=seen_hashes_in_run,
+                    dry_run_phash_records=dry_run_phash_records,
+                    reserved_photo_paths=reserved_photo_paths,
+                    reserved_quarantine_paths=reserved_quarantine_paths,
+                )
+                acc_summary.add_batch(batch_summary)
+
+            for acc_name in sorted(local_accounts_touched):
+                summary.accounts[acc_name].log(logger, dry_run=self.config.dry_run)
+
+        finally:
+            if db is not None:
+                db.close()
+                if not self.config.dry_run:
+                    apply_ownership(self.config.db_path, self.config.puid, self.config.pgid)
+
+        summary.log(logger, dry_run=self.config.dry_run)
+        return summary
+
+    def _load_filtered_accounts(self, account_filter: Optional[str]) -> list[AccountConfig]:
+        accounts = load_accounts(self.config.accounts_config_path)
+        selected: list[AccountConfig] = []
+        for acc in accounts:
+            if account_filter and acc.name != account_filter:
+                continue
+            if not acc.enabled:
+                logger.info("Skipping disabled account %s", acc.name)
+                continue
+            selected.append(acc)
+        return selected
+
+    def _process_batch(
+        self,
+        batch: ExportBatch,
+        *,
+        db: Optional[DedupeDB],
+        seen_hashes_in_run: dict[str, str],
+        dry_run_phash_records: list[MediaRecord],
+        reserved_photo_paths: set[Path],
+        reserved_quarantine_paths: set[Path],
+    ) -> BatchSummary:
+        batch_summary = BatchSummary(account=batch.account, batch_id=batch.batch_id)
+        work_dir = (
+            self.config.staging_dir
+            / "_work"
+            / f"{batch.account}__{batch.batch_id}"
+        )
+
+        fatal_error = False
+        try:
+            # Download ALL parts of Drive batch before extracting
+            if batch.is_from_drive:
+                self.drive_fetcher.download_batch(batch)
+
+            if not batch.local_zips:
+                logger.warning("Batch (%s, %s) has no zip files", batch.account, batch.batch_id)
+                return batch_summary
+
+            if work_dir.exists():
+                shutil.rmtree(work_dir)
+
+            extract_batch_zips(
+                batch.local_zips,
+                work_dir,
+                disk_space_multiplier=self.config.disk_space_multiplier,
+            )
+
+            discovered = discover_media_files(work_dir)
+            batch_summary.total_files = len(discovered)
+
+            # Build per-directory JSON index and Live Photo companion extension map
+            dir_indexes: dict[Path, DirectoryJsonIndex] = {}
+            pair_extensions: dict[str, list[str]] = {}
+            for item in discovered:
+                if item.live_photo_pair_key:
+                    pair_extensions.setdefault(item.live_photo_pair_key, []).append(
+                        item.path.suffix
+                    )
+
+            live_placements: dict[str, _LivePairPlacement] = {}
+
+            for item in discovered:
+                try:
+                    self._process_single_media(
+                        item,
+                        batch=batch,
+                        batch_summary=batch_summary,
+                        db=db,
+                        dir_indexes=dir_indexes,
+                        pair_extensions=pair_extensions,
+                        live_placements=live_placements,
+                        seen_hashes_in_run=seen_hashes_in_run,
+                        dry_run_phash_records=dry_run_phash_records,
+                        reserved_photo_paths=reserved_photo_paths,
+                        reserved_quarantine_paths=reserved_quarantine_paths,
+                    )
+                except Exception as exc:
+                    logger.error(
+                        "Error processing %s in (%s, %s): %s",
+                        item.path.name,
+                        batch.account,
+                        batch.batch_id,
+                        exc,
+                    )
+                    batch_summary.errors += 1
+
+        except (DriveFetchError, InsufficientDiskSpaceError, ExtractionError) as exc:
+            logger.error("Batch (%s, %s) failed: %s", batch.account, batch.batch_id, exc)
+            batch_summary.errors += 1
+            fatal_error = True
+        except Exception as exc:
+            logger.exception("Unexpected error in batch (%s, %s): %s", batch.account, batch.batch_id, exc)
+            batch_summary.errors += 1
+            fatal_error = True
+        finally:
+            if work_dir.exists():
+                shutil.rmtree(work_dir, ignore_errors=True)
+            work_root = self.config.staging_dir / "_work"
+            if work_root.exists():
+                try:
+                    work_root.rmdir()
+                except OSError:
+                    pass
+
+        batch_summary.log(logger, dry_run=self.config.dry_run)
+
+        # Safe cleanup ONLY when batch succeeded with zero errors and NOT dry-run
+        if not fatal_error and batch_summary.errors == 0:
+            if not self.config.dry_run:
+                if db is not None:
+                    db.record_batch(
+                        batch.account,
+                        batch.batch_id,
+                        "completed",
+                        batch_summary.to_dict(),
+                    )
+                self._cleanup_completed_batch(batch)
+        else:
+            if not self.config.dry_run and db is not None:
+                db.record_batch(
+                    batch.account,
+                    batch.batch_id,
+                    "failed",
+                    batch_summary.to_dict(),
+                )
+            logger.warning(
+                "Retaining staging/Drive files for (%s, %s) due to %d error(s)",
+                batch.account,
+                batch.batch_id,
+                batch_summary.errors,
+            )
+
+        return batch_summary
+
+    def _process_single_media(
+        self,
+        item: DiscoveredMedia,
+        *,
+        batch: ExportBatch,
+        batch_summary: BatchSummary,
+        db: Optional[DedupeDB],
+        dir_indexes: dict[Path, DirectoryJsonIndex],
+        pair_extensions: dict[str, list[str]],
+        live_placements: dict[str, _LivePairPlacement],
+        seen_hashes_in_run: dict[str, str],
+        dry_run_phash_records: list[MediaRecord],
+        reserved_photo_paths: set[Path],
+        reserved_quarantine_paths: set[Path],
+    ) -> None:
+        media_path = item.path
+
+        # Stage 1: Compute raw_sha256 BEFORE exiftool touches the file
+        raw_sha256 = compute_sha256(media_path)
+
+        existing_exact = db.get_by_raw_sha256(raw_sha256) if db is not None else None
+        if existing_exact is not None:
+            if existing_exact.source_account == batch.account:
+                batch_summary.exact_dupes_skipped_same_account += 1
+            else:
+                batch_summary.exact_dupes_skipped_cross_account += 1
+
+            # If a Live Photo still was already imported earlier, let its companion video still find it
+            if (
+                item.live_photo_pair_key
+                and item.media_type == "image"
+                and existing_exact.status == "active"
+            ):
+                existing_path = Path(existing_exact.dest_path)
+                existing_dt = (
+                    datetime.fromtimestamp(existing_exact.capture_epoch, tz=timezone.utc)
+                    if existing_exact.capture_epoch is not None
+                    else None
+                )
+                live_placements[item.live_photo_pair_key] = _LivePairPlacement(
+                    dest_dir=existing_path.parent,
+                    stem=existing_path.stem,
+                    resolved_dt_utc=existing_dt,
+                )
+            logger.debug(
+                "Skipping exact duplicate %s (raw_sha256=%s, original account=%s)",
+                media_path.name,
+                raw_sha256[:12],
+                existing_exact.source_account,
+            )
+            return
+
+        if raw_sha256 in seen_hashes_in_run:
+            prior_account = seen_hashes_in_run[raw_sha256]
+            if prior_account == batch.account:
+                batch_summary.exact_dupes_skipped_same_account += 1
+            else:
+                batch_summary.exact_dupes_skipped_cross_account += 1
+            return
+
+        # Track in-run hash (prevents intra-batch / dry-run double imports)
+        seen_hashes_in_run[raw_sha256] = batch.account
+
+        is_edited, _ = detect_edited(media_path.name)
+
+        # Match Google Takeout JSON sidecar
+        parent_dir = media_path.parent
+        if parent_dir not in dir_indexes:
+            dir_indexes[parent_dir] = DirectoryJsonIndex(parent_dir)
+        json_path = find_sidecar_json(media_path, dir_index=dir_indexes[parent_dir])
+        if json_path is not None:
+            takeout_meta = parse_takeout_json(json_path)
+        else:
+            batch_summary.unmatched_json += 1
+            logger.warning(
+                "No JSON sidecar matched for %s (account=%s, batch=%s); falling back to embedded EXIF",
+                media_path.name,
+                batch.account,
+                batch.batch_id,
+            )
+            takeout_meta = TakeoutMetadata(json_path=None)
+
+        # Read existing embedded metadata BEFORE writing
+        existing_embedded = self.exiftool.read_metadata(media_path, self.tz)
+
+        # If this is a Live Photo companion video with no own timestamp, inherit paired still's timestamp
+        taken_epoch = takeout_meta.taken_timestamp
+        if (
+            taken_epoch is None
+            and existing_embedded.capture_dt_utc is None
+            and item.live_photo_pair_key
+            and item.media_type == "video"
+            and item.live_photo_pair_key in live_placements
+        ):
+            paired_dt = live_placements[item.live_photo_pair_key].resolved_dt_utc
+            if paired_dt is not None:
+                taken_epoch = int(paired_dt.timestamp())
+
+        # Merge metadata into extracted working copy via exiftool
+        try:
+            write_res = self.exiftool.apply_metadata(
+                media_path,
+                taken_epoch_utc=taken_epoch,
+                gps=takeout_meta.gps,
+                description=takeout_meta.description,
+                existing=existing_embedded,
+                tz=self.tz,
+            )
+        except ExifToolError as exc:
+            # Non-fatal per-file exiftool quirk (e.g. misnamed file type): log error, still preserve file
+            logger.warning("ExifTool write warning for %s: %s", media_path.name, exc)
+            batch_summary.errors += 1
+            resolved_dt = (
+                datetime.fromtimestamp(taken_epoch, tz=timezone.utc)
+                if taken_epoch is not None
+                else existing_embedded.capture_dt_utc
+            )
+            if resolved_dt is not None:
+                os.utime(media_path, (resolved_dt.timestamp(), resolved_dt.timestamp()))
+            from .exif_writer import MetadataWriteResult
+
+            write_res = MetadataWriteResult(
+                metadata_written=False,
+                gps_written=False,
+                description_written=False,
+                resolved_dt_utc=resolved_dt,
+                has_gps=existing_embedded.has_gps,
+                has_description=existing_embedded.has_description,
+            )
+
+        if write_res.metadata_written:
+            batch_summary.metadata_merged += 1
+        if write_res.gps_written:
+            batch_summary.gps_written += 1
+
+        resolved_dt_utc = write_res.resolved_dt_utc
+        capture_epoch = int(resolved_dt_utc.timestamp()) if resolved_dt_utc is not None else None
+        capture_date_iso = resolved_dt_utc.isoformat() if resolved_dt_utc is not None else None
+        dt_local = resolved_dt_utc.astimezone(self.tz) if resolved_dt_utc is not None else None
+
+        final_sha256 = compute_sha256(media_path)
+        file_size = media_path.stat().st_size
+
+        # Compute perceptual hash + dimensions for eligible still images
+        phash_hex: Optional[str] = None
+        width = existing_embedded.width
+        height = existing_embedded.height
+        if is_phash_eligible_image(media_path):
+            metrics = compute_image_metrics(media_path)
+            if metrics is not None:
+                phash_hex = metrics.phash
+                width = metrics.width
+                height = metrics.height
+
+        # Stage 2: Perceptual image deduplication (still images only, skips -edited, date-windowed)
+        if (
+            self.config.enable_phash_dedupe
+            and is_phash_eligible_image(media_path)
+            and not is_edited
+            and phash_hex is not None
+            and capture_epoch is not None
+        ):
+            window_sec = self.config.phash_window_hours * 3600
+            candidates: list[MediaRecord] = []
+            if db is not None:
+                candidates.extend(db.find_phash_candidates(capture_epoch, window_sec))
+            if self.config.dry_run:
+                candidates.extend(
+                    r
+                    for r in dry_run_phash_records
+                    if r.status == "active"
+                    and not r.is_edited
+                    and r.phash is not None
+                    and r.capture_epoch is not None
+                    and abs(r.capture_epoch - capture_epoch) <= window_sec
+                )
+
+            match = find_best_phash_match(
+                phash_hex,
+                candidates,
+                threshold=self.config.phash_threshold,
+            )
+            if match is not None:
+                existing_rec, dist = match
+                inc_w = width or 0
+                inc_h = height or 0
+                incoming_wins = incoming_wins_over_existing(
+                    incoming_width=inc_w,
+                    incoming_height=inc_h,
+                    incoming_file_size=file_size,
+                    existing=existing_rec,
+                )
+
+                if not incoming_wins:
+                    # Existing copy wins -> rescue metadata if needed, quarantine incoming copy
+                    rescue_gps = write_res.has_gps and not existing_rec.has_gps
+                    rescue_desc = write_res.has_description and not existing_rec.has_description
+                    if (rescue_gps or rescue_desc) and not self.config.dry_run:
+                        existing_file = Path(existing_rec.dest_path)
+                        if existing_file.exists():
+                            gps_ok, desc_ok = self.exiftool.rescue_metadata(
+                                media_path,
+                                existing_file,
+                                rescue_gps=rescue_gps,
+                                rescue_description=rescue_desc,
+                                tz=self.tz,
+                            )
+                            if (gps_ok or desc_ok) and db is not None and existing_rec.id is not None:
+                                db.update_metadata_after_rescue(
+                                    existing_rec.id,
+                                    final_sha256=compute_sha256(existing_file),
+                                    file_size=existing_file.stat().st_size,
+                                    has_gps=existing_rec.has_gps or gps_ok,
+                                    has_description=existing_rec.has_description or desc_ok,
+                                )
+                                logger.info(
+                                    "Rescued metadata (gps=%s, desc=%s) from loser %s into winner %s",
+                                    gps_ok,
+                                    desc_ok,
+                                    media_path.name,
+                                    existing_file.name,
+                                )
+
+                    quarantine_path = resolve_quarantine_path(
+                        self.config.dupes_review_dir,
+                        batch.account,
+                        batch.batch_id,
+                        media_path.name,
+                        reserved_paths=reserved_quarantine_paths,
+                    )
+                    if self.config.dry_run:
+                        logger.info(
+                            "[DRY-RUN] Would quarantine pHash dupe (dist=%d) %s -> %s (winner=%s)",
+                            dist,
+                            media_path.name,
+                            quarantine_path,
+                            existing_rec.dest_path,
+                        )
+                    else:
+                        atomic_move_file(
+                            media_path,
+                            quarantine_path,
+                            root_dir=self.config.dupes_review_dir,
+                            puid=self.config.puid,
+                            pgid=self.config.pgid,
+                        )
+                        if db is not None:
+                            db.insert_media(
+                                MediaRecord(
+                                    raw_sha256=raw_sha256,
+                                    final_sha256=final_sha256,
+                                    phash=phash_hex,
+                                    width=width,
+                                    height=height,
+                                    file_size=file_size,
+                                    is_edited=is_edited,
+                                    has_gps=write_res.has_gps,
+                                    has_description=write_res.has_description,
+                                    original_filename=media_path.name,
+                                    dest_path=str(quarantine_path),
+                                    capture_date=capture_date_iso,
+                                    capture_epoch=capture_epoch,
+                                    source_account=batch.account,
+                                    export_batch_id=batch.batch_id,
+                                    processed_at=datetime.now(timezone.utc).isoformat(),
+                                    status="quarantined",
+                                    duplicate_of_id=existing_rec.id,
+                                    hamming_distance=dist,
+                                )
+                            )
+                    batch_summary.phash_dupes_quarantined += 1
+                    return
+
+                else:
+                    # Incoming copy is higher resolution / less compressed -> UPGRADE!
+                    existing_file = Path(existing_rec.dest_path)
+                    rescue_gps = existing_rec.has_gps and not write_res.has_gps
+                    rescue_desc = existing_rec.has_description and not write_res.has_description
+                    final_has_gps = write_res.has_gps
+                    final_has_desc = write_res.has_description
+
+                    if (rescue_gps or rescue_desc) and existing_file.exists():
+                        gps_ok, desc_ok = self.exiftool.rescue_metadata(
+                            existing_file,
+                            media_path,
+                            rescue_gps=rescue_gps,
+                            rescue_description=rescue_desc,
+                            tz=self.tz,
+                        )
+                        if gps_ok or desc_ok:
+                            final_has_gps = final_has_gps or gps_ok
+                            final_has_desc = final_has_desc or desc_ok
+                            final_sha256 = compute_sha256(media_path)
+                            file_size = media_path.stat().st_size
+                            logger.info(
+                                "Rescued metadata (gps=%s, desc=%s) from replaced %s into upgraded %s",
+                                gps_ok,
+                                desc_ok,
+                                existing_file.name,
+                                media_path.name,
+                            )
+
+                    old_quarantine_path = resolve_quarantine_path(
+                        self.config.dupes_review_dir,
+                        existing_rec.source_account,
+                        existing_rec.export_batch_id,
+                        existing_rec.original_filename,
+                        reserved_paths=reserved_quarantine_paths,
+                    )
+
+                    companion_exts = (
+                        pair_extensions.get(item.live_photo_pair_key)
+                        if item.live_photo_pair_key
+                        else None
+                    )
+
+                    if self.config.dry_run:
+                        reserved_photo_paths.discard(existing_file)
+                        new_dest_path = resolve_destination_path(
+                            self.config.photos_dir,
+                            dt_local,
+                            media_path.name,
+                            rename_pattern=self.config.rename_pattern,
+                            is_edited=is_edited,
+                            reserved_paths=reserved_photo_paths,
+                            companion_exts=companion_exts,
+                            account=batch.account,
+                        )
+                        logger.info(
+                            "[DRY-RUN] Would upgrade pHash match (dist=%d): move old %s -> %s, place new %s -> %s",
+                            dist,
+                            existing_rec.dest_path,
+                            old_quarantine_path,
+                            media_path.name,
+                            new_dest_path,
+                        )
+                        existing_rec.status = "quarantined"
+                    else:
+                        if existing_file.exists():
+                            old_parent = existing_file.parent
+                            atomic_move_file(
+                                existing_file,
+                                old_quarantine_path,
+                                root_dir=self.config.dupes_review_dir,
+                                puid=self.config.puid,
+                                pgid=self.config.pgid,
+                            )
+                            cleanup_empty_dirs(old_parent, self.config.photos_dir)
+                        reserved_photo_paths.discard(existing_file)
+
+                        new_dest_path = resolve_destination_path(
+                            self.config.photos_dir,
+                            dt_local,
+                            media_path.name,
+                            rename_pattern=self.config.rename_pattern,
+                            is_edited=is_edited,
+                            reserved_paths=reserved_photo_paths,
+                            companion_exts=companion_exts,
+                            account=batch.account,
+                        )
+
+                        atomic_move_file(
+                            media_path,
+                            new_dest_path,
+                            root_dir=self.config.photos_dir,
+                            puid=self.config.puid,
+                            pgid=self.config.pgid,
+                        )
+                        if db is not None:
+                            new_rec = MediaRecord(
+                                raw_sha256=raw_sha256,
+                                final_sha256=final_sha256,
+                                phash=phash_hex,
+                                width=width,
+                                height=height,
+                                file_size=file_size,
+                                is_edited=is_edited,
+                                has_gps=final_has_gps,
+                                has_description=final_has_desc,
+                                original_filename=media_path.name,
+                                dest_path=str(new_dest_path),
+                                capture_date=capture_date_iso,
+                                capture_epoch=capture_epoch,
+                                source_account=batch.account,
+                                export_batch_id=batch.batch_id,
+                                processed_at=datetime.now(timezone.utc).isoformat(),
+                                status="active",
+                            )
+                            new_id = db.insert_media(new_rec)
+                            if existing_rec.id is not None:
+                                db.mark_quarantined(
+                                    existing_rec.id,
+                                    str(old_quarantine_path),
+                                    duplicate_of_id=new_id,
+                                    hamming_distance=dist,
+                                )
+
+                    if item.live_photo_pair_key and item.media_type == "image":
+                        live_placements[item.live_photo_pair_key] = _LivePairPlacement(
+                            dest_dir=new_dest_path.parent,
+                            stem=new_dest_path.stem,
+                            resolved_dt_utc=resolved_dt_utc,
+                        )
+
+                    batch_summary.phash_upgrades_replaced += 1
+                    return
+
+        # Place unique media into /photos/YYYY/MM/ (keeping Live Photo pairs aligned)
+        if (
+            item.live_photo_pair_key
+            and item.media_type == "video"
+            and item.live_photo_pair_key in live_placements
+        ):
+            placement = live_placements[item.live_photo_pair_key]
+            # Claim the slot pre-reserved by the paired still image
+            reserved_photo_paths.discard(
+                placement.dest_dir / f"{placement.stem}{media_path.suffix}"
+            )
+            dest_path = resolve_paired_video_path(
+                placement.dest_dir,
+                placement.stem,
+                media_path.suffix,
+                reserved_paths=reserved_photo_paths,
+            )
+        else:
+            companion_exts = (
+                pair_extensions.get(item.live_photo_pair_key)
+                if item.live_photo_pair_key and item.media_type == "image"
+                else None
+            )
+            dest_path = resolve_destination_path(
+                self.config.photos_dir,
+                dt_local,
+                media_path.name,
+                rename_pattern=self.config.rename_pattern,
+                is_edited=is_edited,
+                reserved_paths=reserved_photo_paths,
+                companion_exts=companion_exts,
+                account=batch.account,
+            )
+            if item.live_photo_pair_key and item.media_type == "image":
+                live_placements[item.live_photo_pair_key] = _LivePairPlacement(
+                    dest_dir=dest_path.parent,
+                    stem=dest_path.stem,
+                    resolved_dt_utc=resolved_dt_utc,
+                )
+
+        new_record = MediaRecord(
+            raw_sha256=raw_sha256,
+            final_sha256=final_sha256,
+            phash=phash_hex,
+            width=width,
+            height=height,
+            file_size=file_size,
+            is_edited=is_edited,
+            has_gps=write_res.has_gps,
+            has_description=write_res.has_description,
+            original_filename=media_path.name,
+            dest_path=str(dest_path),
+            capture_date=capture_date_iso,
+            capture_epoch=capture_epoch,
+            source_account=batch.account,
+            export_batch_id=batch.batch_id,
+            processed_at=datetime.now(timezone.utc).isoformat(),
+            status="active",
+        )
+
+        if self.config.dry_run:
+            logger.info("[DRY-RUN] Would import %s -> %s", media_path.name, dest_path)
+            if phash_hex is not None and not is_edited:
+                dry_run_phash_records.append(new_record)
+        else:
+            atomic_move_file(
+                media_path,
+                dest_path,
+                root_dir=self.config.photos_dir,
+                puid=self.config.puid,
+                pgid=self.config.pgid,
+            )
+            if db is not None:
+                db.insert_media(new_record)
+
+        batch_summary.new_imported += 1
+
+    def _cleanup_completed_batch(self, batch: ExportBatch) -> None:
+        """Remove local staging zips (and Drive zips if DELETE_FROM_DRIVE=true) after a clean batch."""
+        for zpath in batch.local_zips:
+            try:
+                zpath.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning("Failed to remove staged zip %s: %s", zpath, exc)
+            cleanup_empty_dirs(zpath.parent, self.config.staging_dir)
+
+        if batch.is_from_drive and self.config.delete_from_drive:
+            try:
+                self.drive_fetcher.delete_remote_batch(batch)
+            except DriveFetchError as exc:
+                logger.error(
+                    "Failed to delete processed Drive archives for (%s, %s): %s",
+                    batch.account,
+                    batch.batch_id,
+                    exc,
+                )

@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=69.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gphotos-takeout-sync"
+version = "0.1.0"
+description = "Multi-account, viewer-agnostic Google Photos Takeout sync, metadata merger, and deduplicator"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "PyYAML>=6.0.1",
+    "Pillow>=10.4.0",
+    "pillow-heif>=0.18.0",
+    "imagehash>=4.3.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+]
+
+[project.scripts]
+gphotos-takeout-sync = "gphotos_takeout_sync.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-v"
