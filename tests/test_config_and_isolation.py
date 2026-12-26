@@ -1,4 +1,4 @@
-"""Tests for multi-account configuration, scheduler cron parsing, and failure isolation."""
+"""Tests for config, SQLite accounts, Drive API fetcher, cron parser, and failure isolation."""
 
 from __future__ import annotations
 
@@ -9,16 +9,15 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from gphotos_takeout_sync.config import (
-    AccountConfig,
     AppConfig,
     ConfigError,
-    load_accounts,
     load_app_config,
 )
+from gphotos_takeout_sync.dedupe_db import AccountRecord, DedupeDB
 from gphotos_takeout_sync.drive_fetcher import (
-    DriveFetchError,
+    DriveAuthError,
     ExportBatch,
-    RcloneDriveFetcher,
+    GoogleDriveFetcher,
     RemoteZipFile,
     parse_takeout_zip_name,
 )
@@ -28,47 +27,41 @@ from gphotos_takeout_sync.scheduler import next_cron_time, parse_cron
 from conftest import make_takeout_json, save_image, write_zip
 
 
-def test_load_accounts_valid_and_enabled_flags(tmp_path: Path) -> None:
-    cfg = tmp_path / "accounts.yaml"
-    cfg.write_text(
-        """
-accounts:
-  - name: "alice"
-    remote: "gdrive_alice"
-    path: "Takeout"
-    enabled: true
-  - name: "bob"
-    remote: "gdrive_bob"
-    path: "Takeout/Photos"
-    enabled: false
-""",
-        encoding="utf-8",
-    )
-    accounts = load_accounts(cfg)
-    assert len(accounts) == 2
-    assert accounts[0] == AccountConfig(name="alice", remote="gdrive_alice", path="Takeout", enabled=True)
-    assert accounts[1] == AccountConfig(name="bob", remote="gdrive_bob", path="Takeout/Photos", enabled=False)
+def test_sqlite_accounts_crud_and_enabled_flags(app_config: AppConfig) -> None:
+    with DedupeDB(app_config.db_path) as db:
+        a = db.upsert_account(
+            name="alice",
+            email="alice@gmail.com",
+            drive_folder="Takeout",
+            access_token="tok_a",
+            refresh_token="ref_a",
+            enabled=True,
+        )
+        b = db.upsert_account(
+            name="bob",
+            email="bob@gmail.com",
+            drive_folder="Takeout/Photos",
+            access_token="tok_b",
+            refresh_token="ref_b",
+            enabled=False,
+        )
+        assert a.id is not None and b.id is not None
+        assert len(db.list_accounts()) == 2
+        assert [acc.name for acc in db.list_accounts(enabled_only=True)] == ["alice"]
 
-
-def test_load_accounts_rejects_duplicate_names(tmp_path: Path) -> None:
-    cfg = tmp_path / "accounts.yaml"
-    cfg.write_text(
-        """
-accounts:
-  - name: "dup"
-    remote: "r1"
-  - name: "dup"
-    remote: "r2"
-""",
-        encoding="utf-8",
-    )
-    with pytest.raises(ConfigError, match="Duplicate account name"):
-        load_accounts(cfg)
+        # Public serialization never leaks OAuth tokens
+        pub = a.to_public_dict()
+        assert "refresh_token" not in pub
+        assert "access_token" not in pub
+        assert pub["email"] == "alice@gmail.com"
 
 
 def test_load_app_config_env_parsing() -> None:
     cfg = load_app_config(
         {
+            "GOOGLE_CLIENT_ID": "cid-123",
+            "GOOGLE_CLIENT_SECRET": "sec-456",
+            "BASE_URL": "https://photos-sync.shannonhub.com/",
             "DRY_RUN": "true",
             "DELETE_FROM_DRIVE": "false",
             "ENABLE_PHASH_DEDUPE": "true",
@@ -79,6 +72,8 @@ def test_load_app_config_env_parsing() -> None:
             "TZ": "America/New_York",
         }
     )
+    assert cfg.oauth_configured is True
+    assert cfg.oauth_redirect_uri == "https://photos-sync.shannonhub.com/oauth/callback"
     assert cfg.dry_run is True
     assert cfg.delete_from_drive is False
     assert cfg.phash_threshold == 6
@@ -106,22 +101,23 @@ def test_cron_schedule_next_time() -> None:
     nxt = next_cron_time("0 3 * * *", after)
     assert nxt == datetime(2026, 3, 10, 3, 0, 0, tzinfo=tz)
 
-    # Invalid 4-field cron rejected
     with pytest.raises(ConfigError):
         parse_cron("0 3 * *")
 
 
-class _FailingOneAccountFetcher(RcloneDriveFetcher):
-    """Simulates account_a having an expired OAuth token while account_b succeeds."""
+class _FailingOneAccountFetcher(GoogleDriveFetcher):
+    """Simulates account_a having a revoked OAuth refresh token while account_b succeeds."""
 
     def __init__(self, config: AppConfig, b_zip_source: Path) -> None:
         super().__init__(config)
         self.b_zip_source = b_zip_source
         self.deleted_batches: list[tuple[str, str]] = []
 
-    def list_batches(self, account: AccountConfig, *, now_utc=None) -> list[ExportBatch]:
+    def list_batches(
+        self, account: AccountRecord, *, db=None, now_utc=None
+    ) -> list[ExportBatch]:
         if account.name == "account_a":
-            raise DriveFetchError("oauth2: token expired or revoked for gdrive_a")
+            raise DriveAuthError("oauth2: token expired or revoked for account_a")
         return [
             ExportBatch(
                 account=account.name,
@@ -130,8 +126,8 @@ class _FailingOneAccountFetcher(RcloneDriveFetcher):
                 remote_account=account,
                 remote_files=[
                     RemoteZipFile(
+                        file_id="file_id_b_1",
                         name="takeout-20260401T120000Z-001.zip",
-                        remote_rel_path="takeout-20260401T120000Z-001.zip",
                         size=self.b_zip_source.stat().st_size,
                         mod_time=None,
                         part_num=1,
@@ -140,7 +136,7 @@ class _FailingOneAccountFetcher(RcloneDriveFetcher):
             )
         ]
 
-    def download_batch(self, batch: ExportBatch) -> list[Path]:
+    def download_batch(self, batch: ExportBatch, *, db=None) -> list[Path]:
         dest = self.config.staging_dir / batch.account / batch.batch_id
         dest.mkdir(parents=True, exist_ok=True)
         out = dest / "takeout-20260401T120000Z-001.zip"
@@ -148,26 +144,29 @@ class _FailingOneAccountFetcher(RcloneDriveFetcher):
         batch.local_zips = [out]
         return [out]
 
-    def delete_remote_batch(self, batch: ExportBatch) -> None:
+    def delete_remote_batch(self, batch: ExportBatch, *, db=None) -> None:
         self.deleted_batches.append((batch.account, batch.batch_id))
 
 
-def test_multi_account_failure_isolation(app_config: AppConfig, tmp_path: Path) -> None:
-    """An expired token on account_a must NOT prevent account_b from syncing."""
-    app_config.accounts_config_path.write_text(
-        """
-accounts:
-  - name: "account_a"
-    remote: "gdrive_a"
-    path: "Takeout"
-    enabled: true
-  - name: "account_b"
-    remote: "gdrive_b"
-    path: "Takeout"
-    enabled: true
-""",
-        encoding="utf-8",
-    )
+def test_multi_account_failure_isolation_and_needs_reauth_status(
+    app_config: AppConfig, tmp_path: Path
+) -> None:
+    """A revoked token on account_a must mark it needs_reauth and NOT block account_b."""
+    with DedupeDB(app_config.db_path) as db:
+        db.upsert_account(
+            name="account_a",
+            email="a@gmail.com",
+            drive_folder="Takeout",
+            access_token="expired",
+            refresh_token="revoked",
+        )
+        db.upsert_account(
+            name="account_b",
+            email="b@gmail.com",
+            drive_folder="Takeout",
+            access_token="valid",
+            refresh_token="good_refresh",
+        )
 
     img_bytes = save_image(tmp_path / "b_img.jpg", seed=7).read_bytes()
     b_zip = write_zip(
@@ -190,6 +189,93 @@ accounts:
     assert summary.accounts["account_b"].errors == 0
     assert summary.accounts["account_b"].new_imported == 1
 
+    with DedupeDB(app_config.db_path) as db:
+        acc_a = db.get_account_by_name("account_a")
+        acc_b = db.get_account_by_name("account_b")
+        assert acc_a is not None and acc_a.status == "needs_reauth"
+        assert acc_b is not None and acc_b.status == "healthy"
+        assert acc_b.last_sync_at is not None
+
     imported = list((app_config.photos_dir / "2024" / "06").glob("*.jpg"))
     assert len(imported) == 1
     assert imported[0].name == "2024-06-15_08-30-00_IMG_B.jpg"
+
+
+class _FakeDriveFilesResource:
+    def __init__(self, responses: list[dict]) -> None:
+        self._responses = list(responses)
+        self.deleted_ids: list[str] = []
+
+    def list(self, **kwargs):
+        resp = self._responses.pop(0)
+        return type("Req", (), {"execute": lambda _self: resp})()
+
+    def delete(self, *, fileId: str):
+        self.deleted_ids.append(fileId)
+        return type("Req", (), {"execute": lambda _self: {}})()
+
+
+def test_google_drive_fetcher_folder_traversal_and_multipart_grouping(
+    app_config: AppConfig,
+) -> None:
+    """Verify GoogleDriveFetcher resolves nested Drive folders and groups contiguous parts."""
+    fake_files = _FakeDriveFilesResource(
+        [
+            # 1. Resolve "Takeout" folder
+            {"files": [{"id": "folder_takeout", "name": "Takeout"}]},
+            # 2. List contents of "Takeout" folder: 1 complete 2-part batch + 1 incomplete batch
+            {
+                "files": [
+                    {
+                        "id": "z1",
+                        "name": "takeout-20260901T100000Z-001.zip",
+                        "size": "100",
+                        "modifiedTime": "2026-09-01T10:00:00Z",
+                        "mimeType": "application/zip",
+                    },
+                    {
+                        "id": "z2",
+                        "name": "takeout-20260901T100000Z-002.zip",
+                        "size": "200",
+                        "modifiedTime": "2026-09-01T10:01:00Z",
+                        "mimeType": "application/zip",
+                    },
+                    # Incomplete batch missing part 002 -> deferred!
+                    {
+                        "id": "bad1",
+                        "name": "takeout-20260902T100000Z-001.zip",
+                        "size": "50",
+                        "modifiedTime": "2026-09-02T10:00:00Z",
+                        "mimeType": "application/zip",
+                    },
+                    {
+                        "id": "bad3",
+                        "name": "takeout-20260902T100000Z-003.zip",
+                        "size": "50",
+                        "modifiedTime": "2026-09-02T10:02:00Z",
+                        "mimeType": "application/zip",
+                    },
+                ]
+            },
+        ]
+    )
+    fake_service = type("Svc", (), {"files": lambda _self: fake_files})()
+    fetcher = GoogleDriveFetcher(app_config, service_factory=lambda _creds: fake_service)
+
+    account = AccountRecord(
+        id=1,
+        name="josh",
+        email="josh@example.com",
+        drive_folder="Takeout",
+        access_token="valid-token",
+        refresh_token="refresh-tok",
+        token_expiry="2099-01-01T00:00:00+00:00",
+    )
+
+    batches = fetcher.list_batches(account)
+    assert len(batches) == 1
+    assert batches[0].batch_id == "takeout-20260901T100000Z"
+    assert [rf.file_id for rf in batches[0].remote_files] == ["z1", "z2"]
+
+    fetcher.delete_remote_batch(batches[0])
+    assert fake_files.deleted_ids == ["z1", "z2"]

@@ -7,11 +7,10 @@ import os
 from pathlib import Path
 from typing import Mapping, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-import yaml
 
 
 class ConfigError(ValueError):
-    """Raised when application or account configuration is invalid."""
+    """Raised when application configuration is invalid."""
 
 
 def _parse_bool(value: Optional[str], default: bool) -> bool:
@@ -49,34 +48,35 @@ def _parse_optional_int(value: Optional[str]) -> Optional[int]:
     return parsed
 
 
-@dataclass(frozen=True)
-class AccountConfig:
-    """Single Google account configuration pointing to an rclone OAuth 2.0 remote."""
-
-    name: str
-    remote: str
-    path: str = "Takeout"
-    enabled: bool = True
-
-    def __post_init__(self) -> None:
-        if not self.name or not self.name.strip():
-            raise ConfigError("Account 'name' must be a non-empty string")
-        if "/" in self.name or "\\" in self.name or ".." in self.name:
-            raise ConfigError(f"Account 'name' contains unsafe path characters: {self.name!r}")
-        if not self.remote or not self.remote.strip():
-            raise ConfigError(f"Account {self.name!r} must specify a non-empty 'remote'")
+def validate_account_name(name: str) -> str:
+    cleaned = name.strip()
+    if not cleaned:
+        raise ConfigError("Account name must be a non-empty string")
+    if "/" in cleaned or "\\" in cleaned or ".." in cleaned:
+        raise ConfigError(f"Account name contains unsafe path characters: {cleaned!r}")
+    return cleaned
 
 
 @dataclass
 class AppConfig:
     """Runtime configuration populated from environment variables and CLI overrides."""
 
-    config_dir: Path = field(default_factory=lambda: Path("/config"))
     data_dir: Path = field(default_factory=lambda: Path("/data"))
     staging_dir: Path = field(default_factory=lambda: Path("/staging"))
     photos_dir: Path = field(default_factory=lambda: Path("/photos"))
     dupes_review_dir: Path = field(default_factory=lambda: Path("/dupes_review"))
 
+    # Google Cloud OAuth 2.0 Web Application credentials
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    base_url: str = "http://localhost:8080"
+    google_drive_scope: str = "https://www.googleapis.com/auth/drive"
+
+    # Built-in Web UI bind settings
+    web_host: str = "0.0.0.0"
+    web_port: int = 8080
+
+    # Schedule & pipeline behavior
     schedule_cron: str = "0 3 * * *"
     run_on_startup: bool = False
     dry_run: bool = False
@@ -96,16 +96,16 @@ class AppConfig:
     log_level: str = "INFO"
 
     @property
-    def rclone_config_path(self) -> Path:
-        return self.config_dir / "rclone.conf"
-
-    @property
-    def accounts_config_path(self) -> Path:
-        return self.config_dir / "accounts.yaml"
-
-    @property
     def db_path(self) -> Path:
         return self.data_dir / "sync.db"
+
+    @property
+    def oauth_configured(self) -> bool:
+        return bool(self.google_client_id and self.google_client_secret)
+
+    @property
+    def oauth_redirect_uri(self) -> str:
+        return f"{self.base_url.rstrip('/')}/oauth/callback"
 
     def get_zoneinfo(self) -> ZoneInfo:
         try:
@@ -131,12 +131,23 @@ def load_app_config(env: Optional[Mapping[str, str]] = None) -> AppConfig:
     if disk_mult < 1.0:
         raise ConfigError("DISK_SPACE_MULTIPLIER must be >= 1.0")
 
+    base_url = source.get("BASE_URL", "http://localhost:8080").strip().rstrip("/") or "http://localhost:8080"
+    drive_scope = (
+        source.get("GOOGLE_DRIVE_SCOPE", "https://www.googleapis.com/auth/drive").strip()
+        or "https://www.googleapis.com/auth/drive"
+    )
+
     return AppConfig(
-        config_dir=Path(source.get("CONFIG_DIR", "/config")),
         data_dir=Path(source.get("DATA_DIR", "/data")),
         staging_dir=Path(source.get("STAGING_DIR", "/staging")),
         photos_dir=Path(source.get("PHOTOS_DIR", "/photos")),
         dupes_review_dir=Path(source.get("DUPES_REVIEW_DIR", "/dupes_review")),
+        google_client_id=source.get("GOOGLE_CLIENT_ID", "").strip(),
+        google_client_secret=source.get("GOOGLE_CLIENT_SECRET", "").strip(),
+        base_url=base_url,
+        google_drive_scope=drive_scope,
+        web_host=source.get("WEB_HOST", "0.0.0.0").strip() or "0.0.0.0",
+        web_port=_parse_int(source.get("WEB_PORT"), 8080, minimum=1),
         schedule_cron=source.get("SCHEDULE_CRON", "0 3 * * *").strip(),
         run_on_startup=_parse_bool(source.get("RUN_ON_STARTUP"), False),
         dry_run=_parse_bool(source.get("DRY_RUN"), False),
@@ -155,45 +166,3 @@ def load_app_config(env: Optional[Mapping[str, str]] = None) -> AppConfig:
         tz=tz_name,
         log_level=source.get("LOG_LEVEL", "INFO").strip().upper() or "INFO",
     )
-
-
-def load_accounts(accounts_path: Path) -> list[AccountConfig]:
-    """Load and validate multi-account definitions from accounts.yaml."""
-    if not accounts_path.exists():
-        return []
-
-    try:
-        raw = yaml.safe_load(accounts_path.read_text(encoding="utf-8"))
-    except yaml.YAMLError as exc:
-        raise ConfigError(f"Failed to parse {accounts_path}: {exc}") from exc
-
-    if raw is None:
-        return []
-    if not isinstance(raw, dict) or "accounts" not in raw:
-        raise ConfigError(f"{accounts_path} must contain a top-level 'accounts' list")
-
-    entries = raw["accounts"]
-    if entries is None:
-        return []
-    if not isinstance(entries, list):
-        raise ConfigError(f"'accounts' in {accounts_path} must be a list")
-
-    accounts: list[AccountConfig] = []
-    seen_names: set[str] = set()
-    for idx, item in enumerate(entries):
-        if not isinstance(item, dict):
-            raise ConfigError(f"Account entry #{idx + 1} in {accounts_path} must be a mapping")
-        name = str(item.get("name", "")).strip()
-        remote = str(item.get("remote", "")).strip()
-        remote_path = str(item.get("path", "Takeout")).strip()
-        enabled_val = item.get("enabled", True)
-        if not isinstance(enabled_val, bool):
-            enabled_val = _parse_bool(str(enabled_val), True)
-
-        acc = AccountConfig(name=name, remote=remote, path=remote_path, enabled=enabled_val)
-        if acc.name in seen_names:
-            raise ConfigError(f"Duplicate account name in {accounts_path}: {acc.name!r}")
-        seen_names.add(acc.name)
-        accounts.append(acc)
-
-    return accounts

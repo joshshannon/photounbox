@@ -3,26 +3,37 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: gphotos-takeout-sync:latest
+    image: ghcr.io/joshshannon/gphotos-takeout-sync:latest
     container_name: gphotos-takeout-sync
     restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-8080}:8080"
     environment:
+      # Google Cloud OAuth 2.0 Web Application credentials (Production mode)
+      GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-}"
+      GOOGLE_CLIENT_SECRET: "${GOOGLE_CLIENT_SECRET:-}"
+      BASE_URL: "${BASE_URL:-http://localhost:8080}"
+      GOOGLE_DRIVE_SCOPE: "${GOOGLE_DRIVE_SCOPE:-https://www.googleapis.com/auth/drive}"
+
+      # Sync schedule & safety guardrails
       SCHEDULE_CRON: "${SCHEDULE_CRON:-0 3 * * *}"
       RUN_ON_STARTUP: "${RUN_ON_STARTUP:-false}"
       DRY_RUN: "${DRY_RUN:-true}"
       DELETE_FROM_DRIVE: "${DELETE_FROM_DRIVE:-false}"
+      DRIVE_SETTLE_SECONDS: "${DRIVE_SETTLE_SECONDS:-300}"
+
+      # Perceptual image deduplication
       ENABLE_PHASH_DEDUPE: "${ENABLE_PHASH_DEDUPE:-true}"
       PHASH_THRESHOLD: "${PHASH_THRESHOLD:-4}"
       PHASH_WINDOW_HOURS: "${PHASH_WINDOW_HOURS:-24}"
+
+      # Output formatting & host environment
       RENAME_PATTERN: "${RENAME_PATTERN:-{YYYY}-{MM}-{DD}_{HH}-{mm}-{ss}_{original_stem}}"
-      DRIVE_SETTLE_SECONDS: "${DRIVE_SETTLE_SECONDS:-300}"
       PUID: "${PUID:-1000}"
       PGID: "${PGID:-1000}"
       TZ: "${TZ:-America/New_York}"
       LOG_LEVEL: "${LOG_LEVEL:-INFO}"
     volumes:
-      # Mounted read-write so rclone can save refreshed OAuth 2.0 access tokens
-      - ./config:/config
       - ./data:/data
       - ./staging:/staging
       - ./photos:/photos

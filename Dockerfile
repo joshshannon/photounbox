@@ -9,7 +9,6 @@ RUN apt-get update \
         ca-certificates \
         libheif1 \
         libimage-exiftool-perl \
-        rclone \
         tzdata \
     && rm -rf /var/lib/apt/lists/*
 
@@ -21,8 +20,10 @@ COPY src/ ./src/
 RUN pip install --upgrade pip \
     && pip install .
 
-# Standard mount points
-RUN mkdir -p /config /data /staging /photos /dupes_review
+# Standard mount points (no /config needed — accounts & OAuth tokens live in /data/sync.db)
+RUN mkdir -p /data /staging /photos /dupes_review
+
+EXPOSE 8080
 
 ENTRYPOINT ["gphotos-takeout-sync"]
 CMD ["daemon"]

@@ -164,12 +164,14 @@ def write_zip(zip_path: Path, entries: dict[str, bytes | str | dict[str, Any]]) 
 @pytest.fixture
 def app_config(tmp_path: Path) -> AppConfig:
     """Return an isolated AppConfig backed by pytest tmp_path."""
-    cfg = AppConfig(
-        config_dir=tmp_path / "config",
+    return AppConfig(
         data_dir=tmp_path / "data",
         staging_dir=tmp_path / "staging",
         photos_dir=tmp_path / "photos",
         dupes_review_dir=tmp_path / "dupes_review",
+        google_client_id="test-client-id.apps.googleusercontent.com",
+        google_client_secret="test-client-secret",
+        base_url="https://photos-sync.shannonhub.com",
         dry_run=False,
         delete_from_drive=False,
         enable_phash_dedupe=True,
@@ -178,5 +180,3 @@ def app_config(tmp_path: Path) -> AppConfig:
         drive_settle_seconds=0,
         tz="America/New_York",
     )
-    cfg.config_dir.mkdir(parents=True, exist_ok=True)
-    return cfg

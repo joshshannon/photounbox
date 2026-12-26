@@ -1,13 +1,12 @@
-"""Lightweight pure-Python 5-field cron scheduler with graceful shutdown."""
+"""Lightweight pure-Python 5-field cron scheduler with background thread support."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import logging
-import signal
 import threading
-from typing import Callable
+from typing import Callable, Optional
 
 from .config import AppConfig, ConfigError
 
@@ -42,7 +41,9 @@ class CronSchedule:
         return dom_ok and dow_ok
 
 
-def _parse_cron_field(field: str, min_val: int, max_val: int, *, allow_seven_as_zero: bool = False) -> tuple[frozenset[int], bool]:
+def _parse_cron_field(
+    field: str, min_val: int, max_val: int, *, allow_seven_as_zero: bool = False
+) -> tuple[frozenset[int], bool]:
     field = field.strip()
     if field == "*":
         return frozenset(range(min_val, max_val + 1)), False
@@ -130,11 +131,14 @@ def next_cron_time(expr: str, after: datetime) -> datetime:
     limit = candidate + timedelta(days=366 * 4)
     while candidate <= limit:
         if candidate.month not in schedule.months:
-            # Jump to 1st of next month
             if candidate.month == 12:
-                candidate = candidate.replace(year=candidate.year + 1, month=1, day=1, hour=0, minute=0)
+                candidate = candidate.replace(
+                    year=candidate.year + 1, month=1, day=1, hour=0, minute=0
+                )
             else:
-                candidate = candidate.replace(month=candidate.month + 1, day=1, hour=0, minute=0)
+                candidate = candidate.replace(
+                    month=candidate.month + 1, day=1, hour=0, minute=0
+                )
             continue
         if schedule.matches(candidate):
             return candidate
@@ -142,49 +146,62 @@ def next_cron_time(expr: str, after: datetime) -> datetime:
     raise ConfigError(f"Cron expression {expr!r} never matches within 4 years")
 
 
-def run_daemon_loop(config: AppConfig, run_once_fn: Callable[[], int]) -> int:
-    """Run sync on the configured SCHEDULE_CRON until SIGTERM/SIGINT."""
+def start_scheduler_thread(
+    config: AppConfig,
+    run_once_fn: Callable[[], None],
+    *,
+    stop_event: threading.Event,
+    on_next_run: Optional[Callable[[Optional[str]], None]] = None,
+) -> Optional[threading.Thread]:
+    """Start the background cron scheduler thread for daemon mode."""
     tz = config.get_zoneinfo()
-    stop_event = threading.Event()
+    cron_expr = config.schedule_cron
 
-    def _handle_signal(signum: int, _frame: object) -> None:
-        logger.info("Received signal %d; shutting down scheduler cleanly", signum)
-        stop_event.set()
+    if cron_expr and cron_expr.lower() != "once":
+        # Validate cron immediately on startup so misconfiguration fails fast
+        parse_cron(cron_expr)
 
-    signal.signal(signal.SIGTERM, _handle_signal)
-    signal.signal(signal.SIGINT, _handle_signal)
+    def _loop() -> None:
+        if config.run_on_startup and not stop_event.is_set():
+            logger.info("RUN_ON_STARTUP=true; executing initial sync pass")
+            try:
+                run_once_fn()
+            except Exception as exc:
+                logger.exception("Startup sync run raised unexpected error: %s", exc)
 
-    if not config.schedule_cron or config.schedule_cron.lower() == "once":
-        logger.info("SCHEDULE_CRON is %r; executing a single run and exiting", config.schedule_cron)
-        return run_once_fn()
+        if not cron_expr or cron_expr.lower() == "once":
+            if on_next_run:
+                on_next_run(None)
+            logger.info("SCHEDULE_CRON is %r; background cron loop idle (Web UI stays active)", cron_expr)
+            return
 
-    # Validate cron immediately on startup so misconfiguration fails fast
-    parse_cron(config.schedule_cron)
+        while not stop_event.is_set():
+            now = datetime.now(tz)
+            next_run = next_cron_time(cron_expr, now)
+            if on_next_run:
+                on_next_run(next_run.isoformat())
+            wait_seconds = max(0.0, (next_run - now).total_seconds())
+            logger.info(
+                "Next scheduled sync at %s (in %.0f seconds, cron=%r, TZ=%s)",
+                next_run.isoformat(),
+                wait_seconds,
+                cron_expr,
+                config.tz,
+            )
+            if stop_event.wait(timeout=wait_seconds):
+                break
+            if stop_event.is_set():
+                break
+            logger.info("Starting scheduled sync run")
+            try:
+                run_once_fn()
+            except Exception as exc:
+                logger.exception("Scheduled sync run raised unexpected error: %s", exc)
 
-    if config.run_on_startup:
-        logger.info("RUN_ON_STARTUP=true; executing initial sync pass")
-        run_once_fn()
+        if on_next_run:
+            on_next_run(None)
+        logger.info("Background scheduler thread exited cleanly")
 
-    while not stop_event.is_set():
-        now = datetime.now(tz)
-        next_run = next_cron_time(config.schedule_cron, now)
-        wait_seconds = max(0.0, (next_run - now).total_seconds())
-        logger.info(
-            "Next scheduled sync at %s (in %.0f seconds, cron=%r, TZ=%s)",
-            next_run.isoformat(),
-            wait_seconds,
-            config.schedule_cron,
-            config.tz,
-        )
-        if stop_event.wait(timeout=wait_seconds):
-            break
-        if stop_event.is_set():
-            break
-        logger.info("Starting scheduled sync run")
-        try:
-            run_once_fn()
-        except Exception as exc:
-            logger.exception("Scheduled sync run raised unexpected error: %s", exc)
-
-    logger.info("Scheduler exited cleanly")
-    return 0
+    thread = threading.Thread(target=_loop, name="cron-scheduler", daemon=True)
+    thread.start()
+    return thread

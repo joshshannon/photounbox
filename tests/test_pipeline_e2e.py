@@ -8,10 +8,11 @@ from unittest.mock import patch
 
 import pytest
 
-from gphotos_takeout_sync.config import AccountConfig, AppConfig
+from gphotos_takeout_sync.config import AppConfig
+from gphotos_takeout_sync.dedupe_db import AccountRecord, DedupeDB
 from gphotos_takeout_sync.drive_fetcher import (
     ExportBatch,
-    RcloneDriveFetcher,
+    GoogleDriveFetcher,
     RemoteZipFile,
     discover_local_inbox_batches,
 )
@@ -116,13 +117,15 @@ def test_dry_run_makes_zero_filesystem_or_db_mutations(
     assert zpath.exists()
 
 
-class _FakeDriveFetcher(RcloneDriveFetcher):
+class _FakeDriveFetcher(GoogleDriveFetcher):
     def __init__(self, config: AppConfig, zip_source: Path) -> None:
         super().__init__(config)
         self.zip_source = zip_source
         self.deleted_batches: list[tuple[str, str]] = []
 
-    def list_batches(self, account: AccountConfig, *, now_utc=None) -> list[ExportBatch]:
+    def list_batches(
+        self, account: AccountRecord, *, db=None, now_utc=None
+    ) -> list[ExportBatch]:
         return [
             ExportBatch(
                 account=account.name,
@@ -131,8 +134,8 @@ class _FakeDriveFetcher(RcloneDriveFetcher):
                 remote_account=account,
                 remote_files=[
                     RemoteZipFile(
+                        file_id="drive-file-1",
                         name="takeout-20260701T000000Z-001.zip",
-                        remote_rel_path="takeout-20260701T000000Z-001.zip",
                         size=self.zip_source.stat().st_size,
                         mod_time=None,
                         part_num=1,
@@ -141,7 +144,7 @@ class _FakeDriveFetcher(RcloneDriveFetcher):
             )
         ]
 
-    def download_batch(self, batch: ExportBatch) -> list[Path]:
+    def download_batch(self, batch: ExportBatch, *, db=None) -> list[Path]:
         dest = self.config.staging_dir / batch.account / batch.batch_id
         dest.mkdir(parents=True, exist_ok=True)
         out = dest / "takeout-20260701T000000Z-001.zip"
@@ -149,21 +152,19 @@ class _FakeDriveFetcher(RcloneDriveFetcher):
         batch.local_zips = [out]
         return [out]
 
-    def delete_remote_batch(self, batch: ExportBatch) -> None:
+    def delete_remote_batch(self, batch: ExportBatch, *, db=None) -> None:
         self.deleted_batches.append((batch.account, batch.batch_id))
 
 
 def test_delete_from_drive_flag_respected(app_config: AppConfig, tmp_path: Path) -> None:
-    app_config.accounts_config_path.write_text(
-        """
-accounts:
-  - name: "account_a"
-    remote: "gdrive_a"
-    path: "Takeout"
-    enabled: true
-""",
-        encoding="utf-8",
-    )
+    with DedupeDB(app_config.db_path) as db:
+        db.upsert_account(
+            name="account_a",
+            email="a@gmail.com",
+            drive_folder="Takeout",
+            access_token="tok",
+            refresh_token="ref",
+        )
     img_bytes = save_image(tmp_path / "drv.jpg", seed=13).read_bytes()
     src_zip = write_zip(
         tmp_path / "drv.zip",

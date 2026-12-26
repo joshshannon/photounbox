@@ -5,13 +5,17 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import threading
 from typing import Optional
+
+import uvicorn
 
 from . import __version__
 from .config import ConfigError, load_app_config
+from .coordinator import SyncAlreadyRunningError, SyncCoordinator
 from .logging_utils import configure_logging
-from .pipeline import SyncPipeline
-from .scheduler import run_daemon_loop
+from .scheduler import start_scheduler_thread
+from .web_app import create_web_app
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +37,7 @@ def build_parser() -> argparse.ArgumentParser:
         sub.add_argument(
             "--account",
             default=None,
-            help="Process only a single account name from accounts.yaml (or local inbox).",
+            help="Process only a single connected account name (or local inbox).",
         )
         sub.add_argument(
             "--dry-run",
@@ -45,18 +49,18 @@ def build_parser() -> argparse.ArgumentParser:
             "--local-only",
             action="store_true",
             default=False,
-            help="Skip Google Drive rclone polling and only process local zip archives in /staging.",
+            help="Skip Google Drive API polling and only process local zip archives in /staging.",
         )
 
     run_parser = subparsers.add_parser("run", help="Execute a single sync pass and exit.")
     _add_common_flags(run_parser)
 
     daemon_parser = subparsers.add_parser(
-        "daemon", help="Run continuously on SCHEDULE_CRON (default container mode)."
+        "daemon",
+        help="Run the built-in Web UI + background SCHEDULE_CRON scheduler (default container mode).",
     )
     _add_common_flags(daemon_parser)
 
-    # Allow top-level flags when invoked without explicit subcommand (defaults to `run`)
     _add_common_flags(parser)
     return parser
 
@@ -87,17 +91,51 @@ def main(argv: Optional[list[str]] = None) -> int:
         config.tz,
     )
 
-    def _execute_once() -> int:
-        pipeline = SyncPipeline(config)
-        summary = pipeline.run(
+    coordinator = SyncCoordinator(config)
+
+    if command == "run":
+        summary = coordinator.run_blocking(
+            trigger="cli",
+            dry_run=config.dry_run,
             account_filter=args.account,
             local_only=args.local_only,
         )
         return 0 if summary.total_errors == 0 else 1
 
-    if command == "daemon":
-        return run_daemon_loop(config, _execute_once)
-    return _execute_once()
+    # Daemon mode: start background cron scheduler + serve built-in Web UI
+    stop_event = threading.Event()
+
+    def _scheduled_run() -> None:
+        try:
+            coordinator.run_blocking(
+                trigger="cron",
+                dry_run=config.dry_run,
+                account_filter=args.account,
+                local_only=args.local_only,
+            )
+        except SyncAlreadyRunningError:
+            logger.info("Skipping scheduled run because a manual sync is already in progress")
+
+    start_scheduler_thread(
+        config,
+        _scheduled_run,
+        stop_event=stop_event,
+        on_next_run=lambda nxt: setattr(coordinator, "next_scheduled_run", nxt),
+    )
+
+    app = create_web_app(config, coordinator)
+    logger.info("Starting Web UI on http://%s:%d (BASE_URL=%s)", config.web_host, config.web_port, config.base_url)
+    try:
+        uvicorn.run(
+            app,
+            host=config.web_host,
+            port=config.web_port,
+            log_level=config.log_level.lower(),
+            access_log=False,
+        )
+    finally:
+        stop_event.set()
+    return 0
 
 
 if __name__ == "__main__":

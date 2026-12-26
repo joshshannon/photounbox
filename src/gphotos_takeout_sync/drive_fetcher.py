@@ -1,17 +1,23 @@
-"""Google Drive fetching via rclone (OAuth 2.0) and local-inbox fallback."""
+"""Native Python Google Drive API v3 fetcher (OAuth 2.0) and local-inbox fallback."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-import json
 import logging
 from pathlib import Path
 import re
-import subprocess
-from typing import Optional
+from typing import Any, Callable, Optional
 
-from .config import AccountConfig, AppConfig
+from google.auth.exceptions import RefreshError
+from google.auth.transport.requests import Request
+from google.oauth2.credentials import Credentials
+from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
+from googleapiclient.http import MediaIoBaseDownload
+
+from .config import AppConfig
+from .dedupe_db import AccountRecord, DedupeDB
 
 logger = logging.getLogger(__name__)
 
@@ -23,17 +29,23 @@ TAKEOUT_ZIP_RE = re.compile(
     re.IGNORECASE,
 )
 
+DOWNLOAD_CHUNK_SIZE = 16 * 1024 * 1024  # 16 MB chunks
+
 
 class DriveFetchError(RuntimeError):
-    """Raised when an rclone operation fails for an account."""
+    """Raised when a Google Drive API operation fails for an account."""
+
+
+class DriveAuthError(DriveFetchError):
+    """Raised when an account's OAuth 2.0 refresh token is invalid/revoked and needs re-auth."""
 
 
 @dataclass(frozen=True)
 class RemoteZipFile:
-    """Metadata for a single .zip object on a Google Drive remote."""
+    """Metadata for a single .zip object in Google Drive."""
 
+    file_id: str
     name: str
-    remote_rel_path: str
     size: int
     mod_time: Optional[datetime]
     part_num: Optional[int]
@@ -47,7 +59,7 @@ class ExportBatch:
     batch_id: str
     source: str  # "drive" or "local"
     local_zips: list[Path] = field(default_factory=list)
-    remote_account: Optional[AccountConfig] = None
+    remote_account: Optional[AccountRecord] = None
     remote_files: list[RemoteZipFile] = field(default_factory=list)
 
     @property
@@ -92,79 +104,183 @@ def _parts_are_contiguous(part_nums: list[Optional[int]]) -> bool:
     return unique_sorted == list(range(1, len(unique_sorted) + 1))
 
 
-class RcloneDriveFetcher:
-    """Fetches and cleans up Takeout zip batches from Google Drive via rclone."""
+def _escape_drive_query_literal(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("'", "\\'")
 
-    def __init__(self, config: AppConfig, rclone_bin: str = "rclone") -> None:
+
+class GoogleDriveFetcher:
+    """Fetches and cleans up Takeout zip batches directly via Google Drive API v3."""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        *,
+        service_factory: Optional[Callable[[Credentials], Any]] = None,
+    ) -> None:
         self.config = config
-        self.rclone_bin = rclone_bin
+        self._service_factory = service_factory or self._default_service_factory
 
-    def _base_cmd(self) -> list[str]:
-        return [
-            self.rclone_bin,
-            "--config",
-            str(self.config.rclone_config_path),
-        ]
+    @staticmethod
+    def _default_service_factory(creds: Credentials) -> Any:
+        return build("drive", "v3", credentials=creds, cache_discovery=False)
 
-    def _run_rclone(self, args: list[str]) -> subprocess.CompletedProcess[str]:
-        cmd = self._base_cmd() + args
-        logger.debug("Running rclone: %s", " ".join(cmd))
-        try:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                check=False,
+    def _build_credentials(
+        self,
+        account: AccountRecord,
+        *,
+        db: Optional[DedupeDB] = None,
+    ) -> Credentials:
+        if not self.config.oauth_configured:
+            raise DriveAuthError(
+                "GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are not configured."
             )
-        except FileNotFoundError as exc:
-            raise DriveFetchError(f"rclone binary not found: {self.rclone_bin}") from exc
 
-        if proc.returncode != 0:
-            stderr = (proc.stderr or "").strip()
-            raise DriveFetchError(
-                f"rclone failed (exit {proc.returncode}): {stderr or proc.stdout.strip()}"
+        expiry: Optional[datetime] = None
+        if account.token_expiry:
+            parsed = _parse_iso_time(account.token_expiry)
+            if parsed is not None:
+                # google-auth compares against naive UTC utcnow()
+                expiry = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+
+        creds = Credentials(
+            token=account.access_token,
+            refresh_token=account.refresh_token,
+            token_uri=account.token_uri or "https://oauth2.googleapis.com/token",
+            client_id=self.config.google_client_id,
+            client_secret=self.config.google_client_secret,
+            scopes=account.scopes or [self.config.google_drive_scope],
+            expiry=expiry,
+        )
+
+        if not creds.valid:
+            try:
+                creds.refresh(Request())
+            except RefreshError as exc:
+                msg = f"OAuth refresh token expired or revoked for account {account.name}: {exc}"
+                if db is not None and account.id is not None:
+                    db.update_account_status(
+                        account.id, status="needs_reauth", last_error=msg
+                    )
+                raise DriveAuthError(msg) from exc
+            except Exception as exc:
+                msg = f"Failed to refresh OAuth token for account {account.name}: {exc}"
+                if db is not None and account.id is not None:
+                    db.update_account_status(account.id, status="error", last_error=msg)
+                raise DriveFetchError(msg) from exc
+
+            new_expiry: Optional[str] = None
+            if creds.expiry is not None:
+                dt = creds.expiry
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                new_expiry = dt.astimezone(timezone.utc).isoformat()
+            account.access_token = creds.token
+            account.token_expiry = new_expiry
+            if db is not None and account.id is not None:
+                db.update_account_token(
+                    account.id,
+                    access_token=creds.token,
+                    token_expiry=new_expiry,
+                )
+
+        return creds
+
+    def _get_service(
+        self,
+        account: AccountRecord,
+        *,
+        db: Optional[DedupeDB] = None,
+    ) -> Any:
+        creds = self._build_credentials(account, db=db)
+        return self._service_factory(creds)
+
+    def _resolve_folder_id(self, service: Any, folder_path: str) -> Optional[str]:
+        segments = [seg.strip() for seg in folder_path.strip("/").split("/") if seg.strip()]
+        if not segments:
+            return "root"
+
+        parent_id = "root"
+        for seg in segments:
+            escaped = _escape_drive_query_literal(seg)
+            query = (
+                f"name = '{escaped}' "
+                f"and '{parent_id}' in parents "
+                "and mimeType = 'application/vnd.google-apps.folder' "
+                "and trashed = false"
             )
-        return proc
+            resp = (
+                service.files()
+                .list(
+                    q=query,
+                    spaces="drive",
+                    fields="files(id, name)",
+                    pageSize=10,
+                )
+                .execute()
+            )
+            files = resp.get("files", [])
+            if not files:
+                return None
+            parent_id = files[0]["id"]
+        return parent_id
 
     def list_batches(
         self,
-        account: AccountConfig,
+        account: AccountRecord,
         *,
+        db: Optional[DedupeDB] = None,
         now_utc: Optional[datetime] = None,
     ) -> list[ExportBatch]:
-        """List complete, settled Takeout zip batches on the account's Drive remote."""
-        if not self.config.rclone_config_path.exists():
-            raise DriveFetchError(
-                f"rclone config not found at {self.config.rclone_config_path}"
-            )
-
-        remote_target = f"{account.remote}:{account.path.strip('/')}"
-        proc = self._run_rclone(
-            ["lsjson", "--files-only", "--no-mimetype", remote_target]
-        )
-
+        """List complete, settled Takeout zip batches in the account's Google Drive folder."""
+        service = self._get_service(account, db=db)
         try:
-            entries = json.loads(proc.stdout or "[]")
-        except json.JSONDecodeError as exc:
+            folder_id = self._resolve_folder_id(service, account.drive_folder)
+            if folder_id is None:
+                logger.info(
+                    "Drive folder %r not found for account %s; nothing to sync",
+                    account.drive_folder,
+                    account.name,
+                )
+                return []
+
+            query = f"'{folder_id}' in parents and trashed = false"
+            entries: list[dict[str, Any]] = []
+            page_token: Optional[str] = None
+            while True:
+                resp = (
+                    service.files()
+                    .list(
+                        q=query,
+                        spaces="drive",
+                        fields="nextPageToken, files(id, name, size, modifiedTime, mimeType)",
+                        pageSize=200,
+                        pageToken=page_token,
+                    )
+                    .execute()
+                )
+                entries.extend(resp.get("files", []))
+                page_token = resp.get("nextPageToken")
+                if not page_token:
+                    break
+        except HttpError as exc:
             raise DriveFetchError(
-                f"Invalid JSON from rclone lsjson for account {account.name}: {exc}"
+                f"Google Drive API error listing {account.drive_folder!r} for {account.name}: {exc}"
             ) from exc
 
         grouped: dict[str, list[RemoteZipFile]] = {}
         for item in entries:
-            if item.get("IsDir"):
+            if item.get("mimeType") == "application/vnd.google-apps.folder":
                 continue
-            name = str(item.get("Name", ""))
+            name = str(item.get("name", ""))
             if not name.lower().endswith(".zip"):
                 continue
             batch_id, part_num = parse_takeout_zip_name(name)
-            rel_path = str(item.get("Path", name))
-            size = int(item.get("Size", -1))
-            mod_time = _parse_iso_time(item.get("ModTime"))
+            size = int(item.get("size", -1)) if item.get("size") is not None else -1
+            mod_time = _parse_iso_time(item.get("modifiedTime"))
             grouped.setdefault(batch_id, []).append(
                 RemoteZipFile(
+                    file_id=str(item["id"]),
                     name=name,
-                    remote_rel_path=rel_path,
                     size=size,
                     mod_time=mod_time,
                     part_num=part_num,
@@ -216,35 +332,50 @@ class RcloneDriveFetcher:
 
         return batches
 
-    def download_batch(self, batch: ExportBatch) -> list[Path]:
+    def download_batch(
+        self,
+        batch: ExportBatch,
+        *,
+        db: Optional[DedupeDB] = None,
+    ) -> list[Path]:
         """Download ALL parts of a Drive export batch into /staging/<account>/<batch_id>/."""
         if not batch.remote_account or not batch.remote_files:
             raise DriveFetchError(f"Batch ({batch.account}, {batch.batch_id}) has no remote files")
 
+        service = self._get_service(batch.remote_account, db=db)
         dest_dir = self.config.staging_dir / batch.account / batch.batch_id
         dest_dir.mkdir(parents=True, exist_ok=True)
 
-        remote_prefix = batch.remote_account.path.strip("/")
         downloaded: list[Path] = []
         for rf in batch.remote_files:
-            remote_full = (
-                f"{batch.remote_account.remote}:{remote_prefix}/{rf.remote_rel_path}"
-                if remote_prefix
-                else f"{batch.remote_account.remote}:{rf.remote_rel_path}"
-            )
             local_path = dest_dir / rf.name
             if local_path.exists() and rf.size >= 0 and local_path.stat().st_size == rf.size:
-                logger.info(
-                    "Reusing already-staged zip %s (%d bytes)", local_path, rf.size
-                )
-            else:
-                logger.info(
-                    "Downloading %s -> %s", remote_full, local_path
-                )
-                self._run_rclone(["copyto", remote_full, str(local_path)])
+                logger.info("Reusing already-staged zip %s (%d bytes)", local_path, rf.size)
+                downloaded.append(local_path)
+                continue
 
-            if not local_path.exists():
-                raise DriveFetchError(f"Expected downloaded zip missing: {local_path}")
+            tmp_path = dest_dir / f".{rf.name}.part"
+            logger.info("Downloading Drive file %s (id=%s) -> %s", rf.name, rf.file_id, local_path)
+            try:
+                request = service.files().get_media(fileId=rf.file_id)
+                with open(tmp_path, "wb") as fh:
+                    downloader = MediaIoBaseDownload(fh, request, chunksize=DOWNLOAD_CHUNK_SIZE)
+                    done = False
+                    last_pct = -1
+                    while not done:
+                        status, done = downloader.next_chunk()
+                        if status:
+                            pct = int(status.progress() * 100)
+                            if pct >= last_pct + 25 or done:
+                                logger.info("Download %s: %d%%", rf.name, pct)
+                                last_pct = pct
+                tmp_path.replace(local_path)
+            except Exception as exc:
+                tmp_path.unlink(missing_ok=True)
+                raise DriveFetchError(
+                    f"Failed downloading {rf.name} (id={rf.file_id}) for {batch.account}: {exc}"
+                ) from exc
+
             if rf.size >= 0 and local_path.stat().st_size != rf.size:
                 raise DriveFetchError(
                     f"Size mismatch for {local_path}: expected {rf.size}, got {local_path.stat().st_size}"
@@ -254,19 +385,24 @@ class RcloneDriveFetcher:
         batch.local_zips = downloaded
         return downloaded
 
-    def delete_remote_batch(self, batch: ExportBatch) -> None:
-        """Delete all remote zips belonging to a completed Drive batch."""
+    def delete_remote_batch(
+        self,
+        batch: ExportBatch,
+        *,
+        db: Optional[DedupeDB] = None,
+    ) -> None:
+        """Permanently delete processed Takeout zip files for a completed batch from Google Drive."""
         if not batch.remote_account or not batch.remote_files:
             return
-        remote_prefix = batch.remote_account.path.strip("/")
+        service = self._get_service(batch.remote_account, db=db)
         for rf in batch.remote_files:
-            remote_full = (
-                f"{batch.remote_account.remote}:{remote_prefix}/{rf.remote_rel_path}"
-                if remote_prefix
-                else f"{batch.remote_account.remote}:{rf.remote_rel_path}"
-            )
-            logger.info("Deleting processed archive from Drive: %s", remote_full)
-            self._run_rclone(["deletefile", remote_full])
+            logger.info("Deleting processed archive from Drive: %s (id=%s)", rf.name, rf.file_id)
+            try:
+                service.files().delete(fileId=rf.file_id).execute()
+            except HttpError as exc:
+                raise DriveFetchError(
+                    f"Failed deleting Drive file {rf.name} (id={rf.file_id}): {exc}"
+                ) from exc
 
 
 def discover_local_inbox_batches(

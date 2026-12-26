@@ -1,4 +1,4 @@
-"""Shared SQLite deduplication and metadata tracking database (/data/sync.db)."""
+"""Shared SQLite database (/data/sync.db) for OAuth accounts, dedupe tracking, and run history."""
 
 from __future__ import annotations
 
@@ -9,8 +9,28 @@ from pathlib import Path
 import sqlite3
 from typing import Any, Optional
 
+from .config import validate_account_name
+
 
 SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS accounts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    email TEXT,
+    drive_folder TEXT NOT NULL DEFAULT 'Takeout',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    access_token TEXT,
+    refresh_token TEXT NOT NULL,
+    token_uri TEXT NOT NULL DEFAULT 'https://oauth2.googleapis.com/token',
+    token_expiry TEXT,
+    scopes_json TEXT,
+    status TEXT NOT NULL DEFAULT 'healthy',
+    last_error TEXT,
+    last_sync_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS media_files (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     raw_sha256 TEXT NOT NULL UNIQUE,
@@ -44,6 +64,9 @@ CREATE INDEX IF NOT EXISTS idx_media_phash_window
 CREATE INDEX IF NOT EXISTS idx_media_account_batch
     ON media_files(source_account, export_batch_id);
 
+CREATE INDEX IF NOT EXISTS idx_media_status
+    ON media_files(status);
+
 CREATE TABLE IF NOT EXISTS processed_batches (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     account TEXT NOT NULL,
@@ -53,7 +76,58 @@ CREATE TABLE IF NOT EXISTS processed_batches (
     processed_at TEXT NOT NULL,
     UNIQUE(account, batch_id)
 );
+
+CREATE TABLE IF NOT EXISTS sync_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trigger TEXT NOT NULL,
+    dry_run INTEGER NOT NULL DEFAULT 0,
+    account_filter TEXT,
+    local_only INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    summary_json TEXT,
+    error_message TEXT
+);
 """
+
+
+@dataclass
+class AccountRecord:
+    """Connected Google Drive account stored in SQLite with OAuth 2.0 refresh token."""
+
+    name: str
+    refresh_token: str
+    email: Optional[str] = None
+    drive_folder: str = "Takeout"
+    enabled: bool = True
+    access_token: Optional[str] = None
+    token_uri: str = "https://oauth2.googleapis.com/token"
+    token_expiry: Optional[str] = None
+    scopes: list[str] | None = None
+    status: str = "healthy"  # healthy | needs_reauth | error
+    last_error: Optional[str] = None
+    last_sync_at: Optional[str] = None
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+    id: Optional[int] = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        """Serialize account metadata for the Web UI without leaking OAuth tokens."""
+        return {
+            "id": self.id,
+            "name": self.name,
+            "email": self.email,
+            "drive_folder": self.drive_folder,
+            "enabled": self.enabled,
+            "status": self.status,
+            "last_error": self.last_error,
+            "last_sync_at": self.last_sync_at,
+            "token_expiry": self.token_expiry,
+            "scopes": self.scopes or [],
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
 
 
 @dataclass
@@ -76,7 +150,7 @@ class MediaRecord:
     source_account: str
     export_batch_id: str
     processed_at: str
-    status: str = "active"
+    status: str = "active"  # active | quarantined | purged
     duplicate_of_id: Optional[int] = None
     hamming_distance: Optional[int] = None
     id: Optional[int] = None
@@ -84,6 +158,65 @@ class MediaRecord:
     @property
     def resolution(self) -> int:
         return (self.width or 0) * (self.height or 0)
+
+
+@dataclass
+class SyncRunRecord:
+    """Row representation of the sync_runs table."""
+
+    id: int
+    trigger: str
+    dry_run: bool
+    account_filter: Optional[str]
+    local_only: bool
+    status: str
+    started_at: str
+    finished_at: Optional[str]
+    summary: dict[str, Any]
+    error_message: Optional[str] = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "trigger": self.trigger,
+            "dry_run": self.dry_run,
+            "account_filter": self.account_filter,
+            "local_only": self.local_only,
+            "status": self.status,
+            "started_at": self.started_at,
+            "finished_at": self.finished_at,
+            "summary": self.summary,
+            "error_message": self.error_message,
+        }
+
+
+def _row_to_account(row: sqlite3.Row) -> AccountRecord:
+    scopes_raw = row["scopes_json"]
+    scopes: list[str] = []
+    if scopes_raw:
+        try:
+            parsed = json.loads(scopes_raw)
+            if isinstance(parsed, list):
+                scopes = [str(s) for s in parsed]
+        except json.JSONDecodeError:
+            scopes = []
+    return AccountRecord(
+        id=row["id"],
+        name=row["name"],
+        email=row["email"],
+        drive_folder=row["drive_folder"],
+        enabled=bool(row["enabled"]),
+        access_token=row["access_token"],
+        refresh_token=row["refresh_token"],
+        token_uri=row["token_uri"],
+        token_expiry=row["token_expiry"],
+        scopes=scopes,
+        status=row["status"],
+        last_error=row["last_error"],
+        last_sync_at=row["last_sync_at"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
 
 
 def _row_to_record(row: sqlite3.Row) -> MediaRecord:
@@ -111,8 +244,31 @@ def _row_to_record(row: sqlite3.Row) -> MediaRecord:
     )
 
 
+def _row_to_sync_run(row: sqlite3.Row) -> SyncRunRecord:
+    summary: dict[str, Any] = {}
+    if row["summary_json"]:
+        try:
+            parsed = json.loads(row["summary_json"])
+            if isinstance(parsed, dict):
+                summary = parsed
+        except json.JSONDecodeError:
+            pass
+    return SyncRunRecord(
+        id=row["id"],
+        trigger=row["trigger"],
+        dry_run=bool(row["dry_run"]),
+        account_filter=row["account_filter"],
+        local_only=bool(row["local_only"]),
+        status=row["status"],
+        started_at=row["started_at"],
+        finished_at=row["finished_at"],
+        summary=summary,
+        error_message=row["error_message"],
+    )
+
+
 class DedupeDB:
-    """Persistent cross-account SQLite store for exact & perceptual deduplication."""
+    """Persistent cross-account SQLite store for accounts, deduplication, and run history."""
 
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
@@ -132,6 +288,199 @@ class DedupeDB:
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         self.close()
+
+    # ------------------------------------------------------------------
+    # Accounts (OAuth 2.0)
+    # ------------------------------------------------------------------
+
+    def list_accounts(self, *, enabled_only: bool = False) -> list[AccountRecord]:
+        sql = "SELECT * FROM accounts"
+        if enabled_only:
+            sql += " WHERE enabled = 1"
+        sql += " ORDER BY name ASC"
+        cur = self._conn.execute(sql)
+        return [_row_to_account(r) for r in cur.fetchall()]
+
+    def get_account_by_id(self, account_id: int) -> Optional[AccountRecord]:
+        cur = self._conn.execute("SELECT * FROM accounts WHERE id = ? LIMIT 1", (account_id,))
+        row = cur.fetchone()
+        return _row_to_account(row) if row else None
+
+    def get_account_by_name(self, name: str) -> Optional[AccountRecord]:
+        cur = self._conn.execute("SELECT * FROM accounts WHERE name = ? LIMIT 1", (name,))
+        row = cur.fetchone()
+        return _row_to_account(row) if row else None
+
+    def upsert_account(
+        self,
+        *,
+        name: str,
+        email: Optional[str],
+        drive_folder: str,
+        access_token: Optional[str],
+        refresh_token: str,
+        token_uri: str = "https://oauth2.googleapis.com/token",
+        token_expiry: Optional[str] = None,
+        scopes: Optional[list[str]] = None,
+        enabled: bool = True,
+        account_id: Optional[int] = None,
+    ) -> AccountRecord:
+        clean_name = validate_account_name(name)
+        clean_folder = drive_folder.strip().strip("/") or "Takeout"
+        now_iso = datetime.now(timezone.utc).isoformat()
+        scopes_json = json.dumps(scopes or [])
+
+        if account_id is not None:
+            existing = self.get_account_by_id(account_id)
+            if existing is not None:
+                self._conn.execute(
+                    """
+                    UPDATE accounts
+                    SET name = ?,
+                        email = COALESCE(?, email),
+                        drive_folder = ?,
+                        access_token = ?,
+                        refresh_token = ?,
+                        token_uri = ?,
+                        token_expiry = ?,
+                        scopes_json = ?,
+                        status = 'healthy',
+                        last_error = NULL,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        clean_name,
+                        email,
+                        clean_folder,
+                        access_token,
+                        refresh_token,
+                        token_uri,
+                        token_expiry,
+                        scopes_json,
+                        now_iso,
+                        account_id,
+                    ),
+                )
+                self._conn.commit()
+                updated = self.get_account_by_id(account_id)
+                assert updated is not None
+                return updated
+
+        self._conn.execute(
+            """
+            INSERT INTO accounts (
+                name, email, drive_folder, enabled, access_token, refresh_token,
+                token_uri, token_expiry, scopes_json, status, last_error,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'healthy', NULL, ?, ?)
+            ON CONFLICT(name) DO UPDATE SET
+                email = COALESCE(excluded.email, accounts.email),
+                drive_folder = excluded.drive_folder,
+                access_token = excluded.access_token,
+                refresh_token = excluded.refresh_token,
+                token_uri = excluded.token_uri,
+                token_expiry = excluded.token_expiry,
+                scopes_json = excluded.scopes_json,
+                status = 'healthy',
+                last_error = NULL,
+                updated_at = excluded.updated_at
+            """,
+            (
+                clean_name,
+                email,
+                clean_folder,
+                int(enabled),
+                access_token,
+                refresh_token,
+                token_uri,
+                token_expiry,
+                scopes_json,
+                now_iso,
+                now_iso,
+            ),
+        )
+        self._conn.commit()
+        rec = self.get_account_by_name(clean_name)
+        assert rec is not None
+        return rec
+
+    def update_account_settings(
+        self,
+        account_id: int,
+        *,
+        drive_folder: Optional[str] = None,
+        enabled: Optional[bool] = None,
+    ) -> Optional[AccountRecord]:
+        existing = self.get_account_by_id(account_id)
+        if existing is None:
+            return None
+        new_folder = (
+            drive_folder.strip().strip("/") or "Takeout"
+            if drive_folder is not None
+            else existing.drive_folder
+        )
+        new_enabled = existing.enabled if enabled is None else enabled
+        now_iso = datetime.now(timezone.utc).isoformat()
+        self._conn.execute(
+            """
+            UPDATE accounts
+            SET drive_folder = ?, enabled = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (new_folder, int(new_enabled), now_iso, account_id),
+        )
+        self._conn.commit()
+        return self.get_account_by_id(account_id)
+
+    def update_account_token(
+        self,
+        account_id: int,
+        *,
+        access_token: Optional[str],
+        token_expiry: Optional[str],
+    ) -> None:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        self._conn.execute(
+            """
+            UPDATE accounts
+            SET access_token = ?, token_expiry = ?, status = 'healthy', last_error = NULL, updated_at = ?
+            WHERE id = ?
+            """,
+            (access_token, token_expiry, now_iso, account_id),
+        )
+        self._conn.commit()
+
+    def update_account_status(
+        self,
+        account_id: int,
+        *,
+        status: str,
+        last_error: Optional[str] = None,
+        last_sync_at: Optional[str] = None,
+    ) -> None:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        self._conn.execute(
+            """
+            UPDATE accounts
+            SET status = ?,
+                last_error = ?,
+                last_sync_at = COALESCE(?, last_sync_at),
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (status, last_error, last_sync_at, now_iso, account_id),
+        )
+        self._conn.commit()
+
+    def delete_account(self, account_id: int) -> bool:
+        cur = self._conn.execute("DELETE FROM accounts WHERE id = ?", (account_id,))
+        self._conn.commit()
+        return cur.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # Media & Deduplication
+    # ------------------------------------------------------------------
 
     def get_by_raw_sha256(self, raw_sha256: str) -> Optional[MediaRecord]:
         cur = self._conn.execute(
@@ -225,6 +574,34 @@ class DedupeDB:
         )
         self._conn.commit()
 
+    def mark_purged(self, record_id: int) -> bool:
+        """Mark a quarantined duplicate as purged after deleting it from /dupes_review/.
+
+        Keeps the raw_sha256 row so future full exports continue to skip it automatically.
+        """
+        cur = self._conn.execute(
+            "UPDATE media_files SET status = 'purged' WHERE id = ? AND status = 'quarantined'",
+            (record_id,),
+        )
+        self._conn.commit()
+        return cur.rowcount > 0
+
+    def list_quarantined_pairs(self) -> list[tuple[MediaRecord, Optional[MediaRecord]]]:
+        """Return (quarantined_loser, active_winner) pairs for the /dupes_review/ UI."""
+        cur = self._conn.execute(
+            """
+            SELECT * FROM media_files
+            WHERE status = 'quarantined'
+            ORDER BY processed_at DESC, id DESC
+            """
+        )
+        losers = [_row_to_record(r) for r in cur.fetchall()]
+        pairs: list[tuple[MediaRecord, Optional[MediaRecord]]] = []
+        for loser in losers:
+            winner = self.get_by_id(loser.duplicate_of_id) if loser.duplicate_of_id else None
+            pairs.append((loser, winner))
+        return pairs
+
     def update_metadata_after_rescue(
         self,
         record_id: int,
@@ -246,6 +623,26 @@ class DedupeDB:
             (final_sha256, file_size, int(has_gps), int(has_description), record_id),
         )
         self._conn.commit()
+
+    def get_library_stats(self) -> dict[str, int]:
+        cur = self._conn.execute(
+            """
+            SELECT status, COUNT(*) AS cnt
+            FROM media_files
+            GROUP BY status
+            """
+        )
+        counts = {row["status"]: int(row["cnt"]) for row in cur.fetchall()}
+        return {
+            "active": counts.get("active", 0),
+            "quarantined": counts.get("quarantined", 0),
+            "purged": counts.get("purged", 0),
+            "total": sum(counts.values()),
+        }
+
+    # ------------------------------------------------------------------
+    # Batches & Run History
+    # ------------------------------------------------------------------
 
     def record_batch(
         self,
@@ -274,6 +671,52 @@ class DedupeDB:
             (account, batch_id),
         )
         return cur.fetchone() is not None
+
+    def start_sync_run(
+        self,
+        *,
+        trigger: str,
+        dry_run: bool,
+        account_filter: Optional[str] = None,
+        local_only: bool = False,
+    ) -> int:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        cur = self._conn.execute(
+            """
+            INSERT INTO sync_runs (
+                trigger, dry_run, account_filter, local_only, status, started_at
+            ) VALUES (?, ?, ?, ?, 'running', ?)
+            """,
+            (trigger, int(dry_run), account_filter, int(local_only), now_iso),
+        )
+        self._conn.commit()
+        return int(cur.lastrowid)
+
+    def finish_sync_run(
+        self,
+        run_id: int,
+        *,
+        status: str,
+        summary: dict[str, Any],
+        error_message: Optional[str] = None,
+    ) -> None:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        self._conn.execute(
+            """
+            UPDATE sync_runs
+            SET status = ?, finished_at = ?, summary_json = ?, error_message = ?
+            WHERE id = ?
+            """,
+            (status, now_iso, json.dumps(summary), error_message, run_id),
+        )
+        self._conn.commit()
+
+    def list_recent_runs(self, limit: int = 25) -> list[SyncRunRecord]:
+        cur = self._conn.execute(
+            "SELECT * FROM sync_runs ORDER BY id DESC LIMIT ?",
+            (limit,),
+        )
+        return [_row_to_sync_run(r) for r in cur.fetchall()]
 
     def count_all(self) -> int:
         cur = self._conn.execute("SELECT COUNT(*) FROM media_files")

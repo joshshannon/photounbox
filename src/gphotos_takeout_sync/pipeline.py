@@ -12,12 +12,13 @@ import shutil
 from typing import Optional
 from zoneinfo import ZoneInfo
 
-from .config import AccountConfig, AppConfig, load_accounts
-from .dedupe_db import DedupeDB, MediaRecord
+from .config import AppConfig
+from .dedupe_db import AccountRecord, DedupeDB, MediaRecord
 from .drive_fetcher import (
+    DriveAuthError,
     DriveFetchError,
     ExportBatch,
-    RcloneDriveFetcher,
+    GoogleDriveFetcher,
     discover_local_inbox_batches,
 )
 from .exif_writer import ExifToolError, ExifToolWrapper
@@ -80,11 +81,11 @@ class SyncPipeline:
         self,
         config: AppConfig,
         *,
-        drive_fetcher: Optional[RcloneDriveFetcher] = None,
+        drive_fetcher: Optional[GoogleDriveFetcher] = None,
         exiftool: Optional[ExifToolWrapper] = None,
     ) -> None:
         self.config = config
-        self.drive_fetcher = drive_fetcher or RcloneDriveFetcher(config)
+        self.drive_fetcher = drive_fetcher or GoogleDriveFetcher(config)
         self.exiftool = exiftool or ExifToolWrapper()
         self.tz: ZoneInfo = config.get_zoneinfo()
 
@@ -118,19 +119,37 @@ class SyncPipeline:
         processed_drive_keys: set[tuple[str, str]] = set()
 
         try:
-            # 1. Process configured Google Drive accounts (with per-account failure isolation)
-            if not local_only:
-                accounts = self._load_filtered_accounts(account_filter)
+            # 1. Process configured Google Drive accounts from SQLite (with per-account failure isolation)
+            if not local_only and db is not None:
+                accounts = self._load_filtered_accounts(db, account_filter)
                 for account in accounts:
                     acc_summary = summary.get_or_create_account(account.name)
                     try:
-                        batches = self.drive_fetcher.list_batches(account)
+                        batches = self.drive_fetcher.list_batches(account, db=db)
+                    except DriveAuthError as exc:
+                        logger.error(
+                            "Account %s needs OAuth re-authentication (isolated; continuing others): %s",
+                            account.name,
+                            exc,
+                        )
+                        if account.id is not None:
+                            db.update_account_status(
+                                account.id, status="needs_reauth", last_error=str(exc)
+                            )
+                        acc_summary.errors += 1
+                        acc_summary.failed_reason = str(exc)
+                        acc_summary.log(logger, dry_run=self.config.dry_run)
+                        continue
                     except (DriveFetchError, Exception) as exc:
                         logger.error(
                             "Account %s failed while listing Drive exports (isolated; continuing others): %s",
                             account.name,
                             exc,
                         )
+                        if account.id is not None:
+                            db.update_account_status(
+                                account.id, status="error", last_error=str(exc)
+                            )
                         acc_summary.errors += 1
                         acc_summary.failed_reason = str(exc)
                         acc_summary.log(logger, dry_run=self.config.dry_run)
@@ -150,6 +169,23 @@ class SyncPipeline:
                             reserved_quarantine_paths=reserved_quarantine_paths,
                         )
                         acc_summary.add_batch(batch_summary)
+
+                    if account.id is not None:
+                        sync_now = datetime.now(timezone.utc).isoformat()
+                        if acc_summary.errors == 0:
+                            db.update_account_status(
+                                account.id,
+                                status="healthy",
+                                last_error=None,
+                                last_sync_at=sync_now,
+                            )
+                        else:
+                            db.update_account_status(
+                                account.id,
+                                status="error",
+                                last_error=f"{acc_summary.errors} error(s) during last sync",
+                                last_sync_at=sync_now,
+                            )
 
                     acc_summary.log(logger, dry_run=self.config.dry_run)
 
@@ -185,9 +221,11 @@ class SyncPipeline:
         summary.log(logger, dry_run=self.config.dry_run)
         return summary
 
-    def _load_filtered_accounts(self, account_filter: Optional[str]) -> list[AccountConfig]:
-        accounts = load_accounts(self.config.accounts_config_path)
-        selected: list[AccountConfig] = []
+    def _load_filtered_accounts(
+        self, db: DedupeDB, account_filter: Optional[str]
+    ) -> list[AccountRecord]:
+        accounts = db.list_accounts()
+        selected: list[AccountRecord] = []
         for acc in accounts:
             if account_filter and acc.name != account_filter:
                 continue
@@ -218,7 +256,7 @@ class SyncPipeline:
         try:
             # Download ALL parts of Drive batch before extracting
             if batch.is_from_drive:
-                self.drive_fetcher.download_batch(batch)
+                self.drive_fetcher.download_batch(batch, db=db)
 
             if not batch.local_zips:
                 logger.warning("Batch (%s, %s) has no zip files", batch.account, batch.batch_id)
@@ -302,7 +340,7 @@ class SyncPipeline:
                         "completed",
                         batch_summary.to_dict(),
                     )
-                self._cleanup_completed_batch(batch)
+                self._cleanup_completed_batch(batch, db=db)
         else:
             if not self.config.dry_run and db is not None:
                 db.record_batch(
@@ -804,7 +842,9 @@ class SyncPipeline:
 
         batch_summary.new_imported += 1
 
-    def _cleanup_completed_batch(self, batch: ExportBatch) -> None:
+    def _cleanup_completed_batch(
+        self, batch: ExportBatch, *, db: Optional[DedupeDB] = None
+    ) -> None:
         """Remove local staging zips (and Drive zips if DELETE_FROM_DRIVE=true) after a clean batch."""
         for zpath in batch.local_zips:
             try:
@@ -815,7 +855,7 @@ class SyncPipeline:
 
         if batch.is_from_drive and self.config.delete_from_drive:
             try:
-                self.drive_fetcher.delete_remote_batch(batch)
+                self.drive_fetcher.delete_remote_batch(batch, db=db)
             except DriveFetchError as exc:
                 logger.error(
                     "Failed to delete processed Drive archives for (%s, %s): %s",

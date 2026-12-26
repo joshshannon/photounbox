@@ -27,7 +27,7 @@ jobs:
             -v "${{ github.workspace }}/tests:/app/tests:ro" \
             --entrypoint sh \
             gphotos-takeout-sync:ci \
-            -c "pip install -q pytest && pytest -v /app/tests"
+            -c "pip install -q pytest httpx && pytest -v /app/tests"
 
   publish:
     name: Build & Push Multi-Arch Image to GHCR

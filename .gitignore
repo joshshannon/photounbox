@@ -1,11 +1,9 @@
 # Secrets & personal configuration
-config/rclone.conf
-config/accounts.yaml
-rclone.conf
-accounts.yaml
 .env
 .env.*
 !.env.example
+config/
+*.conf
 
 # Runtime data, staging, and media directories
 data/

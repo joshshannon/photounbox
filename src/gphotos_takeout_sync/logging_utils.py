@@ -1,24 +1,65 @@
-"""Structured logging and per-account / combined summary reporting."""
+"""Structured logging, in-memory log buffer for Web UI, and summary reporting."""
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import asdict, dataclass, field
 import json
 import logging
 import sys
+import threading
 from typing import Any
 
 
+class RingBufferLogHandler(logging.Handler):
+    """Thread-safe ring buffer capturing recent formatted log lines for the Web UI."""
+
+    def __init__(self, max_entries: int = 300) -> None:
+        super().__init__()
+        self._buf: deque[str] = deque(maxlen=max_entries)
+        self._lock = threading.Lock()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            line = self.format(record)
+        except Exception:
+            return
+        with self._lock:
+            self._buf.append(line)
+
+    def get_lines(self, limit: int = 150) -> list[str]:
+        with self._lock:
+            if limit <= 0:
+                return []
+            return list(self._buf)[-limit:]
+
+
+_LOG_BUFFER = RingBufferLogHandler(max_entries=400)
+
+
+def get_recent_logs(limit: int = 150) -> list[str]:
+    """Return up to `limit` recent log lines captured from the root logger."""
+    return _LOG_BUFFER.get_lines(limit)
+
+
 def configure_logging(level: str = "INFO") -> None:
-    """Configure root logger for clean container stdout output."""
+    """Configure root logger for clean container stdout + Web UI ring buffer."""
     numeric_level = getattr(logging, level.upper(), logging.INFO)
+    fmt = "%(asctime)s %(levelname)-7s [%(name)s] %(message)s"
+    datefmt = "%Y-%m-%dT%H:%M:%S%z"
     logging.basicConfig(
         level=numeric_level,
-        format="%(asctime)s %(levelname)-7s [%(name)s] %(message)s",
-        datefmt="%Y-%m-%dT%H:%M:%S%z",
+        format=fmt,
+        datefmt=datefmt,
         stream=sys.stdout,
         force=True,
     )
+    _LOG_BUFFER.setFormatter(logging.Formatter(fmt=fmt, datefmt=datefmt))
+    root = logging.getLogger()
+    if _LOG_BUFFER not in root.handlers:
+        root.addHandler(_LOG_BUFFER)
+    # Reduce noisy Google API discovery cache warnings
+    logging.getLogger("googleapiclient.discovery_cache").setLevel(logging.ERROR)
 
 
 @dataclass
@@ -80,7 +121,7 @@ class AccountSummary:
         self.batch_summaries.append(batch)
 
     def to_dict(self) -> dict[str, Any]:
-        data = {
+        data: dict[str, Any] = {
             "account": self.account,
             "batches_processed": self.batches_processed,
             "total_files": self.total_files,
@@ -119,7 +160,7 @@ class RunSummary:
         return sum(acc.errors for acc in self.accounts.values())
 
     def to_dict(self) -> dict[str, Any]:
-        totals = {
+        return {
             "accounts_count": len(self.accounts),
             "batches_processed": sum(a.batches_processed for a in self.accounts.values()),
             "total_files": sum(a.total_files for a in self.accounts.values()),
@@ -141,7 +182,6 @@ class RunSummary:
             "errors": self.total_errors,
             "unmatched_json": sum(a.unmatched_json for a in self.accounts.values()),
         }
-        return totals
 
     def log(self, logger: logging.Logger, *, dry_run: bool = False) -> None:
         prefix = "[DRY-RUN] " if dry_run else ""
