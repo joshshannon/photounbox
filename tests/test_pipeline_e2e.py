@@ -118,9 +118,17 @@ def test_dry_run_makes_zero_filesystem_or_db_mutations(
 
 
 class _FakeDriveFetcher(GoogleDriveFetcher):
-    def __init__(self, config: AppConfig, zip_source: Path) -> None:
+    def __init__(
+        self,
+        config: AppConfig,
+        zip_source: Path,
+        *,
+        batch_id: str = "takeout-20260701T000000Z",
+    ) -> None:
         super().__init__(config)
         self.zip_source = zip_source
+        self.batch_id = batch_id
+        self.downloaded_batches: list[tuple[str, str]] = []
         self.deleted_batches: list[tuple[str, str]] = []
 
     def list_batches(
@@ -129,13 +137,13 @@ class _FakeDriveFetcher(GoogleDriveFetcher):
         return [
             ExportBatch(
                 account=account.name,
-                batch_id="takeout-20260701T000000Z",
+                batch_id=self.batch_id,
                 source="drive",
                 remote_account=account,
                 remote_files=[
                     RemoteZipFile(
-                        file_id="drive-file-1",
-                        name="takeout-20260701T000000Z-001.zip",
+                        file_id=f"drive-file-{self.batch_id}",
+                        name=f"{self.batch_id}-001.zip",
                         size=self.zip_source.stat().st_size,
                         mod_time=None,
                         part_num=1,
@@ -145,9 +153,10 @@ class _FakeDriveFetcher(GoogleDriveFetcher):
         ]
 
     def download_batch(self, batch: ExportBatch, *, db=None) -> list[Path]:
+        self.downloaded_batches.append((batch.account, batch.batch_id))
         dest = self.config.staging_dir / batch.account / batch.batch_id
         dest.mkdir(parents=True, exist_ok=True)
-        out = dest / "takeout-20260701T000000Z-001.zip"
+        out = dest / f"{batch.batch_id}-001.zip"
         out.write_bytes(self.zip_source.read_bytes())
         batch.local_zips = [out]
         return [out]
@@ -160,7 +169,7 @@ def test_delete_from_drive_flag_respected(app_config: AppConfig, tmp_path: Path)
     with DedupeDB(app_config.db_path) as db:
         db.upsert_account(
             name="account_a",
-            email="a@gmail.com",
+            email="a@example.com",
             drive_folder="Takeout",
             access_token="tok",
             refresh_token="ref",
@@ -178,15 +187,64 @@ def test_delete_from_drive_flag_respected(app_config: AppConfig, tmp_path: Path)
 
     # 1. Default DELETE_FROM_DRIVE=false -> does NOT delete remote batch
     app_config.delete_from_drive = False
-    fetcher1 = _FakeDriveFetcher(app_config, src_zip)
+    fetcher1 = _FakeDriveFetcher(app_config, src_zip, batch_id="takeout-20260701T000000Z")
     SyncPipeline(app_config, drive_fetcher=fetcher1).run()
+    assert fetcher1.downloaded_batches == [("account_a", "takeout-20260701T000000Z")]
     assert fetcher1.deleted_batches == []
 
-    # 2. DELETE_FROM_DRIVE=true -> deletes remote batch after zero-error run
+    # 2. Subsequent run with same batch still on Drive -> skips without re-downloading!
+    fetcher_skip = _FakeDriveFetcher(app_config, src_zip, batch_id="takeout-20260701T000000Z")
+    skip_summary = SyncPipeline(app_config, drive_fetcher=fetcher_skip).run()
+    assert fetcher_skip.downloaded_batches == []
+    assert fetcher_skip.deleted_batches == []
+    assert skip_summary.accounts["account_a"].batches_processed == 0
+
+    # 3. DELETE_FROM_DRIVE=true on a new batch -> downloads & deletes remote batch after zero-error run
     app_config.delete_from_drive = True
-    fetcher2 = _FakeDriveFetcher(app_config, src_zip)
+    fetcher2 = _FakeDriveFetcher(app_config, src_zip, batch_id="takeout-20260702T000000Z")
     SyncPipeline(app_config, drive_fetcher=fetcher2).run()
-    assert fetcher2.deleted_batches == [("account_a", "takeout-20260701T000000Z")]
+    assert fetcher2.downloaded_batches == [("account_a", "takeout-20260702T000000Z")]
+    assert fetcher2.deleted_batches == [("account_a", "takeout-20260702T000000Z")]
+
+
+def test_dry_run_does_not_mark_drive_batch_completed(app_config: AppConfig, tmp_path: Path) -> None:
+    """A dry-run must not block the subsequent live run from downloading and importing the batch."""
+    with DedupeDB(app_config.db_path) as db:
+        db.upsert_account(
+            name="account_a",
+            email="a@example.com",
+            drive_folder="Takeout",
+            access_token="tok",
+            refresh_token="ref",
+        )
+    img_bytes = save_image(tmp_path / "drv2.jpg", seed=17).read_bytes()
+    src_zip = write_zip(
+        tmp_path / "drv2.zip",
+        {
+            "Takeout/Google Photos/Photos from 2024/IMG_DRV2.jpg": img_bytes,
+            "Takeout/Google Photos/Photos from 2024/IMG_DRV2.jpg.json": make_takeout_json(
+                title="IMG_DRV2.jpg", taken_ts=1718454600
+            ),
+        },
+    )
+
+    # Dry-run processes batch but does NOT record it as completed
+    app_config.dry_run = True
+    fetcher_dry = _FakeDriveFetcher(app_config, src_zip, batch_id="takeout-20260703T000000Z")
+    SyncPipeline(app_config, drive_fetcher=fetcher_dry).run()
+    assert fetcher_dry.downloaded_batches == [("account_a", "takeout-20260703T000000Z")]
+    with DedupeDB(app_config.db_path) as db:
+        assert db.is_batch_completed("account_a", "takeout-20260703T000000Z") is False
+
+    # Live run downloads and imports it, then marks it completed so the 3rd run skips it
+    app_config.dry_run = False
+    fetcher_live = _FakeDriveFetcher(app_config, src_zip, batch_id="takeout-20260703T000000Z")
+    live_summary = SyncPipeline(app_config, drive_fetcher=fetcher_live).run()
+    assert live_summary.accounts["account_a"].new_imported == 1
+
+    fetcher_after = _FakeDriveFetcher(app_config, src_zip, batch_id="takeout-20260703T000000Z")
+    SyncPipeline(app_config, drive_fetcher=fetcher_after).run()
+    assert fetcher_after.downloaded_batches == []
 
 
 def test_skip_trashed_photos_by_json_flag_and_trash_folder(

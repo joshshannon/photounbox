@@ -174,6 +174,13 @@ class SyncPipeline:
                     for batch in batches:
                         self._check_cancelled()
                         processed_drive_keys.add((batch.account, batch.batch_id))
+                        if db.is_batch_completed(batch.account, batch.batch_id):
+                            logger.info(
+                                "Skipping already-completed Drive batch (%s, %s)",
+                                batch.account,
+                                batch.batch_id,
+                            )
+                            continue
                         batch_summary = self._process_batch(
                             batch,
                             db=db,
