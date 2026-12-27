@@ -211,7 +211,7 @@
                   <div
                     class="position-relative rounded-lg overflow-hidden bg-black cursor-pointer"
                     :data-testid="`dupe-loser-img-${dupes[vRow.index].loser.id}`"
-                    @click="openPreview(dupes[vRow.index].loser)"
+                    @click="openPreview(dupes[vRow.index], 'loser')"
                   >
                     <v-img
                       v-if="dupes[vRow.index].loser.exists && dupes[vRow.index].loser.thumb_url"
@@ -306,7 +306,7 @@
                   <div
                     class="position-relative rounded-lg overflow-hidden bg-black cursor-pointer"
                     :data-testid="`dupe-winner-img-${dupes[vRow.index].loser.id}`"
-                    @click="dupes[vRow.index].winner && openPreview(dupes[vRow.index].winner!)"
+                    @click="dupes[vRow.index].winner && openPreview(dupes[vRow.index], 'winner')"
                   >
                     <v-img
                       v-if="
@@ -388,7 +388,7 @@
 
             <v-divider />
 
-            <v-card-actions class="px-4 px-sm-5 py-3 d-flex flex-wrap justify-space-between ga-2">
+            <v-card-actions class="px-4 px-sm-5 py-3 d-flex flex-wrap align-center justify-space-between ga-3">
               <div class="d-flex align-center flex-wrap ga-3 text-caption text-medium-emphasis">
                 <v-chip
                   size="small"
@@ -400,14 +400,66 @@
                 </v-chip>
                 <span>Captured: {{ formatDateTime(dupes[vRow.index].loser.capture_date) }}</span>
               </div>
-              <div class="split-action-group">
+
+              <!-- Desktop (md+): separate 1-click action buttons for fast reviewing -->
+              <div v-if="mdAndUp" class="d-flex flex-wrap align-center ga-2">
+                <v-btn
+                  variant="tonal"
+                  color="error"
+                  size="small"
+                  prepend-icon="mdi-delete-outline"
+                  :disabled="purging"
+                  :data-testid="`purge-dupe-btn-${dupes[vRow.index].loser.id}`"
+                  @click="openPurgeOne(dupes[vRow.index])"
+                >
+                  Purge Quarantined
+                </v-btn>
+                <v-btn
+                  variant="tonal"
+                  color="primary"
+                  size="small"
+                  prepend-icon="mdi-content-copy"
+                  :disabled="purging"
+                  :data-testid="`keep-both-btn-${dupes[vRow.index].loser.id}`"
+                  @click="openKeepBoth(dupes[vRow.index])"
+                >
+                  Keep Both
+                </v-btn>
+                <v-btn
+                  variant="tonal"
+                  color="secondary"
+                  size="small"
+                  prepend-icon="mdi-swap-horizontal"
+                  :disabled="
+                    purging || !dupes[vRow.index].winner || !dupes[vRow.index].winner?.exists
+                  "
+                  :data-testid="`swap-winner-btn-${dupes[vRow.index].loser.id}`"
+                  @click="openSwapWinner(dupes[vRow.index])"
+                >
+                  Swap Winner
+                </v-btn>
+                <v-btn
+                  variant="outlined"
+                  color="error"
+                  size="small"
+                  prepend-icon="mdi-delete-forever-outline"
+                  :disabled="purging || !dupes[vRow.index].winner"
+                  :data-testid="`purge-both-btn-${dupes[vRow.index].loser.id}`"
+                  @click="openPurgeBoth(dupes[vRow.index])"
+                >
+                  Purge Both
+                </v-btn>
+              </div>
+
+              <!-- Compact / Mobile (< md): combined MD3 split action button -->
+              <div v-else class="split-action-group">
                 <v-btn
                   variant="tonal"
                   color="error"
                   prepend-icon="mdi-delete-outline"
                   :disabled="purging"
                   class="split-action-primary"
-                  :data-testid="`purge-dupe-btn-${dupes[vRow.index].loser.id}`"
+                  :data-testid="`purge-dupe-mobile-btn-${dupes[vRow.index].loser.id}`"
                   @click="openPurgeOne(dupes[vRow.index])"
                 >
                   Purge Quarantined Copy
@@ -520,15 +572,62 @@
       </v-btn>
     </v-card>
 
-    <!-- Full-size Lightbox Preview Dialog -->
+    <!-- Full-size Lightbox Preview Dialog with Instant Pair Toggle -->
     <v-dialog v-model="previewOpen" fullscreen>
-      <v-card color="black" rounded="0">
-        <v-toolbar color="black" density="compact">
-          <v-toolbar-title class="text-subtitle-2 text-white">
-            {{ previewItem?.filename }}
-            ({{ previewItem?.width || '?' }} × {{ previewItem?.height || '?' }} ·
-            {{ formatBytes(previewItem?.file_size) }})
-          </v-toolbar-title>
+      <v-card color="black" rounded="0" class="d-flex flex-column" style="height: 100vh">
+        <v-toolbar color="black" density="comfortable" class="px-2 border-b" style="border-color: rgba(255, 255, 255, 0.12) !important">
+          <div class="d-flex align-center ga-2 min-w-0 flex-grow-1 overflow-hidden">
+            <v-chip
+              size="small"
+              :color="previewSide === 'winner' ? 'success' : 'warning'"
+              variant="flat"
+              :prepend-icon="previewSide === 'winner' ? 'mdi-check-decagram-outline' : 'mdi-alert-outline'"
+              class="flex-shrink-0 font-weight-medium"
+              data-testid="lightbox-side-badge"
+            >
+              {{ previewSide === 'winner' ? 'Kept Winner' : 'Quarantined' }}
+            </v-chip>
+            <div class="min-w-0 text-truncate text-white">
+              <span class="text-subtitle-2 font-weight-medium" data-testid="lightbox-filename">
+                {{ previewItem?.filename }}
+              </span>
+              <span class="text-caption text-grey-lighten-1 ml-2 d-none d-sm-inline" data-testid="lightbox-meta">
+                {{ previewItem?.width || '?' }} × {{ previewItem?.height || '?' }} ·
+                {{ formatBytes(previewItem?.file_size) }} ·
+                Account: {{ previewItem?.source_account }}
+              </span>
+            </div>
+          </div>
+
+          <div v-if="canTogglePreview" class="d-none d-md-flex align-center mx-3 flex-shrink-0">
+            <div class="lightbox-segmented d-inline-flex align-center ga-1 pa-1 rounded-pill">
+              <v-btn
+                size="small"
+                rounded="pill"
+                prepend-icon="mdi-alert-outline"
+                :color="previewSide === 'loser' ? 'warning' : undefined"
+                :variant="previewSide === 'loser' ? 'flat' : 'text'"
+                :class="previewSide === 'loser' ? 'font-weight-semibold' : 'lightbox-seg-inactive'"
+                data-testid="lightbox-toggle-loser"
+                @click="previewSide = 'loser'"
+              >
+                Quarantined
+              </v-btn>
+              <v-btn
+                size="small"
+                rounded="pill"
+                prepend-icon="mdi-check-decagram-outline"
+                :color="previewSide === 'winner' ? 'success' : undefined"
+                :variant="previewSide === 'winner' ? 'flat' : 'text'"
+                :class="previewSide === 'winner' ? 'font-weight-semibold' : 'lightbox-seg-inactive'"
+                data-testid="lightbox-toggle-winner"
+                @click="previewSide = 'winner'"
+              >
+                Kept Winner
+              </v-btn>
+            </div>
+          </div>
+
           <v-btn
             icon="mdi-close"
             color="white"
@@ -537,16 +636,77 @@
             @click="previewOpen = false"
           />
         </v-toolbar>
-        <div
-          class="d-flex align-center justify-center pa-4"
-          style="height: calc(100vh - 48px)"
-        >
-          <img
-            v-if="previewItem?.thumb_url"
-            :src="`${previewItem.thumb_url}?size=1200`"
-            :alt="previewItem.filename"
-            style="max-width: 100%; max-height: 100%; object-fit: contain"
+
+        <div class="position-relative d-flex align-center justify-center flex-grow-1 overflow-hidden pa-3 pa-sm-6">
+          <!-- Side arrow buttons for effortless mouse/touch switching -->
+          <v-btn
+            v-if="canTogglePreview"
+            icon="mdi-chevron-left"
+            color="white"
+            variant="tonal"
+            size="large"
+            class="position-absolute lightbox-nav-btn lightbox-nav-left"
+            aria-label="Switch photo"
+            data-testid="lightbox-prev-btn"
+            @click="togglePreviewSide"
           />
+
+          <!-- Keep both 1200px images mounted with v-show for 0ms flicker-free visual comparison -->
+          <img
+            v-if="previewPair?.loser?.exists && previewPair?.loser?.thumb_url"
+            v-show="previewSide === 'loser'"
+            :src="`${previewPair.loser.thumb_url}?size=1200`"
+            :alt="previewPair.loser.filename"
+            class="lightbox-img"
+            data-testid="lightbox-loser-img"
+          />
+          <img
+            v-if="previewPair?.winner?.exists && previewPair?.winner?.thumb_url"
+            v-show="previewSide === 'winner'"
+            :src="`${previewPair.winner.thumb_url}?size=1200`"
+            :alt="previewPair.winner.filename"
+            class="lightbox-img"
+            data-testid="lightbox-winner-img"
+          />
+
+          <v-btn
+            v-if="canTogglePreview"
+            icon="mdi-chevron-right"
+            color="white"
+            variant="tonal"
+            size="large"
+            class="position-absolute lightbox-nav-btn lightbox-nav-right"
+            aria-label="Switch photo"
+            data-testid="lightbox-next-btn"
+            @click="togglePreviewSide"
+          />
+        </div>
+
+        <!-- Bottom bar: mobile metadata + quick toggle pill + keyboard hint -->
+        <div
+          v-if="previewItem"
+          class="d-flex flex-wrap align-center justify-center ga-3 px-4 py-2 border-t"
+          style="border-color: rgba(255, 255, 255, 0.12) !important; background: rgba(12, 14, 18, 0.92)"
+        >
+          <span class="text-caption text-grey-lighten-1 d-inline d-sm-none">
+            {{ previewItem.width || '?' }} × {{ previewItem.height || '?' }} ·
+            {{ formatBytes(previewItem.file_size) }}
+          </span>
+          <v-btn
+            v-if="canTogglePreview"
+            size="small"
+            rounded="pill"
+            variant="tonal"
+            :color="previewSide === 'winner' ? 'warning' : 'success'"
+            prepend-icon="mdi-swap-horizontal"
+            data-testid="lightbox-swap-btn"
+            @click="togglePreviewSide"
+          >
+            {{ previewSide === 'winner' ? 'Show Quarantined' : 'Show Kept Winner' }}
+          </v-btn>
+          <span v-if="canTogglePreview" class="text-caption text-grey d-none d-md-inline">
+            Tip: Press ← / → or Space to compare · Esc to close
+          </span>
         </div>
       </v-card>
     </v-dialog>
@@ -723,6 +883,7 @@
 <script setup lang="ts">
 import { useWindowVirtualizer } from '@tanstack/vue-virtual'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch, type ComponentPublicInstance } from 'vue'
+import { useDisplay } from 'vuetify'
 import {
   api,
   formatBytes,
@@ -753,6 +914,7 @@ const {
   replaceDupeLocally,
 } = useAppState()
 const { notify } = useNotifications()
+const { mdAndUp } = useDisplay()
 
 const headerBlockRef = ref<HTMLElement | null>(null)
 const listRef = ref<HTMLElement | null>(null)
@@ -763,7 +925,23 @@ let intersectionObserver: IntersectionObserver | null = null
 let headerResizeObserver: ResizeObserver | null = null
 
 const previewOpen = ref(false)
-const previewItem = ref<MediaSummaryItem | null>(null)
+const previewPair = ref<DupePairItem | null>(null)
+const previewSide = ref<'loser' | 'winner'>('loser')
+const previewItem = computed<MediaSummaryItem | null>(() => {
+  if (!previewPair.value) return null
+  if (previewSide.value === 'winner' && previewPair.value.winner) {
+    return previewPair.value.winner
+  }
+  return previewPair.value.loser
+})
+const canTogglePreview = computed(() =>
+  Boolean(
+    previewPair.value?.loser?.exists &&
+      previewPair.value?.loser?.thumb_url &&
+      previewPair.value?.winner?.exists &&
+      previewPair.value?.winner?.thumb_url,
+  ),
+)
 const purgeOneDialogOpen = ref(false)
 const purgeBothDialogOpen = ref(false)
 const keepBothDialogOpen = ref(false)
@@ -900,9 +1078,23 @@ async function refreshDupes(): Promise<void> {
   await Promise.all([loadStatus(), loadDupes()])
 }
 
-function openPreview(item: MediaSummaryItem): void {
-  previewItem.value = item
+function openPreview(pair: DupePairItem, side: 'loser' | 'winner'): void {
+  previewPair.value = pair
+  previewSide.value = side === 'winner' && pair.winner?.exists ? 'winner' : 'loser'
   previewOpen.value = true
+}
+
+function togglePreviewSide(): void {
+  if (!canTogglePreview.value) return
+  previewSide.value = previewSide.value === 'winner' ? 'loser' : 'winner'
+}
+
+function handleLightboxKeydown(e: KeyboardEvent): void {
+  if (!previewOpen.value || !canTogglePreview.value) return
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === ' ') {
+    e.preventDefault()
+    togglePreviewSide()
+  }
 }
 
 function openPurgeOne(pair: DupePairItem): void {
@@ -1096,6 +1288,7 @@ watch([dupesAccountFilter, dupesMaxDistance], () => {
 onMounted(() => {
   loadDupes()
   window.addEventListener('resize', handleWindowResize, { passive: true })
+  window.addEventListener('keydown', handleLightboxKeydown)
   if (headerBlockRef.value && typeof ResizeObserver !== 'undefined') {
     headerResizeObserver = new ResizeObserver(() => {
       updateListOffset()
@@ -1106,6 +1299,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   window.removeEventListener('resize', handleWindowResize)
+  window.removeEventListener('keydown', handleLightboxKeydown)
   if (intersectionObserver) {
     intersectionObserver.disconnect()
     intersectionObserver = null

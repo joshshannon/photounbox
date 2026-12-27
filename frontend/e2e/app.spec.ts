@@ -199,9 +199,32 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
       fullPage: true,
     })
 
-    // Open full-size lightbox preview and close it cleanly
+    // Open full-size lightbox preview on winner, toggle between Kept Winner & Quarantined via button and keyboard, and close cleanly
     await page.locator('[data-testid^="dupe-winner-img-"]').first().click()
     await expect(page.getByTestId('close-lightbox-btn')).toBeVisible()
+    await expect(page.getByTestId('lightbox-side-badge')).toContainText('Kept Winner')
+    await expect(page.getByTestId('lightbox-winner-img')).toBeVisible()
+    await expect(page.getByTestId('lightbox-loser-img')).toBeHidden()
+    await page.waitForTimeout(250)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-11-lightbox-dark.png'),
+    })
+
+    // Toggle to Quarantined via top segmented button
+    await page.getByTestId('lightbox-toggle-loser').click()
+    await expect(page.getByTestId('lightbox-side-badge')).toContainText('Quarantined')
+    await expect(page.getByTestId('lightbox-loser-img')).toBeVisible()
+    await expect(page.getByTestId('lightbox-winner-img')).toBeHidden()
+
+    // Toggle back to Kept Winner via keyboard ArrowRight
+    await page.keyboard.press('ArrowRight')
+    await expect(page.getByTestId('lightbox-side-badge')).toContainText('Kept Winner')
+    await expect(page.getByTestId('lightbox-winner-img')).toBeVisible()
+
+    // Toggle via bottom swap pill button
+    await page.getByTestId('lightbox-swap-btn').click()
+    await expect(page.getByTestId('lightbox-side-badge')).toContainText('Quarantined')
+
     await page.getByTestId('close-lightbox-btn').click()
     await expect(page.getByTestId('close-lightbox-btn')).toBeHidden()
 
@@ -224,25 +247,33 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await page.getByTestId('dupes-sort-select').click()
     await page.getByRole('option', { name: 'Match closeness' }).click()
 
-    // Verify split action dropdown reveals Keep Both, Swap Winner, & Purge Both, and test round-trip Swap Winner
-    const firstMenuBtn = page.locator('[data-testid^="dupe-actions-menu-"]').first()
-    await firstMenuBtn.click()
-    await expect(page.locator('[data-testid^="keep-both-option-"]').first()).toBeVisible()
-    await expect(page.locator('[data-testid^="swap-winner-option-"]').first()).toBeVisible()
-    await expect(page.locator('[data-testid^="purge-both-option-"]').first()).toBeVisible()
-    await page.locator('[data-testid^="swap-winner-option-"]').first().click()
+    // Verify desktop shows all 4 individual action buttons directly and test round-trip Swap Winner
+    await expect(page.locator('[data-testid^="purge-dupe-btn-"]').first()).toBeVisible()
+    await expect(page.locator('[data-testid^="keep-both-btn-"]').first()).toBeVisible()
+    await expect(page.locator('[data-testid^="swap-winner-btn-"]').first()).toBeVisible()
+    await expect(page.locator('[data-testid^="purge-both-btn-"]').first()).toBeVisible()
+    await expect(page.locator('[data-testid^="dupe-actions-menu-"]').first()).toBeHidden()
+
+    await page.locator('[data-testid^="swap-winner-btn-"]').first().click()
     await page.getByTestId('confirm-swap-winner-btn').click()
     await expect(page.getByTestId('app-snackbar')).toContainText('Promoted')
 
     // Swap back so demo state stays clean for repeated runs
-    await page.locator('[data-testid^="dupe-actions-menu-"]').first().click()
-    await page.locator('[data-testid^="swap-winner-option-"]').first().click()
+    await page.locator('[data-testid^="swap-winner-btn-"]').first().click()
     await page.getByTestId('confirm-swap-winner-btn').click()
     await expect(page.getByTestId('app-snackbar')).toContainText('Promoted')
 
-    // Verify zero horizontal overflow and zero card overlap on narrow mobile viewport (390x844)
+    // Verify mobile viewport (390x844) switches to compact split-action dropdown with zero overflow/overlap
     await page.setViewportSize({ width: 390, height: 844 })
     await page.waitForTimeout(300)
+    await expect(page.locator('[data-testid^="dupe-actions-menu-"]').first()).toBeVisible()
+    await expect(page.locator('[data-testid^="keep-both-btn-"]').first()).toBeHidden()
+    await page.locator('[data-testid^="dupe-actions-menu-"]').first().click()
+    await expect(page.locator('[data-testid^="keep-both-option-"]').first()).toBeVisible()
+    await expect(page.locator('[data-testid^="swap-winner-option-"]').first()).toBeVisible()
+    await expect(page.locator('[data-testid^="purge-both-option-"]').first()).toBeVisible()
+    await page.keyboard.press('Escape')
+
     const hasOverflow = await page.evaluate(
       () => document.documentElement.scrollWidth > window.innerWidth,
     )
