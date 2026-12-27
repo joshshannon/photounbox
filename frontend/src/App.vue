@@ -180,7 +180,12 @@
       </v-app-bar>
 
       <!-- MD3 Navigation Drawer positioned below full-width Top App Bar -->
-      <v-navigation-drawer v-model="drawerOpen" width="264" border="end">
+      <v-navigation-drawer
+        v-model="drawerOpen"
+        width="264"
+        border="end"
+        data-testid="nav-drawer"
+      >
         <v-list nav density="comfortable" class="px-3 pt-3">
           <v-list-item
             v-for="item in navItems"
@@ -279,6 +284,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { useDisplay } from 'vuetify'
 import LoginGate from './components/LoginGate.vue'
 import { useAppState } from './composables/useAppState'
 import { useAuth } from './composables/useAuth'
@@ -286,7 +292,21 @@ import { useNotifications } from './composables/useNotifications'
 import { useThemeMode } from './composables/useTheme'
 
 const route = useRoute()
-const drawerOpen = ref(true)
+const { mobile } = useDisplay()
+const drawerOpen = ref(!mobile.value)
+
+watch(mobile, (isMobile) => {
+  drawerOpen.value = !isMobile
+})
+
+watch(
+  () => route.fullPath,
+  () => {
+    if (mobile.value) {
+      drawerOpen.value = false
+    }
+  },
+)
 const avatarImgError = ref(false)
 const { themeMode, themeIcon, themeLabel, setTheme } = useThemeMode()
 const { activeToast, snackbarOpen, notify } = useNotifications()

@@ -164,6 +164,84 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await expect(page.getByTestId('app-snackbar')).toContainText('Dry-run started')
   })
 
+  test('keeps mobile drawer closed on initial load and lays out Run Logs dialog cleanly on mobile', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/')
+    await expect(page).toHaveTitle('PhotoUnbox - Dashboard')
+
+    // Mobile navigation drawer must be closed on first load
+    const navDrawer = page.getByTestId('nav-drawer')
+    await expect(navDrawer).not.toHaveClass(/v-navigation-drawer--active/)
+
+    // Clicking the hamburger menu button opens the drawer
+    await page.getByTestId('nav-drawer-toggle').click()
+    await expect(navDrawer).toHaveClass(/v-navigation-drawer--active/)
+    await expect(page.getByTestId('nav-runs')).toBeVisible()
+
+    // Navigating to Runs & Logs closes the mobile drawer automatically
+    await page.getByTestId('nav-runs').click()
+    await expect(page).toHaveURL(/\/runs$/)
+    await expect(navDrawer).not.toHaveClass(/v-navigation-drawer--active/)
+
+    // Switch to dark theme for screenshot consistency
+    await page.getByTestId('theme-switcher').click()
+    await page.getByTestId('theme-option-dark').click()
+
+    // Open per-run logs dialog on mobile and verify responsive header wrapping & zero overflow
+    const firstLogBtn = page.locator('[data-testid^="view-run-logs-btn-"]').first()
+    await expect(firstLogBtn).toBeVisible()
+    await firstLogBtn.click()
+    const dialog = page.getByTestId('run-logs-dialog')
+    await expect(dialog).toBeVisible()
+    await expect(page.getByTestId('run-logs-terminal')).toContainText('Starting sync run')
+    await page.waitForTimeout(250)
+
+    const metrics = await page.evaluate(() => {
+      const card = document.querySelector('[data-testid="run-logs-dialog"]') as HTMLElement
+      const header = document.querySelector('[data-testid="run-logs-dialog-header"]') as HTMLElement
+      const meta = document.querySelector('[data-testid="run-logs-header-meta"]') as HTMLElement
+      const actions = document.querySelector(
+        '[data-testid="run-logs-header-actions"]',
+      ) as HTMLElement
+      const closeBtn = document.querySelector('[data-testid="close-run-logs-btn"]') as HTMLElement
+      const cardRect = card.getBoundingClientRect()
+      const metaRect = meta.getBoundingClientRect()
+      const actionsRect = actions.getBoundingClientRect()
+      const closeRect = closeBtn.getBoundingClientRect()
+      return {
+        pageOverflow: document.documentElement.scrollWidth > window.innerWidth,
+        cardOverflow: card.scrollWidth > card.clientWidth + 1,
+        headerOverflow: header.scrollWidth > header.clientWidth + 1,
+        cardRight: cardRect.right,
+        metaWidth: metaRect.width,
+        metaBottom: metaRect.bottom,
+        metaRight: metaRect.right,
+        actionsTop: actionsRect.top,
+        actionsRight: actionsRect.right,
+        closeLeft: closeRect.left,
+        closeRight: closeRect.right,
+      }
+    })
+
+    expect(metrics.pageOverflow).toBe(false)
+    expect(metrics.cardOverflow).toBe(false)
+    expect(metrics.headerOverflow).toBe(false)
+    expect(metrics.metaWidth).toBeGreaterThanOrEqual(220)
+    expect(metrics.actionsTop).toBeGreaterThanOrEqual(metrics.metaBottom - 2)
+    expect(metrics.actionsRight).toBeLessThanOrEqual(metrics.cardRight + 1)
+    expect(metrics.closeLeft).toBeGreaterThanOrEqual(metrics.metaRight - 2)
+    expect(metrics.closeRight).toBeLessThanOrEqual(metrics.cardRight + 1)
+
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-13-run-logs-dialog-mobile-dark.png'),
+    })
+
+    await page.getByTestId('close-run-logs-btn').click()
+    await expect(dialog).toBeHidden()
+  })
+
   test('renders Dupes Review side-by-side HEIC/JPEG thumbnails and lightbox preview', async ({
     page,
   }) => {

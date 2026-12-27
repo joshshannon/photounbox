@@ -55,6 +55,60 @@ body {
   min-height: 240px;
 }
 
+.logs-terminal-dialog-fullscreen {
+  flex: 1 1 0;
+  max-height: none;
+  min-height: 200px;
+}
+
+.run-logs-dialog-fullscreen {
+  border: none !important;
+}
+
+.run-logs-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'meta close'
+    'actions actions';
+  align-items: start;
+  column-gap: 8px;
+  row-gap: 10px;
+  flex-shrink: 0;
+}
+
+.run-logs-header-meta {
+  grid-area: meta;
+  min-width: 0;
+}
+
+.run-logs-header-actions {
+  grid-area: actions;
+  min-width: 0;
+}
+
+.run-logs-header-close {
+  grid-area: close;
+}
+
+.run-logs-search-field {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.run-logs-level-toggle {
+  max-width: 100%;
+}
+
+@media (min-width: 960px) {
+  .run-logs-header {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-areas: 'meta actions close';
+    align-items: center;
+    row-gap: 0;
+  }
+}
+
 .md3-card {
   border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
   transition: border-color 0.15s ease, transform 0.15s ease;
