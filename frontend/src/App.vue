@@ -8,7 +8,7 @@
           alt="PhotoUnbox logo"
           width="38"
           height="38"
-          class="rounded-lg flex-shrink-0"
+          class="flex-shrink-0"
           data-testid="brand-logo"
         />
         <div class="text-subtitle-1 font-weight-bold text-truncate" data-testid="brand-name">
