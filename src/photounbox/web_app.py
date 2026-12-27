@@ -13,11 +13,11 @@ import threading
 from typing import Any, Iterable, Optional
 from urllib.parse import quote
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import __version__
 from .config import AppConfig
@@ -70,6 +70,11 @@ class SyncTriggerRequest(BaseModel):
 
 class PurgeBatchRequest(BaseModel):
     ids: list[int]
+
+
+class PurgeAllRequest(BaseModel):
+    account: Optional[str] = None
+    max_distance: Optional[int] = Field(default=None, ge=0, le=64)
 
 
 def _is_within(path: Path, root: Path) -> bool:
@@ -484,10 +489,21 @@ def create_web_app(
         return {"purged_count": len(purged_ids)}
 
     @app.post("/api/dupes/purge-all")
-    def purge_all_dupes() -> dict[str, Any]:
+    def purge_all_dupes(
+        payload: Optional[PurgeAllRequest] = Body(default=None),
+    ) -> dict[str, Any]:
+        clean_account = (
+            payload.account.strip()
+            if payload and payload.account and payload.account.strip()
+            else None
+        )
+        max_distance = payload.max_distance if payload is not None else None
         purged_ids: list[int] = []
         with DedupeDB(config.db_path) as db:
-            rows = db.list_all_quarantined_files()
+            rows = db.list_all_quarantined_files(
+                account=clean_account,
+                max_distance=max_distance,
+            )
             to_delete: list[tuple[int, Path]] = []
             for record_id, dest_path in rows:
                 file_path = Path(dest_path)
@@ -506,7 +522,10 @@ def create_web_app(
             if purged_ids:
                 db.mark_purged_many(purged_ids)
         _evict_thumb_cache(purged_ids)
-        return {"purged_count": len(purged_ids)}
+        return {
+            "purged_count": len(purged_ids),
+            "filtered": bool(clean_account is not None or max_distance is not None),
+        }
 
     @app.post("/api/dupes/{record_id}/purge")
     def purge_dupe(record_id: int) -> dict[str, Any]:

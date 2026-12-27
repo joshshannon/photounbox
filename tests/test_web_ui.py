@@ -277,19 +277,28 @@ def test_web_ui_dupes_pagination_filters_and_batch_purge(app_config: AppConfig, 
     assert alice_close["total"] == 1
     assert alice_close["dupes"][0]["hamming_distance"] == 0
 
-    # Batch purge the first two losers
-    batch_resp = client.post("/api/dupes/purge-batch", json={"ids": loser_ids[:2]})
-    assert batch_resp.status_code == 200
-    assert batch_resp.json()["purged_count"] == 2
+    # Filter-aware purge-all with max_distance=0 deletes ONLY lose_1.jpg (distance 0)
+    filtered_resp = client.post("/api/dupes/purge-all", json={"max_distance": 0})
+    assert filtered_resp.status_code == 200
+    assert filtered_resp.json()["purged_count"] == 1
+    assert filtered_resp.json()["filtered"] is True
     assert not (app_config.dupes_review_dir / "lose_1.jpg").exists()
-    assert not (app_config.dupes_review_dir / "lose_2.jpg").exists()
+    assert (app_config.dupes_review_dir / "lose_2.jpg").exists()
     assert (app_config.dupes_review_dir / "lose_3.jpg").exists()
     assert (app_config.photos_dir / "win_1.jpg").exists()
 
-    # Fast purge-all cleans up the remaining item in one transaction
+    # Batch purge the second loser
+    batch_resp = client.post("/api/dupes/purge-batch", json={"ids": [loser_ids[1]]})
+    assert batch_resp.status_code == 200
+    assert batch_resp.json()["purged_count"] == 1
+    assert not (app_config.dupes_review_dir / "lose_2.jpg").exists()
+    assert (app_config.dupes_review_dir / "lose_3.jpg").exists()
+
+    # Unfiltered purge-all cleans up the remaining item in one transaction
     all_resp = client.post("/api/dupes/purge-all")
     assert all_resp.status_code == 200
     assert all_resp.json()["purged_count"] == 1
+    assert all_resp.json()["filtered"] is False
     assert not (app_config.dupes_review_dir / "lose_3.jpg").exists()
     assert client.get("/api/dupes").json()["total"] == 0
 

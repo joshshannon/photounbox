@@ -31,11 +31,15 @@
             variant="flat"
             color="error"
             prepend-icon="mdi-delete-sweep-outline"
-            :disabled="totalQuarantined === 0 || purging"
+            :disabled="purgeBulkTargetCount === 0 || purging"
             data-testid="purge-all-btn"
             @click="purgeAllDialogOpen = true"
           >
-            Purge All ({{ totalQuarantined.toLocaleString() }})
+            {{
+              hasActiveFilters
+                ? `Purge Filtered (${purgeBulkTargetCount.toLocaleString()})`
+                : `Purge All (${purgeBulkTargetCount.toLocaleString()})`
+            }}
           </v-btn>
         </div>
       </div>
@@ -517,22 +521,38 @@
       </v-card>
     </v-dialog>
 
-    <!-- Confirm Purge All Dialog -->
-    <v-dialog v-model="purgeAllDialogOpen" max-width="460">
+    <!-- Confirm Purge All / Filtered Dialog -->
+    <v-dialog v-model="purgeAllDialogOpen" max-width="480">
       <v-card class="pa-2">
         <v-card-title class="text-h6">
-          Purge all {{ totalQuarantined.toLocaleString() }} quarantined file(s)?
+          <template v-if="hasActiveFilters">
+            Purge {{ purgeBulkTargetCount.toLocaleString() }} filtered file(s)?
+          </template>
+          <template v-else>
+            Purge all {{ purgeBulkTargetCount.toLocaleString() }} quarantined file(s)?
+          </template>
         </v-card-title>
         <v-card-text class="text-body-2 text-medium-emphasis">
-          All files in <code class="mono-code">/dupes_review/</code> will be permanently deleted
-          while preserving their hashes in <code class="mono-code">/data/sync.db</code>. Winning
-          files in <code class="mono-code">/photos/</code> will not be touched.
+          <template v-if="hasActiveFilters">
+            Permanently delete only the
+            <strong>{{ purgeBulkTargetCount.toLocaleString() }}</strong> quarantined duplicates
+            matching <strong>{{ activeFilterSummary }}</strong> from
+            <code class="mono-code">/dupes_review/</code> while preserving their hashes in
+            <code class="mono-code">/data/sync.db</code>. Other quarantined items outside this
+            filter and all winning files in <code class="mono-code">/photos/</code> will not be
+            touched.
+          </template>
+          <template v-else>
+            All files in <code class="mono-code">/dupes_review/</code> will be permanently deleted
+            while preserving their hashes in <code class="mono-code">/data/sync.db</code>. Winning
+            files in <code class="mono-code">/photos/</code> will not be touched.
+          </template>
         </v-card-text>
         <v-card-actions>
           <v-spacer />
           <v-btn variant="text" @click="purgeAllDialogOpen = false">Cancel</v-btn>
           <v-btn variant="flat" color="error" :loading="purging" @click="confirmPurgeAll">
-            Purge All
+            {{ hasActiveFilters ? 'Purge Filtered' : 'Purge All' }}
           </v-btn>
         </v-card-actions>
       </v-card>
@@ -628,6 +648,25 @@ const hasActiveFilters = computed(
   () => dupesAccountFilter.value !== null || dupesMaxDistance.value !== null,
 )
 
+const purgeBulkTargetCount = computed(() =>
+  hasActiveFilters.value ? dupesTotal.value : totalQuarantined.value,
+)
+
+const activeFilterSummary = computed(() => {
+  const parts: string[] = []
+  if (dupesAccountFilter.value !== null) {
+    parts.push(`Account = ${dupesAccountFilter.value}`)
+  }
+  if (dupesMaxDistance.value !== null) {
+    parts.push(
+      dupesMaxDistance.value === 0
+        ? 'Hamming Distance = 0 / 64'
+        : `Hamming Distance ≤ ${dupesMaxDistance.value} / 64`,
+    )
+  }
+  return parts.join(' and ')
+})
+
 const virtualizerOptions = computed(() => ({
   count: dupes.value.length,
   estimateSize: () => (typeof window !== 'undefined' && window.innerWidth < 960 ? 920 : 540),
@@ -717,8 +756,16 @@ async function confirmPurgeAll(): Promise<void> {
   purgeAllDialogOpen.value = false
   purging.value = true
   try {
-    const res = await api.purgeAllDupes()
-    notify(`Purged ${res.purged_count.toLocaleString()} quarantined duplicate(s)`, 'success')
+    const res = await api.purgeAllDupes(
+      hasActiveFilters.value
+        ? {
+            account: dupesAccountFilter.value,
+            max_distance: dupesMaxDistance.value,
+          }
+        : undefined,
+    )
+    const label = hasActiveFilters.value ? 'filtered quarantined' : 'quarantined'
+    notify(`Purged ${res.purged_count.toLocaleString()} ${label} duplicate(s)`, 'success')
     await refreshDupes()
   } catch (err) {
     notify(err instanceof Error ? err.message : 'Failed to purge duplicates', 'error')

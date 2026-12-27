@@ -223,9 +223,16 @@ export const api = {
     })
   },
 
-  purgeAllDupes(): Promise<{ purged_count: number }> {
-    return request<{ purged_count: number }>('/api/dupes/purge-all', {
+  purgeAllDupes(filters?: {
+    account?: string | null
+    max_distance?: number | null
+  }): Promise<{ purged_count: number; filtered?: boolean }> {
+    return request<{ purged_count: number; filtered?: boolean }>('/api/dupes/purge-all', {
       method: 'POST',
+      body: JSON.stringify({
+        account: filters?.account ?? null,
+        max_distance: filters?.max_distance ?? null,
+      }),
     })
   },
 }

@@ -197,6 +197,15 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await page.getByTestId('close-lightbox-btn').click()
     await expect(page.getByTestId('close-lightbox-btn')).toBeHidden()
 
+    // Filter by Max pHash Distance <= 1 and confirm button switches to Purge Filtered (1)
+    await page.getByTestId('dupes-distance-select').click()
+    await page.getByRole('option', { name: 'Very close (≤ 1)' }).click()
+    await expect(page.getByTestId('purge-all-btn')).toContainText('Purge Filtered (1)')
+    await expect(cards).toHaveCount(1)
+    await page.getByRole('button', { name: 'Clear Filters' }).click()
+    await expect(page.getByTestId('purge-all-btn')).toContainText('Purge All (2)')
+    await expect(cards).toHaveCount(2)
+
     // Verify zero horizontal overflow and zero card overlap on narrow mobile viewport (390x844)
     await page.setViewportSize({ width: 390, height: 844 })
     await page.waitForTimeout(300)

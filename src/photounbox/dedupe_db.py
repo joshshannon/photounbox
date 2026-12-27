@@ -603,10 +603,25 @@ class DedupeDB:
         self._conn.commit()
         return total
 
-    def list_all_quarantined_files(self) -> list[tuple[int, str]]:
-        """Return lightweight (id, dest_path) tuples for all quarantined rows (used for fast purge-all)."""
+    def list_all_quarantined_files(
+        self,
+        *,
+        account: Optional[str] = None,
+        max_distance: Optional[int] = None,
+    ) -> list[tuple[int, str]]:
+        """Return lightweight (id, dest_path) tuples for quarantined rows matching optional filters."""
+        where_clauses = ["status = 'quarantined'"]
+        params: list[Any] = []
+        if account:
+            where_clauses.append("source_account = ?")
+            params.append(account)
+        if max_distance is not None:
+            where_clauses.append("hamming_distance IS NOT NULL AND hamming_distance <= ?")
+            params.append(max_distance)
+        where_sql = " AND ".join(where_clauses)
         cur = self._conn.execute(
-            "SELECT id, dest_path FROM media_files WHERE status = 'quarantined'"
+            f"SELECT id, dest_path FROM media_files WHERE {where_sql}",
+            params,
         )
         return [(int(row["id"]), str(row["dest_path"])) for row in cur.fetchall()]
 
