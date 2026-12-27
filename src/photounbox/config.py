@@ -110,10 +110,15 @@ class AppConfig:
     pgid: Optional[int] = None
     tz: str = "UTC"
     log_level: str = "INFO"
+    run_log_retention_days: int = 90
 
     @property
     def db_path(self) -> Path:
         return self.data_dir / "sync.db"
+
+    @property
+    def run_logs_dir(self) -> Path:
+        return self.data_dir / "logs"
 
     @property
     def oauth_configured(self) -> bool:
@@ -202,4 +207,5 @@ def load_app_config(env: Optional[Mapping[str, str]] = None) -> AppConfig:
         pgid=_parse_optional_int(source.get("PGID")),
         tz=tz_name,
         log_level=source.get("LOG_LEVEL", "INFO").strip().upper() or "INFO",
+        run_log_retention_days=_parse_int(source.get("RUN_LOG_RETENTION_DAYS"), 90, minimum=0),
     )

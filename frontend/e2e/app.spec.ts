@@ -141,6 +141,22 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
       fullPage: true,
     })
 
+    // Open per-run log viewer dialog on a historical run and verify search + level filter
+    const firstLogBtn = page.locator('[data-testid^="view-run-logs-btn-"]').first()
+    await expect(firstLogBtn).toBeVisible()
+    await firstLogBtn.click()
+    await expect(page.getByTestId('run-logs-dialog')).toBeVisible()
+    await expect(page.getByTestId('run-logs-terminal')).toContainText('Starting sync run')
+    await expect(page.getByTestId('download-run-log-btn')).toBeVisible()
+    await page.waitForTimeout(250)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-12-run-logs-dialog-dark.png'),
+    })
+    await page.getByTestId('run-log-level-error').click()
+    await page.getByTestId('run-log-level-all').click()
+    await page.getByTestId('close-run-logs-btn').click()
+    await expect(page.getByTestId('run-logs-dialog')).toBeHidden()
+
     await page.getByTestId('local-dry-run-btn').click()
     await expect(page.getByTestId('app-snackbar')).toContainText('Dry-run started')
   })

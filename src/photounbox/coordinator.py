@@ -12,7 +12,7 @@ from .config import AppConfig
 from .dedupe_db import DedupeDB
 from .drive_fetcher import GoogleDriveFetcher
 from .exif_writer import ExifToolWrapper
-from .logging_utils import RunSummary
+from .logging_utils import RunFileLogHandler, RunSummary, prune_old_run_logs, run_log_path
 from .pipeline import SyncCancelledError, SyncPipeline
 
 logger = logging.getLogger(__name__)
@@ -49,6 +49,7 @@ class SyncCoordinator:
         self._lock = threading.Lock()
         self._cancel_event = threading.Event()
         self._active_run: Optional[ActiveRunInfo] = None
+        self._active_log_handler: Optional[RunFileLogHandler] = None
         self.next_scheduled_run: Optional[str] = None
 
     @property
@@ -98,6 +99,13 @@ class SyncCoordinator:
                 active.run_id,
                 active.dry_run,
             )
+            handler = self._active_log_handler
+            if handler is not None:
+                handler.write_direct(
+                    logging.WARNING,
+                    __name__,
+                    f"Cancellation requested by user for sync run #{active.run_id}",
+                )
 
         if self.config.db_path.exists():
             try:
@@ -179,7 +187,32 @@ class SyncCoordinator:
             cancel_event=self._cancel_event,
         )
 
+        root_logger = logging.getLogger()
+        pkg_logger = logging.getLogger("photounbox")
+        configured_level = getattr(logging, self.config.log_level.upper(), logging.INFO)
+        if pkg_logger.getEffectiveLevel() > configured_level:
+            pkg_logger.setLevel(configured_level)
+        run_handler: Optional[RunFileLogHandler] = None
+        if run_id is not None:
+            try:
+                log_file = run_log_path(self.config.run_logs_dir, run_id)
+                run_handler = RunFileLogHandler(log_file, thread_id=threading.get_ident())
+                root_logger.addHandler(run_handler)
+                self._active_log_handler = run_handler
+            except Exception as exc:
+                logger.warning("Could not open per-run log file for run #%s: %s", run_id, exc)
+                run_handler = None
+
         try:
+            active_info = self._active_run
+            logger.info(
+                "Starting sync run #%s (trigger=%s, dry_run=%s, local_only=%s, account=%s)",
+                run_id if run_id is not None else "ad-hoc",
+                active_info.trigger if active_info else "unknown",
+                dry_run,
+                local_only,
+                account_filter or "all",
+            )
             summary = pipeline.run(account_filter=account_filter, local_only=local_only)
             final_status = "completed" if summary.total_errors == 0 else "completed_with_errors"
             if run_id is not None:
@@ -189,6 +222,7 @@ class SyncCoordinator:
                         status=final_status,
                         summary=summary.to_dict(),
                     )
+            logger.info("Finished sync run #%s with status=%s", run_id, final_status)
             return summary
         except SyncCancelledError as exc:
             logger.warning("Sync run %s cancelled cleanly: %s", run_id, exc)
@@ -219,6 +253,27 @@ class SyncCoordinator:
                     pass
             raise
         finally:
+            if run_handler is not None:
+                self._active_log_handler = None
+                root_logger.removeHandler(run_handler)
+                try:
+                    run_handler.flush()
+                    run_handler.close()
+                except Exception:
+                    pass
+            try:
+                pruned = prune_old_run_logs(
+                    self.config.run_logs_dir,
+                    self.config.run_log_retention_days,
+                )
+                if pruned:
+                    logger.info(
+                        "Pruned %d expired per-run log file(s) older than %d day(s)",
+                        pruned,
+                        self.config.run_log_retention_days,
+                    )
+            except Exception:
+                pass
             self._cancel_event.clear()
             self._active_run = None
             self._lock.release()

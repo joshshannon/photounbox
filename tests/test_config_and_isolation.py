@@ -81,8 +81,14 @@ def test_load_app_config_env_parsing() -> None:
     assert cfg.puid == 1001
     assert cfg.pgid == 1002
     assert cfg.tz == "America/New_York"
+    assert cfg.run_log_retention_days == 90
     assert cfg.auth_enabled is False
     assert cfg.auth_allowed_emails == ()
+
+    cfg_zero = load_app_config({"RUN_LOG_RETENTION_DAYS": "0"})
+    assert cfg_zero.run_log_retention_days == 0
+    cfg_30 = load_app_config({"RUN_LOG_RETENTION_DAYS": "30"})
+    assert cfg_30.run_log_retention_days == 30
 
 
 def test_load_app_config_oidc_auth_settings() -> None:

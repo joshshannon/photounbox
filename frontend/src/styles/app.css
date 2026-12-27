@@ -50,6 +50,11 @@ body {
   border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
+.logs-terminal-dialog {
+  max-height: 58vh;
+  min-height: 240px;
+}
+
 .md3-card {
   border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
   transition: border-color 0.15s ease, transform 0.15s ease;

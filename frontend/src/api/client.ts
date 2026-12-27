@@ -42,6 +42,7 @@ export interface AppConfigSummary {
   enable_phash_dedupe: boolean
   phash_threshold: number
   phash_window_hours: number
+  run_log_retention_days?: number
   tz: string
 }
 
@@ -97,6 +98,16 @@ export interface SyncRunItem {
   finished_at: string | null
   summary: RunSummaryMetrics
   error_message: string | null
+  has_log?: boolean
+  log_size_bytes?: number | null
+}
+
+export interface RunLogsResponse {
+  run_id: number
+  content: string
+  size_bytes: number
+  truncated: boolean
+  running: boolean
 }
 
 export interface MediaSummaryItem {
@@ -249,6 +260,10 @@ export const api = {
 
   getRuns(limit = 30): Promise<{ runs: SyncRunItem[] }> {
     return request<{ runs: SyncRunItem[] }>(`/api/runs?limit=${limit}`)
+  },
+
+  getRunLogs(runId: number): Promise<RunLogsResponse> {
+    return request<RunLogsResponse>(`/api/runs/${runId}/logs`)
   },
 
   getDupes(params?: DupesQueryParams): Promise<DupesPageResponse> {

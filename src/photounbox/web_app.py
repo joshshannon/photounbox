@@ -27,7 +27,7 @@ from .config import AppConfig
 from .coordinator import SyncAlreadyRunningError, SyncCoordinator
 from .dedupe_db import DedupeDB, MediaRecord
 from .google_oauth import GoogleOAuthManager, OAuthFlowError
-from .logging_utils import get_recent_logs
+from .logging_utils import get_recent_logs, prune_old_run_logs, read_run_log, run_log_path
 from .organizer import (
     atomic_move_file,
     cleanup_empty_dirs,
@@ -174,11 +174,12 @@ def create_web_app(
             request.state.user = user
         return await call_next(request)
 
-    # Ensure DB exists and mark any orphaned 'running' runs from prior container restarts
+    # Ensure DB exists, reconcile orphaned runs, and prune expired per-run log files
     config.data_dir.mkdir(parents=True, exist_ok=True)
     with DedupeDB(config.db_path):
         pass
     coordinator.reconcile_stale_runs()
+    prune_old_run_logs(config.run_logs_dir, config.run_log_retention_days)
 
     @app.get("/healthz")
     def healthz() -> dict[str, Any]:
@@ -305,6 +306,7 @@ def create_web_app(
                 "enable_phash_dedupe": config.enable_phash_dedupe,
                 "phash_threshold": config.phash_threshold,
                 "phash_window_hours": config.phash_window_hours,
+                "run_log_retention_days": config.run_log_retention_days,
                 "tz": config.tz,
             },
             "logs": get_recent_logs(log_lines),
@@ -512,8 +514,47 @@ def create_web_app(
     @app.get("/api/runs")
     def list_runs(limit: int = Query(default=25, ge=1, le=100)) -> dict[str, Any]:
         with DedupeDB(config.db_path) as db:
-            runs = [r.to_dict() for r in db.list_recent_runs(limit=limit)]
+            runs = []
+            for r in db.list_recent_runs(limit=limit):
+                item = r.to_dict()
+                log_file = run_log_path(config.run_logs_dir, r.id)
+                if log_file.is_file():
+                    item["has_log"] = True
+                    try:
+                        item["log_size_bytes"] = log_file.stat().st_size
+                    except OSError:
+                        item["log_size_bytes"] = None
+                else:
+                    item["has_log"] = False
+                    item["log_size_bytes"] = None
+                runs.append(item)
         return {"runs": runs}
+
+    @app.get("/api/runs/{run_id}/logs", response_model=None)
+    def get_run_logs(
+        run_id: int,
+        download: bool = Query(default=False),
+    ) -> Any:
+        if run_id < 1:
+            raise HTTPException(status_code=400, detail="Invalid run ID")
+        log_file = run_log_path(config.run_logs_dir, run_id)
+        if not _is_within(log_file, config.run_logs_dir) or not log_file.is_file():
+            raise HTTPException(status_code=404, detail="No log file recorded for this run")
+        if download:
+            return FileResponse(
+                str(log_file),
+                media_type="text/plain; charset=utf-8",
+                filename=f"photounbox-run-{run_id}.log",
+            )
+        content, size_bytes, truncated = read_run_log(log_file)
+        active = coordinator.active_run
+        return {
+            "run_id": run_id,
+            "content": content,
+            "size_bytes": size_bytes,
+            "truncated": truncated,
+            "running": bool(active is not None and active.run_id == run_id),
+        }
 
     # ------------------------------------------------------------------
     # /dupes_review/ Visual Side-by-Side Viewer & Purge

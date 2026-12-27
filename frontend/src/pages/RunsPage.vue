@@ -143,6 +143,24 @@
             {{ item.summary?.errors ?? 0 }}
           </span>
         </template>
+
+        <template #item.logs="{ item }">
+          <v-btn
+            v-if="item.has_log"
+            size="x-small"
+            variant="tonal"
+            color="primary"
+            prepend-icon="mdi-text-box-outline"
+            :data-testid="`view-run-logs-btn-${item.id}`"
+            @click="openRunLogs(item)"
+          >
+            Logs
+            <v-tooltip v-if="item.log_size_bytes != null" activator="parent" location="top">
+              View run #{{ item.id }} log ({{ formatBytes(item.log_size_bytes) }})
+            </v-tooltip>
+          </v-btn>
+          <span v-else class="text-caption text-medium-emphasis">—</span>
+        </template>
       </v-data-table>
     </v-card>
 
@@ -168,29 +186,232 @@
         </div>
       </v-card-text>
     </v-card>
+
+    <!-- Per-Run Log Viewer Dialog -->
+    <v-dialog v-model="runLogsDialogOpen" max-width="1040" scrollable>
+      <v-card class="md3-card" data-testid="run-logs-dialog">
+        <v-card-item class="py-3 px-5">
+          <div class="d-flex flex-wrap align-center ga-2">
+            <span class="text-subtitle-1 font-weight-bold">
+              Run #{{ selectedRun?.id }} Logs
+            </span>
+            <v-chip
+              v-if="selectedRun"
+              size="x-small"
+              variant="tonal"
+              :color="
+                selectedRun.status === 'completed'
+                  ? 'success'
+                  : selectedRun.status === 'running'
+                    ? 'warning'
+                    : selectedRun.status === 'cancelled' || selectedRun.status === 'interrupted'
+                      ? 'secondary'
+                      : 'error'
+              "
+            >
+              {{ selectedRun.status }}
+            </v-chip>
+            <v-chip v-if="runLogsData" size="x-small" variant="tonal">
+              {{ formatBytes(runLogsData.size_bytes) }}
+            </v-chip>
+            <span v-if="selectedRun" class="text-caption text-medium-emphasis">
+              {{ formatDateTime(selectedRun.started_at) }}
+            </span>
+          </div>
+          <template #append>
+            <div class="d-flex align-center ga-1">
+              <v-btn
+                variant="text"
+                size="small"
+                prepend-icon="mdi-refresh"
+                :loading="runLogsLoading"
+                @click="refreshSelectedRunLogs"
+              >
+                Refresh
+              </v-btn>
+              <v-btn
+                variant="text"
+                size="small"
+                prepend-icon="mdi-content-copy"
+                :disabled="!filteredRunLogText"
+                @click="copySelectedRunLogs"
+              >
+                Copy
+              </v-btn>
+              <v-btn
+                v-if="selectedRun"
+                variant="tonal"
+                color="primary"
+                size="small"
+                prepend-icon="mdi-download-outline"
+                :href="`/api/runs/${selectedRun.id}/logs?download=true`"
+                data-testid="download-run-log-btn"
+              >
+                Download
+              </v-btn>
+              <v-btn
+                icon="mdi-close"
+                variant="text"
+                size="small"
+                aria-label="Close run logs"
+                data-testid="close-run-logs-btn"
+                @click="runLogsDialogOpen = false"
+              />
+            </div>
+          </template>
+        </v-card-item>
+        <v-divider />
+
+        <v-card-text class="pa-4 pa-sm-5">
+          <div class="d-flex flex-wrap align-center ga-3 mb-3">
+            <v-text-field
+              v-model="runLogSearch"
+              density="compact"
+              variant="outlined"
+              hide-details
+              clearable
+              prepend-inner-icon="mdi-magnify"
+              placeholder="Filter log lines (filename, account, error...)"
+              class="flex-grow-1"
+              style="min-width: 220px"
+              data-testid="run-log-search"
+            />
+            <v-btn-toggle
+              v-model="runLogLevel"
+              mandatory
+              density="compact"
+              rounded="pill"
+              variant="outlined"
+              color="primary"
+            >
+              <v-btn value="all" size="small" data-testid="run-log-level-all">All</v-btn>
+              <v-btn value="warn" size="small" data-testid="run-log-level-warn">
+                Warn &amp; Error
+              </v-btn>
+              <v-btn value="error" size="small" data-testid="run-log-level-error">Errors</v-btn>
+            </v-btn-toggle>
+          </div>
+
+          <v-alert
+            v-if="runLogsData?.truncated"
+            type="info"
+            variant="tonal"
+            density="compact"
+            rounded="lg"
+            class="mb-3"
+          >
+            Showing the trailing 512 KB of this run log. Click <strong>Download</strong> for the
+            complete file.
+          </v-alert>
+
+          <v-progress-linear
+            v-if="runLogsLoading && !runLogsData"
+            indeterminate
+            color="primary"
+            rounded
+            class="mb-3"
+          />
+
+          <div
+            ref="runLogsEl"
+            class="logs-terminal logs-terminal-dialog"
+            data-testid="run-logs-terminal"
+          >
+            {{ filteredRunLogText || (runLogsLoading ? 'Loading run log...' : 'No matching log lines.') }}
+          </div>
+
+          <div class="d-flex flex-wrap align-center justify-space-between ga-2 mt-2 text-caption text-medium-emphasis">
+            <span data-testid="run-log-line-count">
+              Showing {{ filteredRunLogLines.length.toLocaleString() }} of
+              {{ allRunLogLines.length.toLocaleString() }} lines
+            </span>
+            <span v-if="status?.config.run_log_retention_days">
+              Per-run logs are retained in /data/logs/ for {{ status.config.run_log_retention_days }} days
+            </span>
+          </div>
+        </v-card-text>
+      </v-card>
+    </v-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
-import { formatDateTime } from '../api/client'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import {
+  api,
+  formatBytes,
+  formatDateTime,
+  type RunLogsResponse,
+  type SyncRunItem,
+} from '../api/client'
 import { useAppState } from '../composables/useAppState'
 import { useNotifications } from '../composables/useNotifications'
 
 const { status, runs, loadStatus, loadRuns, triggerSync, cancelSync } = useAppState()
 const { notify } = useNotifications()
 const logsEl = ref<HTMLElement | null>(null)
+const runLogsEl = ref<HTMLElement | null>(null)
+
+const runLogsDialogOpen = ref(false)
+const selectedRun = ref<SyncRunItem | null>(null)
+const runLogsData = ref<RunLogsResponse | null>(null)
+const runLogsLoading = ref(false)
+const runLogSearch = ref('')
+const runLogLevel = ref<'all' | 'warn' | 'error'>('all')
+let runLogPollTimer: number | null = null
 
 const logText = computed(() => {
   const lines = status.value?.logs ?? []
   return lines.length ? lines.join('\n') : 'No container logs captured yet.'
 })
 
+const allRunLogLines = computed(() => {
+  const content = runLogsData.value?.content ?? ''
+  if (!content) return []
+  return content.replace(/\n$/, '').split('\n')
+})
+
+const filteredRunLogLines = computed(() => {
+  const query = (runLogSearch.value || '').trim().toLowerCase()
+  const level = runLogLevel.value
+  return allRunLogLines.value.filter((line) => {
+    if (level === 'error' && !/\b(ERROR|CRITICAL)\b/.test(line)) {
+      return false
+    }
+    if (level === 'warn' && !/\b(WARNING|ERROR|CRITICAL)\b/.test(line)) {
+      return false
+    }
+    if (query && !line.toLowerCase().includes(query)) {
+      return false
+    }
+    return true
+  })
+})
+
+const filteredRunLogText = computed(() => filteredRunLogLines.value.join('\n'))
+
 watch(logText, async () => {
   await nextTick()
   if (logsEl.value) {
     logsEl.value.scrollTop = logsEl.value.scrollHeight
   }
+})
+
+function stopRunLogPolling(): void {
+  if (runLogPollTimer !== null) {
+    window.clearInterval(runLogPollTimer)
+    runLogPollTimer = null
+  }
+}
+
+watch(runLogsDialogOpen, (isOpen) => {
+  if (!isOpen) {
+    stopRunLogPolling()
+  }
+})
+
+onUnmounted(() => {
+  stopRunLogPolling()
 })
 
 const headers = [
@@ -201,7 +422,67 @@ const headers = [
   { title: 'Exact Dupes', key: 'dupes', align: 'end' as const, sortable: false },
   { title: 'pHash Q / Up', key: 'phash', align: 'end' as const, sortable: false },
   { title: 'Errors', key: 'errors', align: 'end' as const, sortable: false },
+  { title: 'Logs', key: 'logs', align: 'end' as const, sortable: false },
 ]
+
+async function fetchSelectedRunLogs(scrollToBottom = false): Promise<RunLogsResponse | null> {
+  if (!selectedRun.value) return null
+  const runId = selectedRun.value.id
+  runLogsLoading.value = true
+  try {
+    const res = await api.getRunLogs(runId)
+    if (selectedRun.value?.id !== runId) return null
+    runLogsData.value = res
+    if (scrollToBottom) {
+      await nextTick()
+      if (runLogsEl.value) {
+        runLogsEl.value.scrollTop = runLogsEl.value.scrollHeight
+      }
+    }
+    if (!res.running) {
+      stopRunLogPolling()
+    }
+    return res
+  } catch (err) {
+    if (selectedRun.value?.id === runId) {
+      notify(err instanceof Error ? err.message : 'Failed to load run logs', 'error')
+      stopRunLogPolling()
+    }
+    return null
+  } finally {
+    runLogsLoading.value = false
+  }
+}
+
+async function openRunLogs(run: SyncRunItem): Promise<void> {
+  stopRunLogPolling()
+  selectedRun.value = run
+  runLogsData.value = null
+  runLogSearch.value = ''
+  runLogLevel.value = 'all'
+  runLogsDialogOpen.value = true
+  const loaded = await fetchSelectedRunLogs(true)
+  if (runLogsDialogOpen.value && loaded?.running) {
+    runLogPollTimer = window.setInterval(() => {
+      if (!document.hidden && runLogsDialogOpen.value) {
+        fetchSelectedRunLogs(true)
+      }
+    }, 3000)
+  }
+}
+
+async function refreshSelectedRunLogs(): Promise<void> {
+  await fetchSelectedRunLogs(true)
+}
+
+async function copySelectedRunLogs(): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(filteredRunLogText.value)
+    notify('Run logs copied to clipboard', 'success')
+  } catch {
+    notify('Unable to access clipboard', 'warning')
+  }
+}
 
 async function copyLogs(): Promise<void> {
   try {

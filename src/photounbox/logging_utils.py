@@ -6,9 +6,14 @@ from collections import deque
 from dataclasses import asdict, dataclass, field
 import json
 import logging
+from pathlib import Path
 import sys
 import threading
-from typing import Any
+import time
+from typing import Any, Optional
+
+LOG_FORMAT = "%(asctime)s %(levelname)-7s [%(name)s] %(message)s"
+LOG_DATEFMT = "%Y-%m-%dT%H:%M:%S%z"
 
 
 class RingBufferLogHandler(logging.Handler):
@@ -34,6 +39,101 @@ class RingBufferLogHandler(logging.Handler):
             return list(self._buf)[-limit:]
 
 
+class _ThreadFilter(logging.Filter):
+    """Allow only log records emitted from a specific worker thread."""
+
+    def __init__(self, thread_id: int) -> None:
+        super().__init__()
+        self.thread_id = thread_id
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return record.thread == self.thread_id
+
+
+class RunFileLogHandler(logging.FileHandler):
+    """Writes log lines from a single sync run worker thread to /data/logs/run-<id>.log."""
+
+    def __init__(self, log_path: Path, *, thread_id: int) -> None:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        super().__init__(str(log_path), mode="a", encoding="utf-8")
+        self.thread_id = thread_id
+        self.setFormatter(logging.Formatter(fmt=LOG_FORMAT, datefmt=LOG_DATEFMT))
+        self.addFilter(_ThreadFilter(thread_id))
+
+    def emit(self, record: logging.LogRecord) -> None:
+        super().emit(record)
+        try:
+            self.flush()
+        except Exception:
+            pass
+
+    def write_direct(self, level: int, logger_name: str, message: str) -> None:
+        """Append a cross-thread event (such as user cancellation) directly to this run's log."""
+        rec = logging.LogRecord(
+            name=logger_name,
+            level=level,
+            pathname=__file__,
+            lineno=0,
+            msg=message,
+            args=(),
+            exc_info=None,
+        )
+        rec.thread = self.thread_id
+        self.handle(rec)
+
+
+def run_log_path(logs_dir: Path, run_id: int) -> Path:
+    """Return the canonical log file path for a given sync_runs.id."""
+    return logs_dir / f"run-{int(run_id)}.log"
+
+
+def prune_old_run_logs(
+    logs_dir: Path,
+    retention_days: int,
+    *,
+    active_run_id: Optional[int] = None,
+    now: Optional[float] = None,
+) -> int:
+    """Delete /data/logs/run-*.log files older than `retention_days` (0 disables pruning)."""
+    if retention_days <= 0 or not logs_dir.is_dir():
+        return 0
+    cutoff = (time.time() if now is None else now) - (retention_days * 86400)
+    active_name = f"run-{int(active_run_id)}.log" if active_run_id is not None else None
+    deleted = 0
+    for path in logs_dir.glob("run-*.log"):
+        if not path.is_file() or (active_name and path.name == active_name):
+            continue
+        try:
+            if path.stat().st_mtime < cutoff:
+                path.unlink(missing_ok=True)
+                deleted += 1
+        except OSError:
+            continue
+    return deleted
+
+
+def read_run_log(
+    log_path: Path,
+    *,
+    max_bytes: int = 512 * 1024,
+) -> tuple[str, int, bool]:
+    """Read a run log file safely, tailing up to `max_bytes` if oversized.
+
+    Returns (text, total_size_bytes, truncated).
+    """
+    total_size = log_path.stat().st_size
+    if max_bytes > 0 and total_size > max_bytes:
+        with log_path.open("rb") as fh:
+            fh.seek(total_size - max_bytes)
+            raw = fh.read()
+        text = raw.decode("utf-8", errors="replace")
+        if "\n" in text:
+            text = text.split("\n", 1)[1]
+        return text, total_size, True
+    raw = log_path.read_bytes()
+    return raw.decode("utf-8", errors="replace"), total_size, False
+
+
 _LOG_BUFFER = RingBufferLogHandler(max_entries=400)
 
 
@@ -45,16 +145,14 @@ def get_recent_logs(limit: int = 150) -> list[str]:
 def configure_logging(level: str = "INFO") -> None:
     """Configure root logger for clean container stdout + Web UI ring buffer."""
     numeric_level = getattr(logging, level.upper(), logging.INFO)
-    fmt = "%(asctime)s %(levelname)-7s [%(name)s] %(message)s"
-    datefmt = "%Y-%m-%dT%H:%M:%S%z"
     logging.basicConfig(
         level=numeric_level,
-        format=fmt,
-        datefmt=datefmt,
+        format=LOG_FORMAT,
+        datefmt=LOG_DATEFMT,
         stream=sys.stdout,
         force=True,
     )
-    _LOG_BUFFER.setFormatter(logging.Formatter(fmt=fmt, datefmt=datefmt))
+    _LOG_BUFFER.setFormatter(logging.Formatter(fmt=LOG_FORMAT, datefmt=LOG_DATEFMT))
     root = logging.getLogger()
     if _LOG_BUFFER not in root.handlers:
         root.addHandler(_LOG_BUFFER)

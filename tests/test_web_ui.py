@@ -779,3 +779,76 @@ def test_google_oidc_login_flow_and_api_enforcement(app_config: AppConfig) -> No
     logout_resp = client.post("/auth/logout")
     assert logout_resp.status_code == 200
     assert client.get("/api/status").status_code == 401
+
+
+def test_per_run_log_capture_api_and_retention_pruning(app_config: AppConfig) -> None:
+    """Verify per-run logs are written to /data/logs/run-<id>.log, served via API, and pruned by age."""
+    import os
+    from photounbox.logging_utils import prune_old_run_logs, read_run_log, run_log_path
+
+    app_config.run_log_retention_days = 90
+    coordinator = SyncCoordinator(app_config)
+    app = create_web_app(app_config, coordinator)
+    client = TestClient(app)
+
+    # Seed an old expired log file (> 90 days old) and a recent log file
+    app_config.run_logs_dir.mkdir(parents=True, exist_ok=True)
+    expired_log = run_log_path(app_config.run_logs_dir, 999)
+    expired_log.write_text("old expired run log\n", encoding="utf-8")
+    old_mtime = time.time() - (120 * 86400)
+    os.utime(expired_log, (old_mtime, old_mtime))
+
+    # Trigger a local-only dry-run and wait for completion
+    assert client.post("/api/sync/run", json={"dry_run": True, "local_only": True}).status_code == 202
+    for _ in range(100):
+        if not client.get("/api/status").json()["running"]:
+            break
+        time.sleep(0.05)
+
+    # Expired log should have been pruned automatically when the run finished
+    assert not expired_log.exists()
+
+    runs = client.get("/api/runs").json()["runs"]
+    assert len(runs) == 1
+    run = runs[0]
+    run_id = run["id"]
+    assert run["has_log"] is True
+    assert run["log_size_bytes"] > 0
+
+    log_file = run_log_path(app_config.run_logs_dir, run_id)
+    assert log_file.is_file()
+
+    # Fetch JSON log via API
+    log_resp = client.get(f"/api/runs/{run_id}/logs")
+    assert log_resp.status_code == 200
+    log_data = log_resp.json()
+    assert log_data["run_id"] == run_id
+    assert log_data["truncated"] is False
+    assert log_data["running"] is False
+    assert f"Starting sync run #{run_id}" in log_data["content"]
+    assert f"Finished sync run #{run_id}" in log_data["content"]
+
+    # Download raw log attachment
+    dl_resp = client.get(f"/api/runs/{run_id}/logs?download=true")
+    assert dl_resp.status_code == 200
+    assert f"photounbox-run-{run_id}.log" in dl_resp.headers.get("content-disposition", "")
+    assert f"Starting sync run #{run_id}" in dl_resp.text
+
+    # Missing run log -> 404
+    assert client.get("/api/runs/99999/logs").status_code == 404
+
+    # Verify read_run_log truncation tails cleanly at a line boundary
+    big_log = run_log_path(app_config.run_logs_dir, 888)
+    big_log.write_text("\n".join(f"line-{i:04d} payload" for i in range(100)) + "\n", encoding="utf-8")
+    tail_text, total_size, truncated = read_run_log(big_log, max_bytes=200)
+    assert truncated is True
+    assert total_size > 200
+    assert "line-0099 payload" in tail_text
+    assert tail_text.startswith("line-")
+
+    # Retention 0 never deletes
+    os.utime(big_log, (old_mtime, old_mtime))
+    assert prune_old_run_logs(app_config.run_logs_dir, 0) == 0
+    assert big_log.exists()
+    assert prune_old_run_logs(app_config.run_logs_dir, 90) == 1
+    assert not big_log.exists()

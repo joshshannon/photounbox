@@ -211,6 +211,7 @@ docker run --rm -v "$(pwd)/tests:/app/tests:ro" --entrypoint sh photounbox:test 
 | `PUID` / `PGID` | *(unset)* | Optional UID/GID ownership applied to created files and directories. |
 | `TZ` | `UTC` | Timezone for EXIF local timestamps and cron scheduling. |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, or `ERROR`. |
+| `RUN_LOG_RETENTION_DAYS` | `90` | Days to retain per-run log files in `/data/logs/run-<id>.log` (set `0` to keep forever). |
 | `DATA_DIR` / `STAGING_DIR` / `PHOTOS_DIR` / `DUPES_REVIEW_DIR` | `/data`, `/staging`, `/photos`, `/dupes_review` | Optional overrides for internal container paths. |
 
 ### Volumes

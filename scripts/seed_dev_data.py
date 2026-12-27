@@ -410,6 +410,48 @@ def seed_dev_environment(
             },
         )
 
+        # 4. Sample per-run log files under /data/logs/
+        logs_dir = data_dir / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        (logs_dir / f"run-{r1}.log").write_text(
+            "\n".join(
+                [
+                    "2026-08-05T03:00:01-0400 INFO    [photounbox.coordinator] Starting sync run #1 (trigger=cron, dry_run=False, local_only=False, account=all)",
+                    "2026-08-05T03:00:02-0400 INFO    [photounbox.drive_fetcher] Account 'alice': found 1 settled batch (takeout-20260805T030000Z)",
+                    "2026-08-05T03:00:18-0400 INFO    [photounbox.pipeline] Extracted 148 media files; merging Takeout JSON metadata via exiftool",
+                    "2026-08-05T03:00:42-0400 INFO    [photounbox.pipeline] Quarantined lower-res perceptual duplicate IMG_4821_shared.jpg (Hamming=1)",
+                    "2026-08-05T03:00:45-0400 INFO    [photounbox.pipeline] COMBINED_SUMMARY {\"accounts_count\": 2, \"new_imported\": 94, \"errors\": 0}",
+                    "2026-08-05T03:00:45-0400 INFO    [photounbox.coordinator] Finished sync run #1 with status=completed",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        (logs_dir / f"run-{r2}.log").write_text(
+            "\n".join(
+                [
+                    "2026-08-06T10:15:00-0400 INFO    [photounbox.coordinator] Starting sync run #2 (trigger=manual, dry_run=True, local_only=False, account=alice)",
+                    "2026-08-06T10:15:02-0400 INFO    [photounbox.pipeline] [DRY-RUN] Account 'alice': 4 new files planned, 18 exact duplicates skipped",
+                    "2026-08-06T10:15:03-0400 INFO    [photounbox.coordinator] Finished sync run #2 with status=completed",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        (logs_dir / f"run-{r3}.log").write_text(
+            "\n".join(
+                [
+                    "2026-08-07T03:00:01-0400 INFO    [photounbox.coordinator] Starting sync run #3 (trigger=cron, dry_run=False, local_only=False, account=all)",
+                    "2026-08-07T03:00:02-0400 INFO    [photounbox.drive_fetcher] Account 'alice': imported 12 new files from takeout-20260807T030000Z",
+                    "2026-08-07T03:00:04-0400 WARNING [photounbox.pipeline] Account 'bob' failed authentication: OAuth refresh token expired or revoked",
+                    "2026-08-07T03:00:04-0400 ERROR   [photounbox.pipeline] Account 'bob' marked Needs Re-auth; continuing with remaining accounts",
+                    "2026-08-07T03:00:05-0400 INFO    [photounbox.coordinator] Finished sync run #3 with status=completed_with_errors",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
     print(f"Seeded local dev environment in {data_dir}, {photos_dir}, {dupes_dir}")
 
 
