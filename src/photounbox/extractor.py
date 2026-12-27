@@ -7,7 +7,11 @@ import logging
 from pathlib import Path
 import re
 import shutil
+import threading
+from typing import Optional
 import zipfile
+
+from .config import SyncCancelledError
 
 logger = logging.getLogger(__name__)
 
@@ -170,6 +174,7 @@ def extract_batch_zips(
     extract_dir: Path,
     *,
     disk_space_multiplier: float = 2.5,
+    cancel_event: Optional[threading.Event] = None,
 ) -> Path:
     """Extract all zip parts of a Takeout batch into one unified working directory."""
     extract_dir.mkdir(parents=True, exist_ok=True)
@@ -177,10 +182,16 @@ def extract_batch_zips(
 
     resolved_root = extract_dir.resolve()
     for zpath in zip_paths:
+        if cancel_event is not None and cancel_event.is_set():
+            raise SyncCancelledError("Sync run cancelled by user during zip extraction.")
         logger.info("Extracting %s -> %s", zpath.name, extract_dir)
         try:
             with zipfile.ZipFile(zpath, "r") as zf:
                 for member in zf.infolist():
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise SyncCancelledError(
+                            "Sync run cancelled by user during zip extraction."
+                        )
                     # Normalize and defend against zip-slip path traversal
                     member_path = (resolved_root / member.filename).resolve()
                     try:
@@ -196,7 +207,15 @@ def extract_batch_zips(
 
                     member_path.parent.mkdir(parents=True, exist_ok=True)
                     with zf.open(member, "r") as src, open(member_path, "wb") as dst:
-                        shutil.copyfileobj(src, dst)
+                        while True:
+                            if cancel_event is not None and cancel_event.is_set():
+                                raise SyncCancelledError(
+                                    "Sync run cancelled by user during zip extraction."
+                                )
+                            chunk = src.read(4 * 1024 * 1024)
+                            if not chunk:
+                                break
+                            dst.write(chunk)
         except zipfile.BadZipFile as exc:
             raise ExtractionError(f"Failed to extract {zpath}: {exc}") from exc
 

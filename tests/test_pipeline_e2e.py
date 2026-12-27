@@ -247,6 +247,88 @@ def test_dry_run_does_not_mark_drive_batch_completed(app_config: AppConfig, tmp_
     assert fetcher_after.downloaded_batches == []
 
 
+def test_cancel_interrupts_mid_drive_download_and_zip_extraction(
+    app_config: AppConfig, tmp_path: Path, monkeypatch
+) -> None:
+    """Verify cancel_event aborts Drive downloads between chunks (removing .part) and zip extraction."""
+    import threading
+    import pytest
+    from photounbox import drive_fetcher as df_mod
+    from photounbox.config import SyncCancelledError
+    from photounbox.extractor import extract_batch_zips
+
+    # 1. Mid-download cancellation between chunks
+    cancel_evt = threading.Event()
+    chunks_fetched = 0
+
+    class _FakeMediaDownload:
+        def __init__(self, fh, request, chunksize):
+            self.fh = fh
+
+        def next_chunk(self):
+            nonlocal chunks_fetched
+            chunks_fetched += 1
+            self.fh.write(b"x" * 1024)
+            if chunks_fetched == 2:
+                cancel_evt.set()
+            return type("_Status", (), {"progress": lambda self: 0.1 * chunks_fetched})(), False
+
+    class _FakeService:
+        def files(self):
+            return self
+
+        def get_media(self, fileId):
+            return {"fileId": fileId}
+
+    monkeypatch.setattr(df_mod, "MediaIoBaseDownload", _FakeMediaDownload)
+
+    acc = AccountRecord(
+        id=1,
+        name="account_a",
+        email="a@example.com",
+        refresh_token="ref",
+    )
+    batch = ExportBatch(
+        account="account_a",
+        batch_id="takeout-20260705T000000Z",
+        source="drive",
+        remote_account=acc,
+        remote_files=[
+            RemoteZipFile(
+                file_id="big-file-id",
+                name="takeout-20260705T000000Z-001.zip",
+                size=50_000_000_000,
+                mod_time=None,
+                part_num=1,
+            )
+        ],
+    )
+    fetcher = GoogleDriveFetcher(app_config, service_factory=lambda _creds: _FakeService())
+    monkeypatch.setattr(fetcher, "_build_credentials", lambda _acc, db=None: object())
+
+    with pytest.raises(SyncCancelledError):
+        fetcher.download_batch(batch, cancel_event=cancel_evt)
+
+    # Stopped immediately after chunk 2 (never downloaded all chunks) and deleted .part file
+    assert chunks_fetched == 2
+    stage_dir = app_config.staging_dir / "account_a" / "takeout-20260705T000000Z"
+    assert not (stage_dir / ".takeout-20260705T000000Z-001.zip.part").exists()
+    assert not (stage_dir / "takeout-20260705T000000Z-001.zip").exists()
+
+    # 2. Mid-extraction cancellation
+    zpath = write_zip(
+        tmp_path / "cancel_ext.zip",
+        {
+            "Takeout/Google Photos/Photos from 2024/a.jpg": b"abc",
+            "Takeout/Google Photos/Photos from 2024/b.jpg": b"def",
+        },
+    )
+    ext_cancel = threading.Event()
+    ext_cancel.set()
+    with pytest.raises(SyncCancelledError):
+        extract_batch_zips([zpath], tmp_path / "out", cancel_event=ext_cancel)
+
+
 def test_skip_trashed_photos_by_json_flag_and_trash_folder(
     app_config: AppConfig, tmp_path: Path
 ) -> None:

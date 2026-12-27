@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import logging
 from pathlib import Path
 import re
+import threading
 from typing import Any, Callable, Optional
 
 from google.auth.exceptions import RefreshError
@@ -16,7 +17,7 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseDownload
 
-from .config import AppConfig
+from .config import AppConfig, SyncCancelledError
 from .dedupe_db import AccountRecord, DedupeDB
 
 logger = logging.getLogger(__name__)
@@ -337,17 +338,24 @@ class GoogleDriveFetcher:
         batch: ExportBatch,
         *,
         db: Optional[DedupeDB] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> list[Path]:
         """Download ALL parts of a Drive export batch into /staging/<account>/<batch_id>/."""
         if not batch.remote_account or not batch.remote_files:
             raise DriveFetchError(f"Batch ({batch.account}, {batch.batch_id}) has no remote files")
 
+        def _check_cancelled() -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise SyncCancelledError("Sync run cancelled by user during Drive download.")
+
+        _check_cancelled()
         service = self._get_service(batch.remote_account, db=db)
         dest_dir = self.config.staging_dir / batch.account / batch.batch_id
         dest_dir.mkdir(parents=True, exist_ok=True)
 
         downloaded: list[Path] = []
         for rf in batch.remote_files:
+            _check_cancelled()
             local_path = dest_dir / rf.name
             if local_path.exists() and rf.size >= 0 and local_path.stat().st_size == rf.size:
                 logger.info("Reusing already-staged zip %s (%d bytes)", local_path, rf.size)
@@ -363,13 +371,19 @@ class GoogleDriveFetcher:
                     done = False
                     last_pct = -1
                     while not done:
+                        _check_cancelled()
                         status, done = downloader.next_chunk()
                         if status:
                             pct = int(status.progress() * 100)
-                            if pct >= last_pct + 25 or done:
+                            if pct >= last_pct + 5 or done:
                                 logger.info("Download %s: %d%%", rf.name, pct)
                                 last_pct = pct
+                _check_cancelled()
                 tmp_path.replace(local_path)
+            except SyncCancelledError:
+                tmp_path.unlink(missing_ok=True)
+                logger.warning("Aborted Drive download of %s due to cancellation", rf.name)
+                raise
             except Exception as exc:
                 tmp_path.unlink(missing_ok=True)
                 raise DriveFetchError(

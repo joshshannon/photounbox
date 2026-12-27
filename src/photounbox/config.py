@@ -13,6 +13,10 @@ class ConfigError(ValueError):
     """Raised when application configuration is invalid."""
 
 
+class SyncCancelledError(RuntimeError):
+    """Raised when an active sync run is cooperatively cancelled by the user."""
+
+
 def _parse_bool(value: Optional[str], default: bool) -> bool:
     if value is None or value.strip() == "":
         return default

@@ -13,7 +13,7 @@ import threading
 from typing import Optional
 from zoneinfo import ZoneInfo
 
-from .config import AppConfig
+from .config import AppConfig, SyncCancelledError
 from .dedupe_db import AccountRecord, DedupeDB, MediaRecord
 from .drive_fetcher import (
     DriveAuthError,
@@ -55,10 +55,6 @@ from .takeout_matcher import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-class SyncCancelledError(RuntimeError):
-    """Raised when an active sync run is cooperatively cancelled by the user."""
 
 
 def compute_sha256(file_path: Path, chunk_size: int = 1024 * 1024) -> str:
@@ -278,7 +274,15 @@ class SyncPipeline:
         try:
             # Download ALL parts of Drive batch before extracting
             if batch.is_from_drive:
-                self.drive_fetcher.download_batch(batch, db=db)
+                try:
+                    self.drive_fetcher.download_batch(
+                        batch,
+                        db=db,
+                        cancel_event=self.cancel_event,
+                    )
+                except TypeError:
+                    # Backwards-compatible fallback for custom subclasses/fakes without cancel_event
+                    self.drive_fetcher.download_batch(batch, db=db)
 
             if not batch.local_zips:
                 logger.warning("Batch (%s, %s) has no zip files", batch.account, batch.batch_id)
@@ -291,6 +295,7 @@ class SyncPipeline:
                 batch.local_zips,
                 work_dir,
                 disk_space_multiplier=self.config.disk_space_multiplier,
+                cancel_event=self.cancel_event,
             )
 
             discovered = discover_media_files(work_dir)
