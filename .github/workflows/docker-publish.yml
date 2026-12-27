@@ -20,6 +20,31 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Detect UI-relevant changes
+        id: changes
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] \
+            || [ -z "${{ github.event.before }}" ] \
+            || [ "${{ github.event.before }}" = "0000000000000000000000000000000000000000" ] \
+            || ! git cat-file -e "${{ github.event.before }}^{commit}" 2>/dev/null; then
+            echo "run_playwright=true" >> "$GITHUB_OUTPUT"
+            echo "Running Playwright E2E (manual trigger or full-history fallback)"
+            exit 0
+          fi
+
+          CHANGED=$(git diff --name-only "${{ github.event.before }}" "${{ github.sha }}")
+          echo "Changed files:"
+          echo "$CHANGED"
+          if echo "$CHANGED" | grep -qE '^(frontend/|src/photounbox/(web_app|auth_session|google_oauth|config)\.py|scripts/seed_dev_data\.py|Dockerfile|\.github/workflows/docker-publish\.yml)'; then
+            echo "run_playwright=true" >> "$GITHUB_OUTPUT"
+            echo "UI-relevant changes detected -> Playwright E2E enabled"
+          else
+            echo "run_playwright=false" >> "$GITHUB_OUTPUT"
+            echo "Backend-only changes detected -> skipping Playwright E2E"
+          fi
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -43,16 +68,43 @@ jobs:
             photounbox:ci \
             -c "pip install -q pytest httpx && pytest -v /app/tests"
 
-      - name: Start seeded PhotoUnbox container for Playwright E2E
+      - name: Read Playwright version from frontend/package.json
+        if: steps.changes.outputs.run_playwright == 'true'
+        id: pw
         run: |
-          docker network create photounbox-ci-net
+          PW_VERSION=$(node -p "require('./frontend/package.json').devDependencies['@playwright/test']")
+          echo "version=${PW_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Detected @playwright/test version: ${PW_VERSION}"
+
+      - name: Cache Playwright runner & Chromium browser
+        if: steps.changes.outputs.run_playwright == 'true'
+        id: playwright-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            /tmp/pw-runner/node_modules
+          key: playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}
+
+      - name: Install Playwright & Chromium (cache miss only)
+        if: steps.changes.outputs.run_playwright == 'true' && steps.playwright-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p /tmp/pw-runner
+          cd /tmp/pw-runner
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund "@playwright/test@${{ steps.pw.outputs.version }}"
+          npx playwright install chromium
+
+      - name: Start seeded PhotoUnbox container for Playwright E2E
+        if: steps.changes.outputs.run_playwright == 'true'
+        run: |
           docker run -d \
             --name photounbox-ci-app \
-            --network photounbox-ci-net \
+            -p 127.0.0.1:8080:8080 \
             -v "${{ github.workspace }}/scripts:/app/scripts:ro" \
             -e GOOGLE_CLIENT_ID=ci-demo-client-id \
             -e GOOGLE_CLIENT_SECRET=ci-demo-client-secret \
-            -e BASE_URL=http://photounbox-ci-app:8080 \
+            -e BASE_URL=http://127.0.0.1:8080 \
             -e WEB_PORT=8080 \
             -e DRY_RUN=true \
             -e TZ=America/New_York \
@@ -71,21 +123,18 @@ jobs:
           exit 1
 
       - name: Run Playwright E2E tests against production SPA
+        if: steps.changes.outputs.run_playwright == 'true'
         run: |
-          docker run --rm \
-            --network photounbox-ci-net \
-            -v "${{ github.workspace }}/frontend/e2e:/work/e2e:ro" \
-            -v "${{ github.workspace }}/frontend/playwright.config.ts:/work/playwright.config.ts:ro" \
-            -w /work \
-            -e PLAYWRIGHT_BASE_URL=http://photounbox-ci-app:8080 \
-            mcr.microsoft.com/playwright:v1.66.1-noble \
-            sh -c "npm init -y >/dev/null && npm install --no-audit --no-fund @playwright/test@1.66.1 && npx playwright test"
+          mkdir -p /tmp/pw-runner
+          cp -r "${{ github.workspace }}/frontend/e2e" /tmp/pw-runner/e2e
+          cp "${{ github.workspace }}/frontend/playwright.config.ts" /tmp/pw-runner/playwright.config.ts
+          cd /tmp/pw-runner
+          PLAYWRIGHT_BASE_URL=http://127.0.0.1:8080 ./node_modules/.bin/playwright test
 
       - name: Clean up CI test containers
-        if: always()
+        if: always() && steps.changes.outputs.run_playwright == 'true'
         run: |
           docker rm -f photounbox-ci-app 2>/dev/null || true
-          docker network rm photounbox-ci-net 2>/dev/null || true
 
   publish:
     name: Build & Push Multi-Arch Image to GHCR
