@@ -82,6 +82,7 @@ class AppConfig:
     dry_run: bool = False
     delete_from_drive: bool = False
     skip_trashed: bool = True
+    purge_trashed_from_library: bool = False
 
     enable_phash_dedupe: bool = True
     phash_threshold: int = 4
@@ -154,6 +155,7 @@ def load_app_config(env: Optional[Mapping[str, str]] = None) -> AppConfig:
         dry_run=_parse_bool(source.get("DRY_RUN"), False),
         delete_from_drive=_parse_bool(source.get("DELETE_FROM_DRIVE"), False),
         skip_trashed=_parse_bool(source.get("SKIP_TRASHED"), True),
+        purge_trashed_from_library=_parse_bool(source.get("PURGE_TRASHED_FROM_LIBRARY"), False),
         enable_phash_dedupe=_parse_bool(source.get("ENABLE_PHASH_DEDUPE"), True),
         phash_threshold=_parse_int(source.get("PHASH_THRESHOLD"), 4, minimum=0),
         phash_window_hours=_parse_int(source.get("PHASH_WINDOW_HOURS"), 24, minimum=0),

@@ -23,6 +23,7 @@ export interface AppConfigSummary {
   dry_run_default: boolean
   delete_from_drive: boolean
   skip_trashed: boolean
+  purge_trashed_from_library: boolean
   enable_phash_dedupe: boolean
   phash_threshold: number
   phash_window_hours: number

@@ -208,6 +208,7 @@ def create_web_app(
                 "dry_run_default": config.dry_run,
                 "delete_from_drive": config.delete_from_drive,
                 "skip_trashed": config.skip_trashed,
+                "purge_trashed_from_library": config.purge_trashed_from_library,
                 "enable_phash_dedupe": config.enable_phash_dedupe,
                 "phash_threshold": config.phash_threshold,
                 "phash_window_hours": config.phash_window_hours,

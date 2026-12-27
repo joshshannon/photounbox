@@ -378,14 +378,14 @@ class SyncPipeline:
     ) -> None:
         media_path = item.path
 
-        # Skip Google Photos Trash/Bin folder items before hashing or importing
+        # Skip Google Photos Trash/Bin folder items before importing
         if self.config.skip_trashed and is_trashed_takeout_path(media_path, work_dir):
-            batch_summary.trashed_skipped += 1
-            logger.info(
-                "Skipping trashed media in Trash/Bin folder: %s (account=%s, batch=%s)",
-                media_path.name,
-                batch.account,
-                batch.batch_id,
+            self._handle_trashed_media(
+                media_path,
+                reason="Trash/Bin folder",
+                batch=batch,
+                batch_summary=batch_summary,
+                db=db,
             )
             return
 
@@ -397,12 +397,12 @@ class SyncPipeline:
         if json_path is not None:
             takeout_meta = parse_takeout_json(json_path)
             if self.config.skip_trashed and takeout_meta.trashed:
-                batch_summary.trashed_skipped += 1
-                logger.info(
-                    "Skipping trashed media (JSON trashed=true): %s (account=%s, batch=%s)",
-                    media_path.name,
-                    batch.account,
-                    batch.batch_id,
+                self._handle_trashed_media(
+                    media_path,
+                    reason="JSON trashed=true",
+                    batch=batch,
+                    batch_summary=batch_summary,
+                    db=db,
                 )
                 return
         else:
@@ -866,6 +866,97 @@ class SyncPipeline:
                 db.insert_media(new_record)
 
         batch_summary.new_imported += 1
+
+    def _handle_trashed_media(
+        self,
+        media_path: Path,
+        *,
+        reason: str,
+        batch: ExportBatch,
+        batch_summary: BatchSummary,
+        db: Optional[DedupeDB],
+    ) -> None:
+        """Skip a trashed Takeout item and optionally purge a previously imported copy from the same account."""
+        batch_summary.trashed_skipped += 1
+        if not self.config.purge_trashed_from_library or db is None:
+            logger.info(
+                "Skipping trashed media (%s): %s (account=%s, batch=%s)",
+                reason,
+                media_path.name,
+                batch.account,
+                batch.batch_id,
+            )
+            return
+
+        raw_sha256 = compute_sha256(media_path)
+        existing = db.get_by_raw_sha256(raw_sha256)
+        if existing is None or existing.id is None or existing.status not in {"active", "quarantined"}:
+            logger.info(
+                "Skipping trashed media (%s): %s (not active in library; account=%s, batch=%s)",
+                reason,
+                media_path.name,
+                batch.account,
+                batch.batch_id,
+            )
+            return
+
+        # Multi-account guardrail: never delete another account's copy of a shared photo
+        if existing.source_account != batch.account:
+            logger.info(
+                "Skipping trashed media (%s): %s owned by account %s (not %s); keeping library copy",
+                reason,
+                media_path.name,
+                existing.source_account,
+                batch.account,
+            )
+            return
+
+        existing_path = Path(existing.dest_path)
+        allowed_root = (
+            self.config.photos_dir if existing.status == "active" else self.config.dupes_review_dir
+        )
+        try:
+            existing_path.resolve().relative_to(allowed_root.resolve())
+        except ValueError:
+            logger.warning(
+                "Refusing to remove trashed file outside %s: %s",
+                allowed_root,
+                existing_path,
+            )
+            return
+
+        if self.config.dry_run:
+            batch_summary.trashed_removed += 1
+            logger.info(
+                "[DRY-RUN] Would remove previously imported trashed file %s (record=%d, account=%s)",
+                existing_path,
+                existing.id,
+                batch.account,
+            )
+            return
+
+        if existing_path.exists():
+            existing_path.unlink()
+            if existing.status == "active":
+                cleanup_empty_dirs(existing_path.parent, self.config.photos_dir)
+
+        thumb_cache_dir = self.config.data_dir / ".thumb_cache"
+        if thumb_cache_dir.is_dir():
+            for cached in thumb_cache_dir.glob(f"{existing.id}_*.jpg"):
+                try:
+                    cached.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+        db.mark_purged_any(existing.id)
+        batch_summary.trashed_removed += 1
+        logger.info(
+            "Removed previously imported trashed file (%s): %s (record=%d, account=%s)",
+            reason,
+            existing_path,
+            existing.id,
+            batch.account,
+        )
 
     def _cleanup_completed_batch(
         self, batch: ExportBatch, *, db: Optional[DedupeDB] = None

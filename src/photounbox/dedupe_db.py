@@ -586,6 +586,30 @@ class DedupeDB:
         self._conn.commit()
         return cur.rowcount > 0
 
+    def mark_purged_any(self, record_id: int) -> bool:
+        """Mark an active or quarantined record as purged and detach any duplicate references."""
+        cur = self._conn.execute(
+            """
+            UPDATE media_files
+            SET status = 'purged'
+            WHERE id = ? AND status IN ('active', 'quarantined')
+            """,
+            (record_id,),
+        )
+        if cur.rowcount == 0:
+            self._conn.rollback()
+            return False
+        self._conn.execute(
+            """
+            UPDATE media_files
+            SET duplicate_of_id = NULL
+            WHERE duplicate_of_id = ? AND id != ?
+            """,
+            (record_id, record_id),
+        )
+        self._conn.commit()
+        return True
+
     def mark_purged_both(self, loser_id: int, winner_id: int) -> bool:
         """Mark both a quarantined duplicate and its active winner as purged in one transaction.
 

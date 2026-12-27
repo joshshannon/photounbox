@@ -225,3 +225,65 @@ def test_skip_trashed_photos_by_json_flag_and_trash_folder(
     imported = list(app_config.photos_dir.rglob("*.jpg"))
     assert len(imported) == 1
     assert "IMG_KEEP" in imported[0].name
+
+
+def test_purge_trashed_from_library_removes_same_account_and_protects_other_account(
+    app_config: AppConfig, tmp_path: Path
+) -> None:
+    """Verify PURGE_TRASHED_FROM_LIBRARY=true removes same-account trashed copies but protects other accounts."""
+    own_bytes = save_image(tmp_path / "own.jpg", seed=94).read_bytes()
+    shared_bytes = save_image(tmp_path / "shared.jpg", seed=95).read_bytes()
+
+    # Initial import: account_a owns own.jpg, account_b owns shared.jpg
+    write_zip(
+        app_config.staging_dir / "account_a" / "takeout-20260901T000000Z-001.zip",
+        {
+            "Takeout/Google Photos/Photos from 2024/IMG_OWN.jpg": own_bytes,
+            "Takeout/Google Photos/Photos from 2024/IMG_OWN.jpg.json": make_takeout_json(
+                title="IMG_OWN.jpg", taken_ts=1718454500
+            ),
+        },
+    )
+    write_zip(
+        app_config.staging_dir / "account_b" / "takeout-20260901T000000Z-001.zip",
+        {
+            "Takeout/Google Photos/Photos from 2024/IMG_SHARED.jpg": shared_bytes,
+            "Takeout/Google Photos/Photos from 2024/IMG_SHARED.jpg.json": make_takeout_json(
+                title="IMG_SHARED.jpg", taken_ts=1718454600
+            ),
+        },
+    )
+    SyncPipeline(app_config).run(local_only=True)
+    assert len(list(app_config.photos_dir.rglob("*.jpg"))) == 2
+
+    # Later export from account_a has BOTH photos trashed (one via JSON, one via Trash/ folder)
+    trashed_own_meta = make_takeout_json(title="IMG_OWN.jpg", taken_ts=1718454500)
+    trashed_own_meta["trashed"] = True
+    write_zip(
+        app_config.staging_dir / "account_a" / "takeout-20260902T000000Z-001.zip",
+        {
+            "Takeout/Google Photos/Photos from 2024/IMG_OWN.jpg": own_bytes,
+            "Takeout/Google Photos/Photos from 2024/IMG_OWN.jpg.json": trashed_own_meta,
+            "Takeout/Google Photos/Trash/IMG_SHARED.jpg": shared_bytes,
+            "Takeout/Google Photos/Trash/IMG_SHARED.jpg.json": make_takeout_json(
+                title="IMG_SHARED.jpg", taken_ts=1718454600
+            ),
+        },
+    )
+
+    # First check DRY_RUN=True with purge_trashed_from_library=True -> zero disk deletions
+    app_config.purge_trashed_from_library = True
+    app_config.dry_run = True
+    dry_summary = SyncPipeline(app_config).run(local_only=True)
+    assert dry_summary.accounts["account_a"].trashed_skipped == 2
+    assert dry_summary.accounts["account_a"].trashed_removed == 1
+    assert len(list(app_config.photos_dir.rglob("*.jpg"))) == 2
+
+    # Live run removes account_a's own photo, keeps account_b's shared photo intact!
+    app_config.dry_run = False
+    live_summary = SyncPipeline(app_config).run(local_only=True)
+    assert live_summary.accounts["account_a"].trashed_skipped == 2
+    assert live_summary.accounts["account_a"].trashed_removed == 1
+    remaining = list(app_config.photos_dir.rglob("*.jpg"))
+    assert len(remaining) == 1
+    assert "IMG_SHARED" in remaining[0].name

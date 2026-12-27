@@ -77,6 +77,7 @@ class BatchSummary:
     phash_dupes_quarantined: int = 0
     phash_upgrades_replaced: int = 0
     trashed_skipped: int = 0
+    trashed_removed: int = 0
     errors: int = 0
     unmatched_json: int = 0
 
@@ -103,6 +104,7 @@ class AccountSummary:
     phash_dupes_quarantined: int = 0
     phash_upgrades_replaced: int = 0
     trashed_skipped: int = 0
+    trashed_removed: int = 0
     errors: int = 0
     unmatched_json: int = 0
     batch_summaries: list[BatchSummary] = field(default_factory=list)
@@ -119,6 +121,7 @@ class AccountSummary:
         self.phash_dupes_quarantined += batch.phash_dupes_quarantined
         self.phash_upgrades_replaced += batch.phash_upgrades_replaced
         self.trashed_skipped += batch.trashed_skipped
+        self.trashed_removed += batch.trashed_removed
         self.errors += batch.errors
         self.unmatched_json += batch.unmatched_json
         self.batch_summaries.append(batch)
@@ -136,6 +139,7 @@ class AccountSummary:
             "phash_dupes_quarantined": self.phash_dupes_quarantined,
             "phash_upgrades_replaced": self.phash_upgrades_replaced,
             "trashed_skipped": self.trashed_skipped,
+            "trashed_removed": self.trashed_removed,
             "errors": self.errors,
             "unmatched_json": self.unmatched_json,
         }
@@ -184,6 +188,7 @@ class RunSummary:
                 a.phash_upgrades_replaced for a in self.accounts.values()
             ),
             "trashed_skipped": sum(a.trashed_skipped for a in self.accounts.values()),
+            "trashed_removed": sum(a.trashed_removed for a in self.accounts.values()),
             "errors": self.total_errors,
             "unmatched_json": sum(a.unmatched_json for a in self.accounts.values()),
         }
