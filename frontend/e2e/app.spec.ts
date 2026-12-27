@@ -206,6 +206,21 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await expect(page.getByTestId('purge-all-btn')).toContainText('Purge All (2)')
     await expect(cards).toHaveCount(2)
 
+    // Verify split action dropdown reveals Keep Both & Swap Winner, and test round-trip Swap Winner
+    const firstMenuBtn = page.locator('[data-testid^="dupe-actions-menu-"]').first()
+    await firstMenuBtn.click()
+    await expect(page.locator('[data-testid^="keep-both-option-"]').first()).toBeVisible()
+    await expect(page.locator('[data-testid^="swap-winner-option-"]').first()).toBeVisible()
+    await page.locator('[data-testid^="swap-winner-option-"]').first().click()
+    await page.getByTestId('confirm-swap-winner-btn').click()
+    await expect(page.getByTestId('app-snackbar')).toContainText('Promoted')
+
+    // Swap back so demo state stays clean for repeated runs
+    await page.locator('[data-testid^="dupe-actions-menu-"]').first().click()
+    await page.locator('[data-testid^="swap-winner-option-"]').first().click()
+    await page.getByTestId('confirm-swap-winner-btn').click()
+    await expect(page.getByTestId('app-snackbar')).toContainText('Promoted')
+
     // Verify zero horizontal overflow and zero card overlap on narrow mobile viewport (390x844)
     await page.setViewportSize({ width: 390, height: 844 })
     await page.waitForTimeout(300)

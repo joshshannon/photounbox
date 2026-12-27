@@ -109,6 +109,12 @@ export function useAppState() {
     dupesHasMore.value = dupes.value.length < dupesTotal.value
   }
 
+  function replaceDupeLocally(oldLoserId: number, updatedPair: DupePairItem): void {
+    dupes.value = dupes.value.map((pair) =>
+      pair.loser.id === oldLoserId ? updatedPair : pair,
+    )
+  }
+
   async function refreshAll(): Promise<void> {
     loading.value = true
     try {
@@ -178,6 +184,7 @@ export function useAppState() {
     loadDupes,
     loadMoreDupes,
     removeDupeLocally,
+    replaceDupeLocally,
     refreshAll,
     triggerSync,
     startPolling,

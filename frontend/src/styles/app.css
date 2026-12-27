@@ -111,3 +111,21 @@ body {
   opacity: 0.55;
   letter-spacing: 0.03em;
 }
+
+.split-action-group {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 2px;
+}
+
+.split-action-primary {
+  border-top-right-radius: 4px !important;
+  border-bottom-right-radius: 4px !important;
+}
+
+.split-action-menu {
+  border-top-left-radius: 4px !important;
+  border-bottom-left-radius: 4px !important;
+  min-width: 38px !important;
+  padding-inline: 8px !important;
+}

@@ -586,6 +586,74 @@ class DedupeDB:
         self._conn.commit()
         return cur.rowcount > 0
 
+    def mark_restored_active(self, record_id: int, *, dest_path: str) -> bool:
+        """Restore a quarantined duplicate back to active status inside /photos/."""
+        cur = self._conn.execute(
+            """
+            UPDATE media_files
+            SET status = 'active',
+                dest_path = ?,
+                duplicate_of_id = NULL,
+                hamming_distance = NULL
+            WHERE id = ? AND status = 'quarantined'
+            """,
+            (dest_path, record_id),
+        )
+        self._conn.commit()
+        return cur.rowcount > 0
+
+    def swap_quarantined_and_winner(
+        self,
+        *,
+        loser_id: int,
+        loser_new_dest: str,
+        winner_id: int,
+        winner_new_quarantine: str,
+        hamming_distance: Optional[int],
+    ) -> bool:
+        """Atomically promote a quarantined file to active winner and quarantine the old winner."""
+        cur1 = self._conn.execute(
+            """
+            UPDATE media_files
+            SET status = 'active',
+                dest_path = ?,
+                duplicate_of_id = NULL,
+                hamming_distance = NULL
+            WHERE id = ? AND status = 'quarantined'
+            """,
+            (loser_new_dest, loser_id),
+        )
+        if cur1.rowcount == 0:
+            self._conn.rollback()
+            return False
+
+        cur2 = self._conn.execute(
+            """
+            UPDATE media_files
+            SET status = 'quarantined',
+                dest_path = ?,
+                duplicate_of_id = ?,
+                hamming_distance = ?
+            WHERE id = ? AND status = 'active'
+            """,
+            (winner_new_quarantine, loser_id, hamming_distance, winner_id),
+        )
+        if cur2.rowcount == 0:
+            self._conn.rollback()
+            return False
+
+        # Re-point any other quarantined copies that referenced the old winner
+        self._conn.execute(
+            """
+            UPDATE media_files
+            SET duplicate_of_id = ?
+            WHERE duplicate_of_id = ? AND id != ?
+            """,
+            (loser_id, winner_id, loser_id),
+        )
+        self._conn.commit()
+        return True
+
     def mark_purged_many(self, record_ids: list[int]) -> int:
         """Bulk-mark quarantined records as purged in a single SQLite transaction."""
         if not record_ids:

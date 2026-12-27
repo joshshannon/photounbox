@@ -378,16 +378,53 @@
                 </v-chip>
                 <span>Captured: {{ formatDateTime(dupes[vRow.index].loser.capture_date) }}</span>
               </div>
-              <v-btn
-                variant="tonal"
-                color="error"
-                prepend-icon="mdi-delete-outline"
-                :disabled="purging"
-                :data-testid="`purge-dupe-btn-${dupes[vRow.index].loser.id}`"
-                @click="openPurgeOne(dupes[vRow.index])"
-              >
-                Purge Quarantined Copy
-              </v-btn>
+              <div class="split-action-group">
+                <v-btn
+                  variant="tonal"
+                  color="error"
+                  prepend-icon="mdi-delete-outline"
+                  :disabled="purging"
+                  class="split-action-primary"
+                  :data-testid="`purge-dupe-btn-${dupes[vRow.index].loser.id}`"
+                  @click="openPurgeOne(dupes[vRow.index])"
+                >
+                  Purge Quarantined Copy
+                </v-btn>
+                <v-menu location="top end">
+                  <template #activator="{ props }">
+                    <v-btn
+                      v-bind="props"
+                      variant="tonal"
+                      color="error"
+                      :disabled="purging"
+                      class="split-action-menu"
+                      :aria-label="`More actions for ${dupes[vRow.index].loser.original_filename}`"
+                      :data-testid="`dupe-actions-menu-${dupes[vRow.index].loser.id}`"
+                    >
+                      <v-icon icon="mdi-chevron-down" size="18" />
+                    </v-btn>
+                  </template>
+                  <v-list density="compact" nav rounded="lg" min-width="240">
+                    <v-list-item
+                      prepend-icon="mdi-content-copy"
+                      title="Keep Both"
+                      subtitle="Restore quarantined copy to /photos"
+                      rounded="lg"
+                      :data-testid="`keep-both-option-${dupes[vRow.index].loser.id}`"
+                      @click="openKeepBoth(dupes[vRow.index])"
+                    />
+                    <v-list-item
+                      prepend-icon="mdi-swap-horizontal"
+                      title="Swap Winner"
+                      subtitle="Keep this in /photos, quarantine current"
+                      rounded="lg"
+                      :disabled="!dupes[vRow.index].winner || !dupes[vRow.index].winner?.exists"
+                      :data-testid="`swap-winner-option-${dupes[vRow.index].loser.id}`"
+                      @click="openSwapWinner(dupes[vRow.index])"
+                    />
+                  </v-list>
+                </v-menu>
+              </div>
             </v-card-actions>
           </v-card>
         </div>
@@ -486,7 +523,7 @@
       <v-card class="pa-2">
         <v-card-title class="text-h6">Purge quarantined duplicate?</v-card-title>
         <v-card-text class="text-body-2 text-medium-emphasis">
-          Permanently delete <strong>{{ pendingPurgePair?.loser.original_filename }}</strong> from
+          Permanently delete <strong>{{ pendingActionPair?.loser.original_filename }}</strong> from
           <code class="mono-code">/dupes_review/</code>? The winning higher-resolution copy in
           <code class="mono-code">/photos/</code> will not be touched.
         </v-card-text>
@@ -495,6 +532,59 @@
           <v-btn variant="text" @click="purgeOneDialogOpen = false">Cancel</v-btn>
           <v-btn variant="flat" color="error" :loading="purging" @click="confirmPurgeOne">
             Purge File
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
+
+    <!-- Confirm Keep Both Dialog -->
+    <v-dialog v-model="keepBothDialogOpen" max-width="480">
+      <v-card class="pa-2">
+        <v-card-title class="text-h6">Keep both photos?</v-card-title>
+        <v-card-text class="text-body-2 text-medium-emphasis">
+          Restore <strong>{{ pendingActionPair?.loser.original_filename }}</strong> from
+          <code class="mono-code">/dupes_review/</code> into its chronological folder under
+          <code class="mono-code">/photos/</code> and mark it active in
+          <code class="mono-code">/data/sync.db</code>? Both photos will be kept in your library.
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer />
+          <v-btn variant="text" @click="keepBothDialogOpen = false">Cancel</v-btn>
+          <v-btn
+            variant="flat"
+            color="primary"
+            :loading="purging"
+            data-testid="confirm-keep-both-btn"
+            @click="confirmKeepBoth"
+          >
+            Keep Both
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
+
+    <!-- Confirm Swap Winner Dialog -->
+    <v-dialog v-model="swapWinnerDialogOpen" max-width="480">
+      <v-card class="pa-2">
+        <v-card-title class="text-h6">Swap quarantined photo with winner?</v-card-title>
+        <v-card-text class="text-body-2 text-medium-emphasis">
+          Promote <strong>{{ pendingActionPair?.loser.original_filename }}</strong> into
+          <code class="mono-code">/photos/</code> and move the current winner
+          (<strong>{{ pendingActionPair?.winner?.filename }}</strong>) to
+          <code class="mono-code">/dupes_review/</code>? Neither file is deleted — you can purge the
+          old winner afterward if you wish.
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer />
+          <v-btn variant="text" @click="swapWinnerDialogOpen = false">Cancel</v-btn>
+          <v-btn
+            variant="flat"
+            color="primary"
+            :loading="purging"
+            data-testid="confirm-swap-winner-btn"
+            @click="confirmSwapWinner"
+          >
+            Swap Winner
           </v-btn>
         </v-card-actions>
       </v-card>
@@ -589,6 +679,7 @@ const {
   loadDupes,
   loadMoreDupes,
   removeDupeLocally,
+  replaceDupeLocally,
 } = useAppState()
 const { notify } = useNotifications()
 
@@ -603,7 +694,9 @@ let headerResizeObserver: ResizeObserver | null = null
 const previewOpen = ref(false)
 const previewItem = ref<MediaSummaryItem | null>(null)
 const purgeOneDialogOpen = ref(false)
-const pendingPurgePair = ref<DupePairItem | null>(null)
+const keepBothDialogOpen = ref(false)
+const swapWinnerDialogOpen = ref(false)
+const pendingActionPair = ref<DupePairItem | null>(null)
 const purgeLoadedDialogOpen = ref(false)
 const purgeAllDialogOpen = ref(false)
 const purging = ref(false)
@@ -712,12 +805,22 @@ function openPreview(item: MediaSummaryItem): void {
 }
 
 function openPurgeOne(pair: DupePairItem): void {
-  pendingPurgePair.value = pair
+  pendingActionPair.value = pair
   purgeOneDialogOpen.value = true
 }
 
+function openKeepBoth(pair: DupePairItem): void {
+  pendingActionPair.value = pair
+  keepBothDialogOpen.value = true
+}
+
+function openSwapWinner(pair: DupePairItem): void {
+  pendingActionPair.value = pair
+  swapWinnerDialogOpen.value = true
+}
+
 async function confirmPurgeOne(): Promise<void> {
-  const pair = pendingPurgePair.value
+  const pair = pendingActionPair.value
   if (!pair) return
   purgeOneDialogOpen.value = false
   purging.value = true
@@ -731,6 +834,43 @@ async function confirmPurgeOne(): Promise<void> {
     }
   } catch (err) {
     notify(err instanceof Error ? err.message : 'Failed to purge file', 'error')
+  } finally {
+    purging.value = false
+  }
+}
+
+async function confirmKeepBoth(): Promise<void> {
+  const pair = pendingActionPair.value
+  if (!pair) return
+  keepBothDialogOpen.value = false
+  purging.value = true
+  try {
+    await api.keepBothDupe(pair.loser.id)
+    removeDupeLocally(pair.loser.id)
+    notify(`Restored '${pair.loser.original_filename}' to /photos`, 'success')
+    await loadStatus()
+    if (dupes.value.length === 0 && dupesHasMore.value) {
+      await loadMoreDupes()
+    }
+  } catch (err) {
+    notify(err instanceof Error ? err.message : 'Failed to restore file', 'error')
+  } finally {
+    purging.value = false
+  }
+}
+
+async function confirmSwapWinner(): Promise<void> {
+  const pair = pendingActionPair.value
+  if (!pair) return
+  swapWinnerDialogOpen.value = false
+  purging.value = true
+  try {
+    const res = await api.swapDupeWinner(pair.loser.id)
+    replaceDupeLocally(pair.loser.id, res.pair)
+    notify(`Promoted '${pair.loser.original_filename}' to /photos and quarantined old winner`, 'success')
+    await loadStatus()
+  } catch (err) {
+    notify(err instanceof Error ? err.message : 'Failed to swap winner', 'error')
   } finally {
     purging.value = false
   }

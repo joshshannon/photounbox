@@ -216,6 +216,28 @@ export const api = {
     })
   },
 
+  keepBothDupe(id: number): Promise<{ restored: boolean; id: number; dest_path: string }> {
+    return request<{ restored: boolean; id: number; dest_path: string }>(
+      `/api/dupes/${id}/keep-both`,
+      {
+        method: 'POST',
+      },
+    )
+  },
+
+  swapDupeWinner(id: number): Promise<{
+    swapped: boolean
+    new_winner_id: number
+    new_winner_path: string
+    new_loser_id: number
+    new_loser_path: string
+    pair: DupePairItem
+  }> {
+    return request(`/api/dupes/${id}/swap`, {
+      method: 'POST',
+    })
+  },
+
   purgeDupeBatch(ids: number[]): Promise<{ purged_count: number }> {
     return request<{ purged_count: number }>('/api/dupes/purge-batch', {
       method: 'POST',

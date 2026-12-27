@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from io import BytesIO
 import logging
 import math
@@ -12,6 +13,7 @@ import tempfile
 import threading
 from typing import Any, Iterable, Optional
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
@@ -25,6 +27,12 @@ from .coordinator import SyncAlreadyRunningError, SyncCoordinator
 from .dedupe_db import DedupeDB, MediaRecord
 from .google_oauth import GoogleOAuthManager, OAuthFlowError
 from .logging_utils import get_recent_logs
+from .organizer import (
+    atomic_move_file,
+    cleanup_empty_dirs,
+    resolve_destination_path,
+    resolve_quarantine_path,
+)
 from .phash_matcher import ensure_heif_registered
 
 logger = logging.getLogger(__name__)
@@ -83,6 +91,25 @@ def _is_within(path: Path, root: Path) -> bool:
         return True
     except ValueError:
         return False
+
+
+def _record_local_datetime(rec: MediaRecord, tz_name: str) -> Optional[datetime]:
+    """Resolve a MediaRecord's capture timestamp into the configured local timezone."""
+    try:
+        tz = ZoneInfo(tz_name)
+    except Exception:
+        tz = timezone.utc
+    if rec.capture_date:
+        try:
+            dt = datetime.fromisoformat(rec.capture_date)
+            if dt.tzinfo is not None:
+                return dt.astimezone(tz)
+            return dt.replace(tzinfo=tz)
+        except ValueError:
+            pass
+    if rec.capture_epoch is not None:
+        return datetime.fromtimestamp(rec.capture_epoch, tz=timezone.utc).astimezone(tz)
+    return None
 
 
 def _serialize_media_summary(rec: Optional[MediaRecord]) -> Optional[dict[str, Any]]:
@@ -534,6 +561,164 @@ def create_web_app(
         if not purged:
             raise HTTPException(status_code=404, detail="Quarantined duplicate not found")
         return {"purged": True, "id": record_id}
+
+    @app.post("/api/dupes/{record_id}/keep-both")
+    def keep_both_dupe(record_id: int) -> dict[str, Any]:
+        """Restore a quarantined duplicate into /photos/YYYY/MM/ and mark it active."""
+        with DedupeDB(config.db_path) as db:
+            rec = db.get_by_id(record_id)
+            if rec is None or rec.status != "quarantined":
+                raise HTTPException(status_code=404, detail="Quarantined duplicate not found")
+            src_path = Path(rec.dest_path)
+            if not _is_within(src_path, config.dupes_review_dir):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Refusing to move file outside /dupes_review/",
+                )
+            if not src_path.is_file():
+                raise HTTPException(status_code=404, detail="Quarantined file not found on disk")
+
+            dt_local = _record_local_datetime(rec, config.tz)
+            dest_path = resolve_destination_path(
+                config.photos_dir,
+                dt_local,
+                rec.original_filename,
+                rename_pattern=config.rename_pattern,
+                is_edited=rec.is_edited,
+                account=rec.source_account,
+            )
+            atomic_move_file(
+                src_path,
+                dest_path,
+                root_dir=config.photos_dir,
+                puid=config.puid,
+                pgid=config.pgid,
+            )
+            db.mark_restored_active(record_id, dest_path=str(dest_path))
+
+        _evict_thumb_cache([record_id])
+        logger.info("Restored quarantined duplicate %d to %s (Keep Both)", record_id, dest_path)
+        return {"restored": True, "id": record_id, "dest_path": str(dest_path)}
+
+    @app.post("/api/dupes/{record_id}/swap")
+    def swap_dupe_winner(record_id: int) -> dict[str, Any]:
+        """Promote a quarantined duplicate to /photos/ and move the current winner to /dupes_review/."""
+        with DedupeDB(config.db_path) as db:
+            loser = db.get_by_id(record_id)
+            if loser is None or loser.status != "quarantined":
+                raise HTTPException(status_code=404, detail="Quarantined duplicate not found")
+            loser_src = Path(loser.dest_path)
+            if not _is_within(loser_src, config.dupes_review_dir):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Refusing to move file outside /dupes_review/",
+                )
+            if not loser_src.is_file():
+                raise HTTPException(status_code=404, detail="Quarantined file not found on disk")
+
+            winner = (
+                db.get_by_id(loser.duplicate_of_id)
+                if loser.duplicate_of_id is not None
+                else None
+            )
+            if winner is None or winner.id is None or winner.status != "active":
+                raise HTTPException(
+                    status_code=409,
+                    detail="Current winner record is unavailable; use Keep Both to restore this file instead.",
+                )
+            winner_src = Path(winner.dest_path)
+            if not _is_within(winner_src, config.photos_dir):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Refusing to move winner file outside /photos/",
+                )
+            if not winner_src.is_file():
+                raise HTTPException(
+                    status_code=409,
+                    detail="Current winner file is missing on disk; use Keep Both to restore this file instead.",
+                )
+
+            winner_quarantine = resolve_quarantine_path(
+                config.dupes_review_dir,
+                winner.source_account,
+                winner.export_batch_id,
+                winner.original_filename,
+            )
+            # Move old winner out first so the promoted copy can claim the clean chronological filename
+            atomic_move_file(
+                winner_src,
+                winner_quarantine,
+                root_dir=config.dupes_review_dir,
+                puid=config.puid,
+                pgid=config.pgid,
+            )
+            try:
+                dt_local = _record_local_datetime(loser, config.tz)
+                loser_dest = resolve_destination_path(
+                    config.photos_dir,
+                    dt_local,
+                    loser.original_filename,
+                    rename_pattern=config.rename_pattern,
+                    is_edited=loser.is_edited,
+                    account=loser.source_account,
+                )
+                atomic_move_file(
+                    loser_src,
+                    loser_dest,
+                    root_dir=config.photos_dir,
+                    puid=config.puid,
+                    pgid=config.pgid,
+                )
+            except Exception:
+                # Best-effort rollback of the winner move if promoting the loser fails
+                try:
+                    atomic_move_file(
+                        winner_quarantine,
+                        winner_src,
+                        root_dir=config.photos_dir,
+                        puid=config.puid,
+                        pgid=config.pgid,
+                    )
+                except Exception:
+                    logger.exception("Failed rolling back winner move during swap")
+                raise
+
+            cleanup_empty_dirs(winner_src.parent, config.photos_dir)
+
+            hamming = loser.hamming_distance
+            swapped = db.swap_quarantined_and_winner(
+                loser_id=record_id,
+                loser_new_dest=str(loser_dest),
+                winner_id=winner.id,
+                winner_new_quarantine=str(winner_quarantine),
+                hamming_distance=hamming,
+            )
+            if not swapped:
+                raise HTTPException(status_code=409, detail="Could not swap duplicate pair state")
+
+            new_loser = db.get_by_id(winner.id)
+            new_winner = db.get_by_id(record_id)
+
+        _evict_thumb_cache([record_id, winner.id])
+        logger.info(
+            "Swapped duplicate pair: promoted %d -> %s, quarantined %d -> %s",
+            record_id,
+            loser_dest,
+            winner.id,
+            winner_quarantine,
+        )
+        return {
+            "swapped": True,
+            "new_winner_id": record_id,
+            "new_winner_path": str(loser_dest),
+            "new_loser_id": winner.id,
+            "new_loser_path": str(winner_quarantine),
+            "pair": {
+                "loser": _serialize_media_summary(new_loser),
+                "winner": _serialize_media_summary(new_winner),
+                "hamming_distance": hamming,
+            },
+        }
 
     # SPA history-mode catch-all (must be registered LAST after all /api and /oauth routes)
     @app.get("/{full_path:path}")
