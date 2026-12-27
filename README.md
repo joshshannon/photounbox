@@ -186,12 +186,12 @@ docker run --rm -v "$(pwd)/tests:/app/tests:ro" --entrypoint sh photounbox:test 
 |---|---|---|
 | `GOOGLE_CLIENT_ID` | *(empty)* | Google Cloud OAuth 2.0 Web Application Client ID. |
 | `GOOGLE_CLIENT_SECRET` | *(empty)* | Google Cloud OAuth 2.0 Web Application Client Secret. |
-| `BASE_URL` | `https://photounbox.example.com` | Public HTTPS URL of PhotoUnbox (builds `<BASE_URL>/oauth/callback`). |
+| `BASE_URL` | `http://localhost:8080` | Public HTTPS URL of PhotoUnbox (builds `<BASE_URL>/oauth/callback`). |
 | `GOOGLE_DRIVE_SCOPE` | `https://www.googleapis.com/auth/drive` | OAuth scope (`drive` for optional Drive cleanup, or `drive.readonly`). |
 | `WEB_HOST` / `WEB_PORT` | `0.0.0.0` / `8080` | Built-in Web UI bind address and port. |
 | `SCHEDULE_CRON` | `0 3 * * *` | 5-field cron schedule (in container `TZ`). |
 | `RUN_ON_STARTUP` | `false` | Run an immediate sync pass when starting in `daemon` mode. |
-| `DRY_RUN` | `true` (compose) | Simulate scheduled runs without modifying `/photos`, `/dupes_review`, SQLite, or Drive. |
+| `DRY_RUN` | `false` | Simulate scheduled runs without modifying `/photos`, `/dupes_review`, SQLite, or Drive. |
 | `DELETE_FROM_DRIVE` | `false` | Delete processed Takeout zips from Drive **only** after a zero-error batch when `DRY_RUN=false`. |
 | `ENABLE_PHASH_DEDUPE` | `true` | Enable Stage 2 perceptual hashing for still images (JPEG/PNG/HEIC/WebP/etc.). |
 | `PHASH_THRESHOLD` | `4` | Maximum Hamming distance (out of 64 bits) to consider two images perceptual duplicates. |
@@ -199,9 +199,10 @@ docker run --rm -v "$(pwd)/tests:/app/tests:ro" --entrypoint sh photounbox:test 
 | `RENAME_PATTERN` | `{YYYY}-{MM}-{DD}_{HH}-{mm}-{ss}_{original_stem}` | Output filename pattern (also accepts `YYYY-MM-DD_HH-MM-SS_<original_stem>`). |
 | `DRIVE_SETTLE_SECONDS` | `300` | Wait until remote Drive zips are at least N seconds old before downloading. |
 | `DISK_SPACE_MULTIPLIER` | `2.5` | Minimum free staging space factor relative to compressed archive size. |
-| `PUID` / `PGID` | `1000` / `1000` | Ownership applied to created files and directories. |
-| `TZ` | `America/New_York` | Timezone for EXIF local timestamps and cron scheduling. |
+| `PUID` / `PGID` | *(unset)* | Optional UID/GID ownership applied to created files and directories. |
+| `TZ` | `UTC` | Timezone for EXIF local timestamps and cron scheduling. |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, or `ERROR`. |
+| `DATA_DIR` / `STAGING_DIR` / `PHOTOS_DIR` / `DUPES_REVIEW_DIR` | `/data`, `/staging`, `/photos`, `/dupes_review` | Optional overrides for internal container paths. |
 
 ### Volumes
 
