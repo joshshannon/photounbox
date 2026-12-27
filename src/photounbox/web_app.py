@@ -323,6 +323,7 @@ def create_web_app(
     def list_dupes(
         page: int = Query(default=1, ge=1),
         page_size: int = Query(default=12, ge=1, le=100),
+        offset: Optional[int] = Query(default=None, ge=0),
         account: Optional[str] = Query(default=None),
         max_distance: Optional[int] = Query(default=None, ge=0, le=64),
         sort: str = Query(default="closest"),
@@ -333,11 +334,13 @@ def create_web_app(
             total, pairs = db.list_quarantined_pairs_paginated(
                 page=page,
                 page_size=page_size,
+                offset=offset,
                 account=clean_account,
                 max_distance=max_distance,
                 sort=clean_sort,
             )
         total_pages = math.ceil(total / page_size) if total > 0 else 0
+        effective_offset = offset if offset is not None else (page - 1) * page_size
         items = [
             {
                 "loser": _serialize_media_summary(loser),
@@ -351,6 +354,8 @@ def create_web_app(
             "total": total,
             "page": page,
             "page_size": page_size,
+            "offset": effective_offset,
+            "has_more": (effective_offset + len(items)) < total,
             "total_pages": total_pages,
             "dupes": items,
         }

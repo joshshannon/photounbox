@@ -113,6 +113,7 @@ export type DupeSortOption = 'closest' | 'newest' | 'largest'
 export interface DupesQueryParams {
   page?: number
   page_size?: number
+  offset?: number
   account?: string | null
   max_distance?: number | null
   sort?: DupeSortOption
@@ -123,6 +124,8 @@ export interface DupesPageResponse {
   total: number
   page: number
   page_size: number
+  offset: number
+  has_more: boolean
   total_pages: number
   dupes: DupePairItem[]
 }
@@ -195,6 +198,9 @@ export const api = {
     const qs = new URLSearchParams()
     if (params?.page) qs.set('page', String(params.page))
     if (params?.page_size) qs.set('page_size', String(params.page_size))
+    if (params?.offset !== undefined && params?.offset !== null) {
+      qs.set('offset', String(params.offset))
+    }
     if (params?.account) qs.set('account', params.account)
     if (params?.max_distance !== undefined && params?.max_distance !== null) {
       qs.set('max_distance', String(params.max_distance))

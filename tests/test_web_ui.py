@@ -250,13 +250,21 @@ def test_web_ui_dupes_pagination_filters_and_batch_purge(app_config: AppConfig, 
     assert p1["total"] == 3
     assert p1["count"] == 3
     assert p1["total_pages"] == 2
+    assert p1["has_more"] is True
     assert len(p1["dupes"]) == 2
     assert [d["hamming_distance"] for d in p1["dupes"]] == [0, 2]
 
     # Page 2 of 2 (distance 4)
     p2 = client.get("/api/dupes?page=2&page_size=2&sort=closest").json()
     assert len(p2["dupes"]) == 1
+    assert p2["has_more"] is False
     assert p2["dupes"][0]["hamming_distance"] == 4
+
+    # Offset-based infinite scroll fetch (offset=1, page_size=2 => distances 2, 4)
+    off = client.get("/api/dupes?offset=1&page_size=2&sort=closest").json()
+    assert off["offset"] == 1
+    assert off["has_more"] is False
+    assert [d["hamming_distance"] for d in off["dupes"]] == [2, 4]
 
     # Sort by largest file_size first (500_000, 250_000, 100_000)
     by_size = client.get("/api/dupes?sort=largest").json()

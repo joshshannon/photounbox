@@ -615,6 +615,7 @@ class DedupeDB:
         *,
         page: int = 1,
         page_size: int = 24,
+        offset: Optional[int] = None,
         account: Optional[str] = None,
         max_distance: Optional[int] = None,
         sort: str = "closest",
@@ -646,7 +647,7 @@ class DedupeDB:
             "largest": "q.file_size DESC, q.id DESC",
         }
         order_sql = order_map.get(sort, order_map["closest"])
-        offset = max(0, (page - 1) * page_size)
+        effective_offset = max(0, offset) if offset is not None else max(0, (page - 1) * page_size)
 
         cols = (
             "id",
@@ -682,7 +683,7 @@ class DedupeDB:
             ORDER BY {order_sql}
             LIMIT ? OFFSET ?
             """,
-            [*params, page_size, offset],
+            [*params, page_size, effective_offset],
         )
 
         def _extract(row: sqlite3.Row, prefix: str) -> Optional[MediaRecord]:

@@ -1,130 +1,116 @@
 <template>
   <div>
-    <div class="d-flex flex-wrap align-center justify-space-between ga-3 mb-5">
-      <div>
-        <h1 class="page-heading">Dupes Review</h1>
-        <div class="text-body-2 text-medium-emphasis">
-          Compare lower-resolution perceptual duplicates in /dupes_review/ side-by-side against kept winners in /photos/
+    <div ref="headerBlockRef">
+      <div class="d-flex flex-wrap align-center justify-space-between ga-3 mb-5">
+        <div>
+          <h1 class="page-heading">Dupes Review</h1>
+          <div class="text-body-2 text-medium-emphasis">
+            Compare lower-resolution perceptual duplicates in /dupes_review/ side-by-side against kept winners in /photos/
+          </div>
+        </div>
+        <div class="d-flex flex-wrap ga-2">
+          <v-btn
+            variant="text"
+            prepend-icon="mdi-refresh"
+            :loading="dupesLoading"
+            @click="refreshDupes"
+          >
+            Refresh
+          </v-btn>
+          <v-btn
+            variant="tonal"
+            color="error"
+            prepend-icon="mdi-delete-variant"
+            :disabled="dupes.length === 0 || purging"
+            data-testid="purge-loaded-btn"
+            @click="purgeLoadedDialogOpen = true"
+          >
+            Purge Loaded ({{ dupes.length }})
+          </v-btn>
+          <v-btn
+            variant="flat"
+            color="error"
+            prepend-icon="mdi-delete-sweep-outline"
+            :disabled="totalQuarantined === 0 || purging"
+            data-testid="purge-all-btn"
+            @click="purgeAllDialogOpen = true"
+          >
+            Purge All ({{ totalQuarantined.toLocaleString() }})
+          </v-btn>
         </div>
       </div>
-      <div class="d-flex flex-wrap ga-2">
-        <v-btn
-          variant="text"
-          prepend-icon="mdi-refresh"
-          :loading="dupesLoading"
-          @click="refreshDupes"
-        >
-          Refresh
-        </v-btn>
-        <v-btn
-          variant="tonal"
-          color="error"
-          prepend-icon="mdi-delete-variant"
-          :disabled="dupes.length === 0 || purging"
-          data-testid="purge-page-btn"
-          @click="purgePageDialogOpen = true"
-        >
-          Purge Page ({{ dupes.length }})
-        </v-btn>
-        <v-btn
-          variant="flat"
-          color="error"
-          prepend-icon="mdi-delete-sweep-outline"
-          :disabled="totalQuarantined === 0 || purging"
-          data-testid="purge-all-btn"
-          @click="purgeAllDialogOpen = true"
-        >
-          Purge All ({{ totalQuarantined.toLocaleString() }})
-        </v-btn>
-      </div>
-    </div>
 
-    <v-alert type="info" variant="tonal" rounded="xl" class="mb-5">
-      Purging permanently deletes the quarantined copy from
-      <code class="mono-code">/dupes_review/</code> while keeping its
-      <code class="mono-code">raw_sha256</code> in <code class="mono-code">/data/sync.db</code>
-      so future yearly full exports automatically skip it. Winning files in
-      <code class="mono-code">/photos/</code> are never deleted.
-    </v-alert>
+      <v-alert type="info" variant="tonal" rounded="xl" class="mb-5">
+        Purging permanently deletes the quarantined copy from
+        <code class="mono-code">/dupes_review/</code> while keeping its
+        <code class="mono-code">raw_sha256</code> in <code class="mono-code">/data/sync.db</code>
+        so future yearly full exports automatically skip it. Winning files in
+        <code class="mono-code">/photos/</code> are never deleted.
+      </v-alert>
 
-    <!-- Filter, Sort & Page Size Toolbar -->
-    <v-card class="md3-card pa-4 mb-5" data-testid="dupes-toolbar">
-      <v-row density="comfortable" align="center">
-        <v-col cols="12" sm="6" md="3">
-          <v-select
-            v-model="dupesSort"
-            :items="sortOptions"
-            item-title="title"
-            item-value="value"
-            label="Sort by"
-            variant="outlined"
-            density="compact"
-            hide-details
-            prepend-inner-icon="mdi-sort"
-            data-testid="dupes-sort-select"
-          />
-        </v-col>
-        <v-col cols="12" sm="6" md="3">
-          <v-select
-            v-model="dupesAccountFilter"
-            :items="accountFilterOptions"
-            item-title="title"
-            item-value="value"
-            label="Account"
-            variant="outlined"
-            density="compact"
-            hide-details
-            prepend-inner-icon="mdi-account-outline"
-            data-testid="dupes-account-select"
-          />
-        </v-col>
-        <v-col cols="12" sm="6" md="3">
-          <v-select
-            v-model="dupesMaxDistance"
-            :items="distanceOptions"
-            item-title="title"
-            item-value="value"
-            label="Max pHash Distance"
-            variant="outlined"
-            density="compact"
-            hide-details
-            prepend-inner-icon="mdi-fingerprint"
-            data-testid="dupes-distance-select"
-          />
-        </v-col>
-        <v-col cols="12" sm="6" md="3">
-          <v-select
-            v-model="dupesPageSize"
-            :items="pageSizeOptions"
-            item-title="title"
-            item-value="value"
-            label="Per page"
-            variant="outlined"
-            density="compact"
-            hide-details
-            prepend-inner-icon="mdi-view-grid-outline"
-            data-testid="dupes-pagesize-select"
-          />
-        </v-col>
-      </v-row>
+      <!-- Filter & Sort Toolbar -->
+      <v-card class="md3-card pa-4 mb-5" data-testid="dupes-toolbar">
+        <v-row density="comfortable" align="center">
+          <v-col cols="12" sm="4">
+            <v-select
+              v-model="dupesSort"
+              :items="sortOptions"
+              item-title="title"
+              item-value="value"
+              label="Sort by"
+              variant="outlined"
+              density="compact"
+              hide-details
+              prepend-inner-icon="mdi-sort"
+              data-testid="dupes-sort-select"
+            />
+          </v-col>
+          <v-col cols="12" sm="4">
+            <v-select
+              v-model="dupesAccountFilter"
+              :items="accountFilterOptions"
+              item-title="title"
+              item-value="value"
+              label="Account"
+              variant="outlined"
+              density="compact"
+              hide-details
+              prepend-inner-icon="mdi-account-outline"
+              data-testid="dupes-account-select"
+            />
+          </v-col>
+          <v-col cols="12" sm="4">
+            <v-select
+              v-model="dupesMaxDistance"
+              :items="distanceOptions"
+              item-title="title"
+              item-value="value"
+              label="Max pHash Distance"
+              variant="outlined"
+              density="compact"
+              hide-details
+              prepend-inner-icon="mdi-fingerprint"
+              data-testid="dupes-distance-select"
+            />
+          </v-col>
+        </v-row>
 
-      <div class="d-flex flex-wrap align-center justify-space-between ga-3 mt-4 pt-3 border-t">
-        <div class="text-body-2 text-medium-emphasis" data-testid="dupes-range-summary">
-          <template v-if="dupesTotal > 0">
-            Showing <strong>{{ rangeStart.toLocaleString() }}–{{ rangeEnd.toLocaleString() }}</strong>
-            of <strong>{{ dupesTotal.toLocaleString() }}</strong> quarantined
-            {{ dupesTotal === 1 ? 'duplicate' : 'duplicates' }}
-            <span v-if="hasActiveFilters"> (filtered)</span>
-          </template>
-          <template v-else-if="hasActiveFilters">
-            No quarantined duplicates match the current filters.
-          </template>
-          <template v-else>
-            0 quarantined duplicates waiting for review.
-          </template>
-        </div>
+        <div class="d-flex flex-wrap align-center justify-space-between ga-2 mt-4 pt-3 border-t">
+          <div class="text-body-2 text-medium-emphasis" data-testid="dupes-range-summary">
+            <template v-if="dupesTotal > 0">
+              Showing <strong>{{ dupes.length.toLocaleString() }}</strong> of
+              <strong>{{ dupesTotal.toLocaleString() }}</strong> quarantined
+              {{ dupesTotal === 1 ? 'duplicate' : 'duplicates' }}
+              <span v-if="hasActiveFilters"> (filtered)</span>
+            </template>
+            <template v-else-if="hasActiveFilters">
+              No quarantined duplicates match the current filters.
+            </template>
+            <template v-else>
+              0 quarantined duplicates waiting for review.
+            </template>
+          </div>
 
-        <div class="d-flex align-center ga-2">
           <v-btn
             v-if="hasActiveFilters"
             variant="text"
@@ -134,252 +120,302 @@
           >
             Clear Filters
           </v-btn>
-          <v-pagination
-            v-if="dupesTotalPages > 1"
-            :model-value="dupesPage"
-            :length="dupesTotalPages"
-            :total-visible="5"
-            density="comfortable"
-            rounded="circle"
-            data-testid="dupes-pagination-top"
-            @update:model-value="onPageChange"
-          />
         </div>
-      </div>
-    </v-card>
+      </v-card>
 
-    <v-progress-linear
-      v-if="dupesLoading"
-      indeterminate
-      color="primary"
-      rounded
-      class="mb-4"
-    />
+      <v-progress-linear
+        v-if="dupesLoading"
+        indeterminate
+        color="primary"
+        rounded
+        class="mb-4"
+      />
+    </div>
 
-    <div v-if="dupes.length" class="d-flex flex-column ga-5">
-      <v-card
-        v-for="pair in dupes"
-        :key="pair.loser.id"
-        class="md3-card"
-        :data-testid="`dupe-card-${pair.loser.id}`"
+    <!-- Window-Virtualized Infinite Scroll List (O(1) DOM nodes regardless of total count) -->
+    <div v-if="dupes.length">
+      <div
+        ref="listRef"
+        class="position-relative w-100"
+        :style="{ height: `${totalSize}px` }"
+        data-testid="dupes-virtual-list"
       >
-        <v-card-text class="pa-5">
-          <v-row>
-            <!-- Quarantined Loser -->
-            <v-col cols="12" md="6">
-              <div class="d-flex align-center justify-space-between mb-3">
+        <div
+          v-for="vRow in virtualRows"
+          :key="String(vRow.key)"
+          :data-index="vRow.index"
+          :ref="measureRow"
+          :style="{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            width: '100%',
+            transform: `translateY(${vRow.start - virtualizer.options.scrollMargin}px)`,
+          }"
+        >
+          <v-card
+            v-if="dupes[vRow.index]"
+            class="md3-card"
+            :data-testid="`dupe-card-${dupes[vRow.index].loser.id}`"
+          >
+            <v-card-text class="pa-4 pa-sm-5">
+              <v-row>
+                <!-- Quarantined Loser -->
+                <v-col cols="12" md="6">
+                  <div class="d-flex flex-wrap align-center justify-space-between ga-2 mb-3">
+                    <v-chip
+                      size="small"
+                      color="warning"
+                      variant="tonal"
+                      prepend-icon="mdi-alert-outline"
+                      class="font-weight-medium"
+                    >
+                      Quarantined Loser (/dupes_review)
+                    </v-chip>
+                    <v-chip
+                      size="x-small"
+                      variant="tonal"
+                      class="text-truncate"
+                      style="max-width: 100%"
+                    >
+                      Account: {{ dupes[vRow.index].loser.source_account }}
+                    </v-chip>
+                  </div>
+
+                  <div
+                    class="position-relative rounded-lg overflow-hidden bg-black cursor-pointer"
+                    :data-testid="`dupe-loser-img-${dupes[vRow.index].loser.id}`"
+                    @click="openPreview(dupes[vRow.index].loser)"
+                  >
+                    <v-img
+                      v-if="dupes[vRow.index].loser.exists && dupes[vRow.index].loser.thumb_url"
+                      :src="`${dupes[vRow.index].loser.thumb_url}?size=480`"
+                      :aspect-ratio="16 / 10"
+                      cover
+                    >
+                      <template #placeholder>
+                        <div class="d-flex align-center justify-center fill-height">
+                          <v-icon icon="mdi-image-outline" size="32" class="text-medium-emphasis" />
+                        </div>
+                      </template>
+                    </v-img>
+                    <div
+                      v-else
+                      class="d-flex align-center justify-center text-medium-emphasis"
+                      style="height: 220px"
+                    >
+                      File missing on disk
+                    </div>
+                    <v-chip
+                      v-if="dupes[vRow.index].loser.exists"
+                      size="x-small"
+                      color="black"
+                      variant="flat"
+                      prepend-icon="mdi-magnify-plus-outline"
+                      class="position-absolute"
+                      style="bottom: 10px; right: 10px; opacity: 0.85"
+                    >
+                      Zoom
+                    </v-chip>
+                  </div>
+
+                  <div class="text-subtitle-2 font-weight-bold mt-3 text-break">
+                    {{ dupes[vRow.index].loser.original_filename }}
+                  </div>
+                  <div class="d-flex flex-wrap align-center ga-2 mt-2">
+                    <v-chip size="small" variant="tonal" prepend-icon="mdi-aspect-ratio">
+                      {{ dupes[vRow.index].loser.width || '?' }} ×
+                      {{ dupes[vRow.index].loser.height || '?' }}
+                    </v-chip>
+                    <v-chip size="small" variant="tonal" prepend-icon="mdi-harddisk">
+                      {{ formatBytes(dupes[vRow.index].loser.file_size) }}
+                    </v-chip>
+                    <v-chip
+                      v-if="dupes[vRow.index].loser.has_gps"
+                      size="small"
+                      color="success"
+                      variant="tonal"
+                      prepend-icon="mdi-map-marker-outline"
+                    >
+                      GPS
+                    </v-chip>
+                    <v-chip
+                      v-if="dupes[vRow.index].loser.has_description"
+                      size="small"
+                      color="info"
+                      variant="tonal"
+                      prepend-icon="mdi-text-short"
+                    >
+                      Caption
+                    </v-chip>
+                  </div>
+                  <div class="text-caption text-medium-emphasis mono-code text-truncate mt-2">
+                    {{ dupes[vRow.index].loser.dest_path }}
+                  </div>
+                </v-col>
+
+                <!-- Kept Winner -->
+                <v-col cols="12" md="6">
+                  <div class="d-flex flex-wrap align-center justify-space-between ga-2 mb-3">
+                    <v-chip
+                      size="small"
+                      color="success"
+                      variant="tonal"
+                      prepend-icon="mdi-check-decagram-outline"
+                      class="font-weight-medium"
+                    >
+                      Kept Winner (/photos)
+                    </v-chip>
+                    <v-chip
+                      v-if="dupes[vRow.index].winner"
+                      size="x-small"
+                      variant="tonal"
+                      class="text-truncate"
+                      style="max-width: 100%"
+                    >
+                      Account: {{ dupes[vRow.index].winner?.source_account }}
+                    </v-chip>
+                  </div>
+
+                  <div
+                    class="position-relative rounded-lg overflow-hidden bg-black cursor-pointer"
+                    :data-testid="`dupe-winner-img-${dupes[vRow.index].loser.id}`"
+                    @click="dupes[vRow.index].winner && openPreview(dupes[vRow.index].winner!)"
+                  >
+                    <v-img
+                      v-if="
+                        dupes[vRow.index].winner &&
+                        dupes[vRow.index].winner?.exists &&
+                        dupes[vRow.index].winner?.thumb_url
+                      "
+                      :src="`${dupes[vRow.index].winner?.thumb_url}?size=480`"
+                      :aspect-ratio="16 / 10"
+                      cover
+                    >
+                      <template #placeholder>
+                        <div class="d-flex align-center justify-center fill-height">
+                          <v-icon icon="mdi-image-outline" size="32" class="text-medium-emphasis" />
+                        </div>
+                      </template>
+                    </v-img>
+                    <div
+                      v-else
+                      class="d-flex align-center justify-center text-medium-emphasis"
+                      style="height: 220px"
+                    >
+                      Winner preview unavailable
+                    </div>
+                    <v-chip
+                      v-if="dupes[vRow.index].winner?.exists"
+                      size="x-small"
+                      color="black"
+                      variant="flat"
+                      prepend-icon="mdi-magnify-plus-outline"
+                      class="position-absolute"
+                      style="bottom: 10px; right: 10px; opacity: 0.85"
+                    >
+                      Zoom
+                    </v-chip>
+                  </div>
+
+                  <div class="text-subtitle-2 font-weight-bold mt-3 text-break">
+                    {{ dupes[vRow.index].winner?.filename || '—' }}
+                  </div>
+                  <div v-if="dupes[vRow.index].winner" class="d-flex flex-wrap align-center ga-2 mt-2">
+                    <v-chip
+                      size="small"
+                      color="success"
+                      variant="tonal"
+                      prepend-icon="mdi-aspect-ratio"
+                    >
+                      {{ dupes[vRow.index].winner?.width || '?' }} ×
+                      {{ dupes[vRow.index].winner?.height || '?' }}
+                    </v-chip>
+                    <v-chip size="small" color="success" variant="tonal" prepend-icon="mdi-harddisk">
+                      {{ formatBytes(dupes[vRow.index].winner?.file_size) }}
+                    </v-chip>
+                    <v-chip
+                      v-if="dupes[vRow.index].winner?.has_gps"
+                      size="small"
+                      color="success"
+                      variant="tonal"
+                      prepend-icon="mdi-map-marker-outline"
+                    >
+                      GPS
+                    </v-chip>
+                    <v-chip
+                      v-if="dupes[vRow.index].winner?.has_description"
+                      size="small"
+                      color="info"
+                      variant="tonal"
+                      prepend-icon="mdi-text-short"
+                    >
+                      Caption
+                    </v-chip>
+                  </div>
+                  <div class="text-caption text-medium-emphasis mono-code text-truncate mt-2">
+                    {{ dupes[vRow.index].winner?.dest_path || '—' }}
+                  </div>
+                </v-col>
+              </v-row>
+            </v-card-text>
+
+            <v-divider />
+
+            <v-card-actions class="px-4 px-sm-5 py-3 d-flex flex-wrap justify-space-between ga-2">
+              <div class="d-flex align-center flex-wrap ga-3 text-caption text-medium-emphasis">
                 <v-chip
                   size="small"
                   color="warning"
                   variant="tonal"
-                  prepend-icon="mdi-alert-outline"
-                  class="font-weight-medium"
+                  prepend-icon="mdi-fingerprint"
                 >
-                  Quarantined Loser (/dupes_review)
+                  Hamming Distance: {{ dupes[vRow.index].hamming_distance ?? '—' }} / 64
                 </v-chip>
-                <v-chip size="x-small" variant="tonal">
-                  Account: {{ pair.loser.source_account }}
-                </v-chip>
+                <span>Captured: {{ formatDateTime(dupes[vRow.index].loser.capture_date) }}</span>
               </div>
-
-              <div
-                class="position-relative rounded-lg overflow-hidden bg-black cursor-pointer"
-                :data-testid="`dupe-loser-img-${pair.loser.id}`"
-                @click="openPreview(pair.loser)"
+              <v-btn
+                variant="tonal"
+                color="error"
+                prepend-icon="mdi-delete-outline"
+                :disabled="purging"
+                :data-testid="`purge-dupe-btn-${dupes[vRow.index].loser.id}`"
+                @click="openPurgeOne(dupes[vRow.index])"
               >
-                <v-img
-                  v-if="pair.loser.exists && pair.loser.thumb_url"
-                  :src="`${pair.loser.thumb_url}?size=480`"
-                  :aspect-ratio="16 / 10"
-                  cover
-                >
-                  <template #placeholder>
-                    <div class="d-flex align-center justify-center fill-height">
-                      <v-progress-circular indeterminate color="primary" size="28" width="3" />
-                    </div>
-                  </template>
-                </v-img>
-                <div
-                  v-else
-                  class="d-flex align-center justify-center text-medium-emphasis"
-                  style="height: 220px"
-                >
-                  File missing on disk
-                </div>
-                <v-chip
-                  v-if="pair.loser.exists"
-                  size="x-small"
-                  color="black"
-                  variant="flat"
-                  prepend-icon="mdi-magnify-plus-outline"
-                  class="position-absolute"
-                  style="bottom: 10px; right: 10px; opacity: 0.85"
-                >
-                  Zoom
-                </v-chip>
-              </div>
+                Purge Quarantined Copy
+              </v-btn>
+            </v-card-actions>
+          </v-card>
+        </div>
+      </div>
 
-              <div class="text-subtitle-2 font-weight-bold mt-3">
-                {{ pair.loser.original_filename }}
-              </div>
-              <div class="d-flex flex-wrap align-center ga-2 mt-2">
-                <v-chip size="small" variant="tonal" prepend-icon="mdi-aspect-ratio">
-                  {{ pair.loser.width || '?' }} × {{ pair.loser.height || '?' }}
-                </v-chip>
-                <v-chip size="small" variant="tonal" prepend-icon="mdi-harddisk">
-                  {{ formatBytes(pair.loser.file_size) }}
-                </v-chip>
-                <v-chip
-                  v-if="pair.loser.has_gps"
-                  size="small"
-                  color="success"
-                  variant="tonal"
-                  prepend-icon="mdi-map-marker-outline"
-                >
-                  GPS
-                </v-chip>
-                <v-chip
-                  v-if="pair.loser.has_description"
-                  size="small"
-                  color="info"
-                  variant="tonal"
-                  prepend-icon="mdi-text-short"
-                >
-                  Caption
-                </v-chip>
-              </div>
-              <div class="text-caption text-medium-emphasis mono-code text-truncate mt-2">
-                {{ pair.loser.dest_path }}
-              </div>
-            </v-col>
-
-            <!-- Kept Winner -->
-            <v-col cols="12" md="6">
-              <div class="d-flex align-center justify-space-between mb-3">
-                <v-chip
-                  size="small"
-                  color="success"
-                  variant="tonal"
-                  prepend-icon="mdi-check-decagram-outline"
-                  class="font-weight-medium"
-                >
-                  Kept Winner (/photos)
-                </v-chip>
-                <v-chip v-if="pair.winner" size="x-small" variant="tonal">
-                  Account: {{ pair.winner.source_account }}
-                </v-chip>
-              </div>
-
-              <div
-                class="position-relative rounded-lg overflow-hidden bg-black cursor-pointer"
-                :data-testid="`dupe-winner-img-${pair.loser.id}`"
-                @click="pair.winner && openPreview(pair.winner)"
-              >
-                <v-img
-                  v-if="pair.winner && pair.winner.exists && pair.winner.thumb_url"
-                  :src="`${pair.winner.thumb_url}?size=480`"
-                  :aspect-ratio="16 / 10"
-                  cover
-                >
-                  <template #placeholder>
-                    <div class="d-flex align-center justify-center fill-height">
-                      <v-progress-circular indeterminate color="primary" size="28" width="3" />
-                    </div>
-                  </template>
-                </v-img>
-                <div
-                  v-else
-                  class="d-flex align-center justify-center text-medium-emphasis"
-                  style="height: 220px"
-                >
-                  Winner preview unavailable
-                </div>
-                <v-chip
-                  v-if="pair.winner?.exists"
-                  size="x-small"
-                  color="black"
-                  variant="flat"
-                  prepend-icon="mdi-magnify-plus-outline"
-                  class="position-absolute"
-                  style="bottom: 10px; right: 10px; opacity: 0.85"
-                >
-                  Zoom
-                </v-chip>
-              </div>
-
-              <div class="text-subtitle-2 font-weight-bold mt-3">
-                {{ pair.winner?.filename || '—' }}
-              </div>
-              <div v-if="pair.winner" class="d-flex flex-wrap align-center ga-2 mt-2">
-                <v-chip size="small" color="success" variant="tonal" prepend-icon="mdi-aspect-ratio">
-                  {{ pair.winner.width || '?' }} × {{ pair.winner.height || '?' }}
-                </v-chip>
-                <v-chip size="small" color="success" variant="tonal" prepend-icon="mdi-harddisk">
-                  {{ formatBytes(pair.winner.file_size) }}
-                </v-chip>
-                <v-chip
-                  v-if="pair.winner.has_gps"
-                  size="small"
-                  color="success"
-                  variant="tonal"
-                  prepend-icon="mdi-map-marker-outline"
-                >
-                  GPS
-                </v-chip>
-                <v-chip
-                  v-if="pair.winner.has_description"
-                  size="small"
-                  color="info"
-                  variant="tonal"
-                  prepend-icon="mdi-text-short"
-                >
-                  Caption
-                </v-chip>
-              </div>
-              <div class="text-caption text-medium-emphasis mono-code text-truncate mt-2">
-                {{ pair.winner?.dest_path || '—' }}
-              </div>
-            </v-col>
-          </v-row>
-        </v-card-text>
-
-        <v-divider />
-
-        <v-card-actions class="px-5 py-3 d-flex flex-wrap justify-space-between ga-2">
-          <div class="d-flex align-center flex-wrap ga-3 text-caption text-medium-emphasis">
-            <v-chip
-              size="small"
-              color="warning"
-              variant="tonal"
-              prepend-icon="mdi-fingerprint"
-            >
-              Hamming Distance: {{ pair.hamming_distance ?? '—' }} / 64
-            </v-chip>
-            <span>Captured: {{ formatDateTime(pair.loser.capture_date) }}</span>
-          </div>
+      <!-- Infinite Scroll Sentinel & Status Footer -->
+      <div
+        ref="sentinelEl"
+        class="d-flex flex-column align-center justify-center py-5 ga-2"
+        data-testid="dupes-infinite-sentinel"
+      >
+        <template v-if="dupesLoadingMore">
+          <v-progress-circular indeterminate color="primary" size="26" width="3" />
+          <div class="text-caption text-medium-emphasis">Loading more duplicates...</div>
+        </template>
+        <template v-else-if="dupesHasMore">
           <v-btn
             variant="tonal"
-            color="error"
-            prepend-icon="mdi-delete-outline"
-            :disabled="purging"
-            :data-testid="`purge-dupe-btn-${pair.loser.id}`"
-            @click="openPurgeOne(pair)"
+            color="primary"
+            prepend-icon="mdi-chevron-down"
+            data-testid="dupes-load-more-btn"
+            @click="loadMoreDupes"
           >
-            Purge Quarantined Copy
+            Load More ({{ (dupesTotal - dupes.length).toLocaleString() }} remaining)
           </v-btn>
-        </v-card-actions>
-      </v-card>
-
-      <!-- Bottom Pagination -->
-      <div v-if="dupesTotalPages > 1" class="d-flex justify-center pt-2 pb-4">
-        <v-pagination
-          :model-value="dupesPage"
-          :length="dupesTotalPages"
-          :total-visible="7"
-          rounded="circle"
-          data-testid="dupes-pagination-bottom"
-          @update:model-value="onPageChange"
-        />
+        </template>
+        <template v-else>
+          <div class="text-caption text-medium-emphasis">
+            All {{ dupesTotal.toLocaleString() }}
+            {{ hasActiveFilters ? 'matching ' : '' }}duplicates loaded
+          </div>
+        </template>
       </div>
     </div>
 
@@ -460,22 +496,22 @@
       </v-card>
     </v-dialog>
 
-    <!-- Confirm Purge Current Page Dialog -->
-    <v-dialog v-model="purgePageDialogOpen" max-width="460">
+    <!-- Confirm Purge Loaded Dialog -->
+    <v-dialog v-model="purgeLoadedDialogOpen" max-width="460">
       <v-card class="pa-2">
         <v-card-title class="text-h6">
-          Purge {{ dupes.length }} file(s) on this page?
+          Purge {{ dupes.length }} loaded file(s)?
         </v-card-title>
         <v-card-text class="text-body-2 text-medium-emphasis">
-          Only the <strong>{{ dupes.length }}</strong> quarantined duplicates currently shown on page
-          {{ dupesPage }} will be deleted from <code class="mono-code">/dupes_review/</code>.
-          Winning files in <code class="mono-code">/photos/</code> will not be touched.
+          Only the <strong>{{ dupes.length }}</strong> quarantined duplicates currently loaded on
+          screen will be deleted from <code class="mono-code">/dupes_review/</code>. Winning files
+          in <code class="mono-code">/photos/</code> will not be touched.
         </v-card-text>
         <v-card-actions>
           <v-spacer />
-          <v-btn variant="text" @click="purgePageDialogOpen = false">Cancel</v-btn>
-          <v-btn variant="flat" color="error" :loading="purging" @click="confirmPurgePage">
-            Purge This Page
+          <v-btn variant="text" @click="purgeLoadedDialogOpen = false">Cancel</v-btn>
+          <v-btn variant="flat" color="error" :loading="purging" @click="confirmPurgeLoaded">
+            Purge Loaded
           </v-btn>
         </v-card-actions>
       </v-card>
@@ -505,7 +541,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { useWindowVirtualizer } from '@tanstack/vue-virtual'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch, type ComponentPublicInstance } from 'vue'
 import {
   api,
   formatBytes,
@@ -522,23 +559,32 @@ const {
   accounts,
   dupes,
   dupesTotal,
-  dupesPage,
-  dupesPageSize,
-  dupesTotalPages,
+  dupesHasMore,
   dupesSort,
   dupesAccountFilter,
   dupesMaxDistance,
   dupesLoading,
+  dupesLoadingMore,
   loadStatus,
   loadDupes,
+  loadMoreDupes,
+  removeDupeLocally,
 } = useAppState()
 const { notify } = useNotifications()
+
+const headerBlockRef = ref<HTMLElement | null>(null)
+const listRef = ref<HTMLElement | null>(null)
+const sentinelEl = ref<HTMLElement | null>(null)
+const listOffsetTop = ref(0)
+
+let intersectionObserver: IntersectionObserver | null = null
+let headerResizeObserver: ResizeObserver | null = null
 
 const previewOpen = ref(false)
 const previewItem = ref<MediaSummaryItem | null>(null)
 const purgeOneDialogOpen = ref(false)
 const pendingPurgePair = ref<DupePairItem | null>(null)
-const purgePageDialogOpen = ref(false)
+const purgeLoadedDialogOpen = ref(false)
 const purgeAllDialogOpen = ref(false)
 const purging = ref(false)
 
@@ -554,12 +600,6 @@ const distanceOptions: { title: string; value: number | null }[] = [
   { title: 'Very close (≤ 1)', value: 1 },
   { title: 'Close (≤ 2)', value: 2 },
   { title: 'Threshold (≤ 4)', value: 4 },
-]
-
-const pageSizeOptions = [
-  { title: '12 per page', value: 12 },
-  { title: '24 per page', value: 24 },
-  { title: '48 per page', value: 48 },
 ]
 
 const accountFilterOptions = computed(() => {
@@ -588,13 +628,35 @@ const hasActiveFilters = computed(
   () => dupesAccountFilter.value !== null || dupesMaxDistance.value !== null,
 )
 
-const rangeStart = computed(() =>
-  dupesTotal.value === 0 ? 0 : (dupesPage.value - 1) * dupesPageSize.value + 1,
-)
+const virtualizerOptions = computed(() => ({
+  count: dupes.value.length,
+  estimateSize: () => (typeof window !== 'undefined' && window.innerWidth < 960 ? 920 : 540),
+  overscan: 3,
+  gap: 20,
+  scrollMargin: listOffsetTop.value,
+  getItemKey: (index: number) => dupes.value[index]?.loser.id ?? index,
+}))
 
-const rangeEnd = computed(() =>
-  Math.min(dupesTotal.value, (dupesPage.value - 1) * dupesPageSize.value + dupes.value.length),
-)
+const virtualizer = useWindowVirtualizer(virtualizerOptions)
+const virtualRows = computed(() => virtualizer.value.getVirtualItems())
+const totalSize = computed(() => virtualizer.value.getTotalSize())
+
+function measureRow(el: Element | ComponentPublicInstance | null): void {
+  if (el instanceof Element) {
+    virtualizer.value.measureElement(el)
+  }
+}
+
+function updateListOffset(): void {
+  if (!listRef.value) return
+  const rect = listRef.value.getBoundingClientRect()
+  listOffsetTop.value = Math.max(0, Math.round(rect.top + window.scrollY))
+}
+
+function handleWindowResize(): void {
+  updateListOffset()
+  virtualizer.value.measure()
+}
 
 function resetFilters(): void {
   dupesAccountFilter.value = null
@@ -622,8 +684,12 @@ async function confirmPurgeOne(): Promise<void> {
   purging.value = true
   try {
     await api.purgeDupe(pair.loser.id)
+    removeDupeLocally(pair.loser.id)
     notify(`Purged '${pair.loser.original_filename}'`, 'success')
-    await refreshDupes()
+    await loadStatus()
+    if (dupes.value.length === 0 && dupesHasMore.value) {
+      await loadMoreDupes()
+    }
   } catch (err) {
     notify(err instanceof Error ? err.message : 'Failed to purge file', 'error')
   } finally {
@@ -631,17 +697,17 @@ async function confirmPurgeOne(): Promise<void> {
   }
 }
 
-async function confirmPurgePage(): Promise<void> {
+async function confirmPurgeLoaded(): Promise<void> {
   const ids = dupes.value.map((pair) => pair.loser.id)
   if (!ids.length) return
-  purgePageDialogOpen.value = false
+  purgeLoadedDialogOpen.value = false
   purging.value = true
   try {
     const res = await api.purgeDupeBatch(ids)
-    notify(`Purged ${res.purged_count} quarantined duplicate(s) from this page`, 'success')
+    notify(`Purged ${res.purged_count} loaded quarantined duplicate(s)`, 'success')
     await refreshDupes()
   } catch (err) {
-    notify(err instanceof Error ? err.message : 'Failed to purge page', 'error')
+    notify(err instanceof Error ? err.message : 'Failed to purge loaded duplicates', 'error')
   } finally {
     purging.value = false
   }
@@ -653,7 +719,6 @@ async function confirmPurgeAll(): Promise<void> {
   try {
     const res = await api.purgeAllDupes()
     notify(`Purged ${res.purged_count.toLocaleString()} quarantined duplicate(s)`, 'success')
-    dupesPage.value = 1
     await refreshDupes()
   } catch (err) {
     notify(err instanceof Error ? err.message : 'Failed to purge duplicates', 'error')
@@ -662,20 +727,76 @@ async function confirmPurgeAll(): Promise<void> {
   }
 }
 
-function onPageChange(newPage: number): void {
-  if (newPage === dupesPage.value) return
-  dupesPage.value = newPage
-  loadDupes()
-  window.scrollTo({ top: 0, behavior: 'smooth' })
+function setupIntersectionObserver(el: HTMLElement | null): void {
+  if (intersectionObserver) {
+    intersectionObserver.disconnect()
+    intersectionObserver = null
+  }
+  if (!el || typeof IntersectionObserver === 'undefined') return
+  intersectionObserver = new IntersectionObserver(
+    (entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        loadMoreDupes()
+      }
+    },
+    { rootMargin: '400px 0px' },
+  )
+  intersectionObserver.observe(el)
 }
 
-// Reset to page 1 when sort/filter/pageSize changes
-watch([dupesSort, dupesAccountFilter, dupesMaxDistance, dupesPageSize], () => {
-  dupesPage.value = 1
+// Auto-fetch next batch whenever virtual viewport nears the end of currently loaded items
+watch(
+  virtualRows,
+  (rows) => {
+    const last = rows[rows.length - 1]
+    if (!last) return
+    if (
+      last.index >= dupes.value.length - 4 &&
+      dupesHasMore.value &&
+      !dupesLoadingMore.value &&
+      !dupesLoading.value
+    ) {
+      loadMoreDupes()
+    }
+  },
+  { immediate: true },
+)
+
+watch(listRef, async (el) => {
+  if (!el) return
+  await nextTick()
+  updateListOffset()
+})
+
+watch(sentinelEl, (el) => {
+  setupIntersectionObserver(el)
+})
+
+watch([dupesSort, dupesAccountFilter, dupesMaxDistance], () => {
+  window.scrollTo({ top: 0 })
   loadDupes()
 })
 
 onMounted(() => {
   loadDupes()
+  window.addEventListener('resize', handleWindowResize, { passive: true })
+  if (headerBlockRef.value && typeof ResizeObserver !== 'undefined') {
+    headerResizeObserver = new ResizeObserver(() => {
+      updateListOffset()
+    })
+    headerResizeObserver.observe(headerBlockRef.value)
+  }
+})
+
+onUnmounted(() => {
+  window.removeEventListener('resize', handleWindowResize)
+  if (intersectionObserver) {
+    intersectionObserver.disconnect()
+    intersectionObserver = null
+  }
+  if (headerResizeObserver) {
+    headerResizeObserver.disconnect()
+    headerResizeObserver = null
+  }
 })
 </script>

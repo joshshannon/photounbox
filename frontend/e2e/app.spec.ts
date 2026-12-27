@@ -139,12 +139,22 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
   }) => {
     await page.goto('/dupes')
     await expect(page.getByTestId('dupes-toolbar')).toBeVisible()
-    await expect(page.getByTestId('dupes-range-summary')).toContainText('Showing 1–2 of 2')
-    await expect(page.getByTestId('purge-page-btn')).toContainText('Purge Page (2)')
+    await expect(page.getByTestId('dupes-range-summary')).toContainText('Showing 2 of 2')
+    await expect(page.getByTestId('purge-loaded-btn')).toContainText('Purge Loaded (2)')
     await expect(page.getByTestId('purge-all-btn')).toContainText('Purge All (2)')
+    await expect(page.getByTestId('dupes-infinite-sentinel')).toContainText('All 2 duplicates loaded')
 
     const cards = page.locator('[data-testid^="dupe-card-"]')
     await expect(cards).toHaveCount(2)
+
+    // Ensure virtualized cards are measured cleanly with zero vertical overlap
+    await expect
+      .poll(async () => {
+        const b0 = await cards.nth(0).boundingBox()
+        const b1 = await cards.nth(1).boundingBox()
+        return b0 && b1 ? b1.y >= b0.y + b0.height : false
+      })
+      .toBe(true)
 
     // Scroll each card into view so lazy-loaded <v-img> elements load cleanly
     for (let i = 0; i < 2; i++) {
@@ -186,5 +196,20 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await expect(page.getByTestId('close-lightbox-btn')).toBeVisible()
     await page.getByTestId('close-lightbox-btn').click()
     await expect(page.getByTestId('close-lightbox-btn')).toBeHidden()
+
+    // Verify zero horizontal overflow and zero card overlap on narrow mobile viewport (390x844)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.waitForTimeout(300)
+    const hasOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth,
+    )
+    expect(hasOverflow).toBe(false)
+    await expect
+      .poll(async () => {
+        const b0 = await cards.nth(0).boundingBox()
+        const b1 = await cards.nth(1).boundingBox()
+        return b0 && b1 ? b1.y >= b0.y + b0.height : false
+      })
+      .toBe(true)
   })
 })

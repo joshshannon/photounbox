@@ -9,21 +9,23 @@ import {
 } from '../api/client'
 import { useNotifications } from './useNotifications'
 
+const DUPES_BATCH_SIZE = 12
+
 const status = ref<StatusResponse | null>(null)
 const accounts = ref<AccountItem[]>([])
 const runs = ref<SyncRunItem[]>([])
 const dupes = ref<DupePairItem[]>([])
 const dupesTotal = ref(0)
-const dupesPage = ref(1)
-const dupesPageSize = ref(12)
-const dupesTotalPages = ref(0)
+const dupesHasMore = ref(false)
 const dupesSort = ref<DupeSortOption>('closest')
 const dupesAccountFilter = ref<string | null>(null)
 const dupesMaxDistance = ref<number | null>(null)
 const loading = ref(false)
 const dupesLoading = ref(false)
+const dupesLoadingMore = ref(false)
 
 let pollTimer: number | null = null
+let dupesRequestSeq = 0
 
 export function useAppState() {
   const { notify } = useNotifications()
@@ -43,34 +45,68 @@ export function useAppState() {
   }
 
   async function loadDupes(): Promise<void> {
+    const seq = ++dupesRequestSeq
     dupesLoading.value = true
+    dupesLoadingMore.value = false
     try {
-      let res = await api.getDupes({
-        page: dupesPage.value,
-        page_size: dupesPageSize.value,
+      const res = await api.getDupes({
+        offset: 0,
+        page_size: DUPES_BATCH_SIZE,
         account: dupesAccountFilter.value,
         max_distance: dupesMaxDistance.value,
         sort: dupesSort.value,
       })
-      // If user purged the final page, clamp back to the last non-empty page
-      if (res.total > 0 && res.dupes.length === 0 && res.total_pages > 0 && dupesPage.value > res.total_pages) {
-        dupesPage.value = res.total_pages
-        res = await api.getDupes({
-          page: dupesPage.value,
-          page_size: dupesPageSize.value,
-          account: dupesAccountFilter.value,
-          max_distance: dupesMaxDistance.value,
-          sort: dupesSort.value,
-        })
-      }
+      if (seq !== dupesRequestSeq) return
       dupes.value = res.dupes
       dupesTotal.value = res.total
-      dupesTotalPages.value = res.total_pages
+      dupesHasMore.value = res.has_more
     } catch (err) {
+      if (seq !== dupesRequestSeq) return
       notify(err instanceof Error ? err.message : 'Failed to load duplicates', 'error')
     } finally {
-      dupesLoading.value = false
+      if (seq === dupesRequestSeq) {
+        dupesLoading.value = false
+      }
     }
+  }
+
+  async function loadMoreDupes(): Promise<void> {
+    if (dupesLoading.value || dupesLoadingMore.value || !dupesHasMore.value) return
+    const seq = dupesRequestSeq
+    dupesLoadingMore.value = true
+    try {
+      const res = await api.getDupes({
+        offset: dupes.value.length,
+        page_size: DUPES_BATCH_SIZE,
+        account: dupesAccountFilter.value,
+        max_distance: dupesMaxDistance.value,
+        sort: dupesSort.value,
+      })
+      if (seq !== dupesRequestSeq) return
+      const seen = new Set(dupes.value.map((pair) => pair.loser.id))
+      const fresh = res.dupes.filter((pair) => !seen.has(pair.loser.id))
+      if (fresh.length > 0) {
+        dupes.value = [...dupes.value, ...fresh]
+      }
+      dupesTotal.value = res.total
+      dupesHasMore.value = res.has_more && fresh.length > 0
+    } catch (err) {
+      if (seq !== dupesRequestSeq) return
+      notify(err instanceof Error ? err.message : 'Failed to load more duplicates', 'error')
+    } finally {
+      if (seq === dupesRequestSeq) {
+        dupesLoadingMore.value = false
+      }
+    }
+  }
+
+  function removeDupeLocally(loserId: number): void {
+    const before = dupes.value.length
+    dupes.value = dupes.value.filter((pair) => pair.loser.id !== loserId)
+    if (dupes.value.length < before) {
+      dupesTotal.value = Math.max(0, dupesTotal.value - 1)
+    }
+    dupesHasMore.value = dupes.value.length < dupesTotal.value
   }
 
   async function refreshAll(): Promise<void> {
@@ -111,6 +147,7 @@ export function useAppState() {
   function startPolling(intervalMs = 5000): void {
     if (pollTimer !== null) return
     pollTimer = window.setInterval(() => {
+      if (document.hidden) return
       loadStatus().catch(() => {})
     }, intervalMs)
   }
@@ -128,18 +165,19 @@ export function useAppState() {
     runs,
     dupes,
     dupesTotal,
-    dupesPage,
-    dupesPageSize,
-    dupesTotalPages,
+    dupesHasMore,
     dupesSort,
     dupesAccountFilter,
     dupesMaxDistance,
     loading,
     dupesLoading,
+    dupesLoadingMore,
     loadStatus,
     loadAccounts,
     loadRuns,
     loadDupes,
+    loadMoreDupes,
+    removeDupeLocally,
     refreshAll,
     triggerSync,
     startPolling,
