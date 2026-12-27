@@ -46,6 +46,14 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await expect(page.getByTestId('kpi-accounts-count')).toContainText('3')
     await expect(page.getByTestId('kpi-quarantined')).toContainText('2')
 
+    // Verify top app bar stays clean (no redundant Dry-Run/Sync Now buttons) and brand stays visible when drawer collapses
+    await expect(page.getByTestId('header-dry-run-btn')).toHaveCount(0)
+    await expect(page.getByTestId('header-sync-now-btn')).toHaveCount(0)
+    await page.getByTestId('nav-drawer-toggle').click()
+    await expect(page.getByTestId('brand-logo')).toBeVisible()
+    await expect(page.getByTestId('brand-name')).toBeVisible()
+    await page.getByTestId('nav-drawer-toggle').click()
+
     // Switch to Dark mode and verify html[data-theme="dark"] + localStorage
     await page.getByTestId('theme-switcher').click()
     await page.getByTestId('theme-option-dark').click()

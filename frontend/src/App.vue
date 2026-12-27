@@ -1,22 +1,109 @@
 <template>
   <v-app>
-    <!-- MD3 Navigation Drawer with pill active indicators -->
-    <v-navigation-drawer v-model="drawerOpen" width="264" border="end">
-      <div class="px-5 pt-5 pb-3 d-flex align-center ga-3">
+    <!-- MD3 Full-Width Top App Bar (brand persists when drawer is collapsed) -->
+    <v-app-bar flat border="b" color="surface" order="-1">
+      <v-app-bar-nav-icon
+        aria-label="Toggle navigation drawer"
+        data-testid="nav-drawer-toggle"
+        @click="drawerOpen = !drawerOpen"
+      />
+
+      <router-link
+        to="/"
+        class="app-brand-link d-flex align-center ga-2 ga-sm-3 text-decoration-none ml-1 flex-shrink-0"
+      >
         <img
           src="/favicon.png"
           alt="PhotoUnbox logo"
-          width="38"
-          height="38"
+          width="32"
+          height="32"
           class="flex-shrink-0"
           data-testid="brand-logo"
         />
-        <div class="text-subtitle-1 font-weight-bold text-truncate" data-testid="brand-name">
+        <span class="app-brand-title text-high-emphasis" data-testid="brand-name">
           PhotoUnbox
-        </div>
-      </div>
+        </span>
+      </router-link>
 
-      <v-list nav density="comfortable" class="px-3">
+      <v-chip
+        v-if="status"
+        size="small"
+        :color="status.running ? 'warning' : 'success'"
+        variant="tonal"
+        :prepend-icon="status.running ? 'mdi-sync' : 'mdi-check-circle-outline'"
+        class="ml-3 flex-shrink-0"
+        data-testid="run-state-chip"
+      >
+        {{ runBadgeLabel }}
+      </v-chip>
+
+      <v-spacer />
+
+      <div class="d-flex align-center ga-2 pr-3 flex-shrink-0">
+        <v-btn
+          v-if="status?.running"
+          variant="tonal"
+          color="error"
+          size="small"
+          prepend-icon="mdi-stop-circle-outline"
+          :loading="Boolean(status?.active_run?.cancelling)"
+          data-testid="header-stop-run-btn"
+          @click="cancelSync()"
+        >
+          {{ status?.active_run?.cancelling ? 'Stopping...' : 'Stop Run' }}
+        </v-btn>
+
+        <!-- Light / Dark / System Theme Switcher -->
+        <v-menu>
+          <template #activator="{ props }">
+            <v-btn
+              v-bind="props"
+              variant="tonal"
+              size="small"
+              :prepend-icon="themeIcon"
+              append-icon="mdi-chevron-down"
+              aria-label="Switch color theme"
+              data-testid="theme-switcher"
+            >
+              <span class="d-none d-sm-inline">{{ themeLabel }}</span>
+            </v-btn>
+          </template>
+          <v-list density="compact" nav rounded="lg" min-width="156">
+            <v-list-item
+              prepend-icon="mdi-white-balance-sunny"
+              title="Light"
+              rounded="pill"
+              :active="themeMode === 'light'"
+              color="primary"
+              data-testid="theme-option-light"
+              @click="setTheme('light')"
+            />
+            <v-list-item
+              prepend-icon="mdi-weather-night"
+              title="Dark"
+              rounded="pill"
+              :active="themeMode === 'dark'"
+              color="primary"
+              data-testid="theme-option-dark"
+              @click="setTheme('dark')"
+            />
+            <v-list-item
+              prepend-icon="mdi-theme-light-dark"
+              title="System"
+              rounded="pill"
+              :active="themeMode === 'auto'"
+              color="primary"
+              data-testid="theme-option-auto"
+              @click="setTheme('auto')"
+            />
+          </v-list>
+        </v-menu>
+      </div>
+    </v-app-bar>
+
+    <!-- MD3 Navigation Drawer positioned below full-width Top App Bar -->
+    <v-navigation-drawer v-model="drawerOpen" width="264" border="end">
+      <v-list nav density="comfortable" class="px-3 pt-3">
         <v-list-item
           v-for="item in navItems"
           :key="item.to"
@@ -87,123 +174,6 @@
       </template>
     </v-navigation-drawer>
 
-    <!-- MD3 Top App Bar (clean surface, tonal controls) -->
-    <v-app-bar flat border="b" color="surface">
-      <v-app-bar-nav-icon
-        aria-label="Toggle navigation drawer"
-        @click="drawerOpen = !drawerOpen"
-      />
-
-      <v-toolbar-title class="text-subtitle-1 font-weight-medium d-flex align-center">
-        <span>{{ pageTitle }}</span>
-        <v-chip
-          v-if="status"
-          size="small"
-          :color="status.running ? 'warning' : 'success'"
-          variant="tonal"
-          :prepend-icon="status.running ? 'mdi-sync' : 'mdi-check-circle-outline'"
-          class="ml-3"
-          data-testid="run-state-chip"
-        >
-          {{ runBadgeLabel }}
-        </v-chip>
-      </v-toolbar-title>
-
-      <div class="d-flex align-center ga-2 pr-3">
-        <v-btn
-          v-if="status?.running"
-          variant="tonal"
-          color="error"
-          size="small"
-          prepend-icon="mdi-stop-circle-outline"
-          :loading="Boolean(status?.active_run?.cancelling)"
-          data-testid="header-stop-run-btn"
-          @click="cancelSync()"
-        >
-          {{ status?.active_run?.cancelling ? 'Stopping...' : 'Stop Run' }}
-        </v-btn>
-        <v-btn
-          v-else
-          variant="tonal"
-          color="primary"
-          size="small"
-          prepend-icon="mdi-flask-outline"
-          class="d-none d-md-inline-flex"
-          data-testid="header-dry-run-btn"
-          @click="triggerSync({ dryRun: true })"
-        >
-          Dry-Run
-        </v-btn>
-        <v-btn
-          v-if="!status?.running"
-          variant="flat"
-          color="primary"
-          size="small"
-          prepend-icon="mdi-play"
-          class="d-none d-md-inline-flex"
-          data-testid="header-sync-now-btn"
-          @click="triggerSync({ dryRun: false })"
-        >
-          Sync Now
-        </v-btn>
-
-        <v-btn
-          icon="mdi-refresh"
-          variant="text"
-          size="small"
-          :loading="loading"
-          aria-label="Refresh data"
-          @click="refreshAll"
-        />
-
-        <!-- Light / Dark / System Theme Switcher -->
-        <v-menu>
-          <template #activator="{ props }">
-            <v-btn
-              v-bind="props"
-              variant="tonal"
-              size="small"
-              :prepend-icon="themeIcon"
-              append-icon="mdi-chevron-down"
-              aria-label="Switch color theme"
-              data-testid="theme-switcher"
-            >
-              {{ themeLabel }}
-            </v-btn>
-          </template>
-          <v-list density="compact" nav rounded="lg" min-width="156">
-            <v-list-item
-              prepend-icon="mdi-white-balance-sunny"
-              title="Light"
-              rounded="pill"
-              :active="themeMode === 'light'"
-              color="primary"
-              data-testid="theme-option-light"
-              @click="setTheme('light')"
-            />
-            <v-list-item
-              prepend-icon="mdi-weather-night"
-              title="Dark"
-              rounded="pill"
-              :active="themeMode === 'dark'"
-              color="primary"
-              data-testid="theme-option-dark"
-              @click="setTheme('dark')"
-            />
-            <v-list-item
-              prepend-icon="mdi-theme-light-dark"
-              title="System"
-              rounded="pill"
-              :active="themeMode === 'auto'"
-              color="primary"
-              data-testid="theme-option-auto"
-              @click="setTheme('auto')"
-            />
-          </v-list>
-        </v-menu>
-      </div>
-    </v-app-bar>
-
     <v-main>
       <v-container fluid class="pa-5 pa-md-6" style="max-width: 1280px">
         <router-view />
@@ -229,30 +199,14 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
 import { useAppState } from './composables/useAppState'
 import { useNotifications } from './composables/useNotifications'
 import { useThemeMode } from './composables/useTheme'
 
-const route = useRoute()
 const drawerOpen = ref(true)
 const { themeMode, themeIcon, themeLabel, setTheme } = useThemeMode()
 const { activeToast, snackbarOpen, notify } = useNotifications()
-const { status, accounts, loading, refreshAll, triggerSync, cancelSync, startPolling, stopPolling } =
-  useAppState()
-
-const pageTitle = computed(() => {
-  switch (route.name) {
-    case 'accounts':
-      return 'Google Accounts'
-    case 'runs':
-      return 'Sync Runs & Logs'
-    case 'dupes':
-      return 'Dupes Review'
-    default:
-      return 'Dashboard'
-  }
-})
+const { status, accounts, refreshAll, cancelSync, startPolling, stopPolling } = useAppState()
 
 const runBadgeLabel = computed(() => {
   if (!status.value || !status.value.running) return 'Idle'

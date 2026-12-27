@@ -106,6 +106,24 @@ body {
   white-space: nowrap;
 }
 
+.app-brand-link {
+  color: inherit;
+  border-radius: 8px;
+  padding: 4px 6px;
+  transition: opacity 0.15s ease;
+}
+
+.app-brand-link:hover {
+  opacity: 0.85;
+}
+
+.app-brand-title {
+  font-size: 1.075rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 1.2;
+}
+
 .sidebar-version {
   font-size: 0.72rem;
   opacity: 0.55;
