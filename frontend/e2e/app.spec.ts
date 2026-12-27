@@ -175,12 +175,27 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     const navDrawer = page.getByTestId('nav-drawer')
     await expect(navDrawer).not.toHaveClass(/v-navigation-drawer--active/)
 
+    // Scrolling down on Dashboard and clicking "View All & Logs" must reset scroll to top on /runs
+    const viewAllLogsLink = page.getByRole('link', { name: 'View All & Logs' })
+    await viewAllLogsLink.scrollIntoViewIfNeeded()
+    await expect.poll(async () => page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
+    await viewAllLogsLink.click()
+    await expect(page).toHaveURL(/\/runs$/)
+    await expect.poll(async () => page.evaluate(() => window.scrollY)).toBe(0)
+
     // Clicking the hamburger menu button opens the drawer
     await page.getByTestId('nav-drawer-toggle').click()
     await expect(navDrawer).toHaveClass(/v-navigation-drawer--active/)
-    await expect(page.getByTestId('nav-runs')).toBeVisible()
+    await expect(page.getByTestId('nav-dashboard')).toBeVisible()
 
-    // Navigating to Runs & Logs closes the mobile drawer automatically
+    // Navigating via the mobile drawer closes it automatically
+    await page.getByTestId('nav-dashboard').click()
+    await expect(page).toHaveURL(/\/$/)
+    await expect(navDrawer).not.toHaveClass(/v-navigation-drawer--active/)
+
+    // Open drawer again and navigate back to Runs & Logs
+    await page.getByTestId('nav-drawer-toggle').click()
+    await expect(navDrawer).toHaveClass(/v-navigation-drawer--active/)
     await page.getByTestId('nav-runs').click()
     await expect(page).toHaveURL(/\/runs$/)
     await expect(navDrawer).not.toHaveClass(/v-navigation-drawer--active/)
