@@ -15,6 +15,30 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await page.goto('/')
     await expect(page).toHaveTitle('PhotoUnbox')
     await expect(page.getByTestId('brand-name')).toContainText('PhotoUnbox')
+    await expect(page.getByTestId('brand-logo')).toBeVisible()
+    await expect
+      .poll(async () =>
+        page.getByTestId('brand-logo').evaluate((el: HTMLImageElement) => el.naturalWidth),
+      )
+      .toBeGreaterThan(0)
+
+    // Verify standalone favicon, web app icon suite, and manifest URLs are served cleanly
+    for (const assetPath of [
+      '/favicon.ico',
+      '/favicon-16x16.png',
+      '/favicon-32x32.png',
+      '/favicon-48x48.png',
+      '/favicon.png',
+      '/logo.png',
+      '/apple-touch-icon.png',
+      '/android-chrome-192x192.png',
+      '/android-chrome-512x512.png',
+      '/maskable-icon-512x512.png',
+      '/site.webmanifest',
+    ]) {
+      const resp = await page.request.get(assetPath)
+      expect(resp.status(), `Expected 200 for ${assetPath}`).toBe(200)
+    }
     await expect(page.getByTestId('app-tagline')).toContainText(
       'Unbox, merge & deduplicate Google Photos Takeout archives',
     )

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/logo.png" alt="PhotoUnbox Logo" width="96" height="96" />
+</p>
+
 # PhotoUnbox
 
 > **Unbox, merge & deduplicate Google Photos Takeout archives.**

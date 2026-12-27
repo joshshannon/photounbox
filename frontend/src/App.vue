@@ -3,9 +3,14 @@
     <!-- MD3 Navigation Drawer with pill active indicators -->
     <v-navigation-drawer v-model="drawerOpen" width="264" border="end">
       <div class="px-5 pt-5 pb-3 d-flex align-center ga-3">
-        <v-avatar color="primary" variant="tonal" size="38" rounded="lg">
-          <v-icon icon="mdi-package-variant-closed" />
-        </v-avatar>
+        <img
+          src="/favicon.png"
+          alt="PhotoUnbox logo"
+          width="38"
+          height="38"
+          class="rounded-lg flex-shrink-0"
+          data-testid="brand-logo"
+        />
         <div class="text-subtitle-1 font-weight-bold text-truncate" data-testid="brand-name">
           PhotoUnbox
         </div>

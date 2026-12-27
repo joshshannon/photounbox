@@ -5,6 +5,7 @@ from __future__ import annotations
 from io import BytesIO
 import logging
 import math
+import mimetypes
 import os
 from pathlib import Path
 import tempfile
@@ -29,6 +30,8 @@ from .phash_matcher import ensure_heif_registered
 logger = logging.getLogger(__name__)
 
 STATIC_INDEX = Path(__file__).parent / "static" / "index.html"
+
+mimetypes.add_type("application/manifest+json", ".webmanifest")
 
 # Limit concurrent image decodes so low-RAM hosts (e.g. Raspberry Pi) stay responsive
 _THUMB_DECODE_SEMAPHORE = threading.Semaphore(4)
