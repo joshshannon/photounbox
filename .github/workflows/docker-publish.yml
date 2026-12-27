@@ -12,22 +12,66 @@ permissions:
 
 jobs:
   test:
-    name: Run pytest suite
+    name: Run pytest & Playwright E2E
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Build test image
-        run: docker build -t gphotos-takeout-sync:ci .
+      - name: Build production image for CI testing
+        run: docker build -t photounbox:ci .
 
-      - name: Run pytest inside container
+      - name: Run Python pytest suite inside container
         run: |
           docker run --rm \
             -v "${{ github.workspace }}/tests:/app/tests:ro" \
             --entrypoint sh \
-            gphotos-takeout-sync:ci \
+            photounbox:ci \
             -c "pip install -q pytest httpx && pytest -v /app/tests"
+
+      - name: Start seeded PhotoUnbox container for Playwright E2E
+        run: |
+          docker network create photounbox-ci-net
+          docker run -d \
+            --name photounbox-ci-app \
+            --network photounbox-ci-net \
+            -v "${{ github.workspace }}/scripts:/app/scripts:ro" \
+            -e GOOGLE_CLIENT_ID=ci-demo-client-id \
+            -e GOOGLE_CLIENT_SECRET=ci-demo-client-secret \
+            -e BASE_URL=http://photounbox-ci-app:8080 \
+            -e WEB_PORT=8080 \
+            -e DRY_RUN=true \
+            -e TZ=America/New_York \
+            --entrypoint sh \
+            photounbox:ci \
+            -c "python /app/scripts/seed_dev_data.py && photounbox daemon"
+
+          for i in $(seq 1 30); do
+            if docker exec photounbox-ci-app python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz')" 2>/dev/null; then
+              echo "PhotoUnbox container is healthy"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs photounbox-ci-app
+          exit 1
+
+      - name: Run Playwright E2E tests against production SPA
+        run: |
+          docker run --rm \
+            --network photounbox-ci-net \
+            -v "${{ github.workspace }}/frontend/e2e:/work/e2e:ro" \
+            -v "${{ github.workspace }}/frontend/playwright.config.ts:/work/playwright.config.ts:ro" \
+            -w /work \
+            -e PLAYWRIGHT_BASE_URL=http://photounbox-ci-app:8080 \
+            mcr.microsoft.com/playwright:v1.66.1-noble \
+            sh -c "npm init -y >/dev/null && npm install --no-audit --no-fund @playwright/test@1.66.1 && npx playwright test"
+
+      - name: Clean up CI test containers
+        if: always()
+        run: |
+          docker rm -f photounbox-ci-app 2>/dev/null || true
+          docker network rm photounbox-ci-net 2>/dev/null || true
 
   publish:
     name: Build & Push Multi-Arch Image to GHCR

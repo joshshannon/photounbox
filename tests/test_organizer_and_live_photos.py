@@ -6,9 +6,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from gphotos_takeout_sync.config import AppConfig
-from gphotos_takeout_sync.organizer import format_renamed_stem, resolve_destination_path
-from gphotos_takeout_sync.pipeline import SyncPipeline
+from photounbox.config import AppConfig
+from photounbox.organizer import format_renamed_stem, resolve_destination_path
+from photounbox.pipeline import SyncPipeline
 
 from conftest import make_minimal_video, make_takeout_json, save_image, write_zip
 

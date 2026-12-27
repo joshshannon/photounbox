@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from gphotos_takeout_sync.takeout_matcher import (
+from photounbox.takeout_matcher import (
     detect_edited,
     find_sidecar_json,
     parse_takeout_json,

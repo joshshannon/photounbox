@@ -1,10 +1,10 @@
 services:
-  gphotos-takeout-sync:
+  photounbox:
     build:
       context: .
       dockerfile: Dockerfile
-    image: ghcr.io/joshshannon/gphotos-takeout-sync:latest
-    container_name: gphotos-takeout-sync
+    image: ghcr.io/joshshannon/photounbox:latest
+    container_name: photounbox
     restart: unless-stopped
     ports:
       - "${WEB_PORT:-8080}:8080"
@@ -12,7 +12,7 @@ services:
       # Google Cloud OAuth 2.0 Web Application credentials (Production mode)
       GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-}"
       GOOGLE_CLIENT_SECRET: "${GOOGLE_CLIENT_SECRET:-}"
-      BASE_URL: "${BASE_URL:-http://localhost:8080}"
+      BASE_URL: "${BASE_URL:-https://photounbox.example.com}"
       GOOGLE_DRIVE_SCOPE: "${GOOGLE_DRIVE_SCOPE:-https://www.googleapis.com/auth/drive}"
 
       # Sync schedule & safety guardrails

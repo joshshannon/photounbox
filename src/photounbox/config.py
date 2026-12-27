@@ -1,4 +1,4 @@
-"""Configuration loading and validation for gphotos-takeout-sync."""
+"""Configuration loading and validation for PhotoUnbox."""
 
 from __future__ import annotations
 

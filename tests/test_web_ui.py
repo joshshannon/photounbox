@@ -10,12 +10,12 @@ from urllib.parse import parse_qs, urlparse
 
 from fastapi.testclient import TestClient
 
-from gphotos_takeout_sync.config import AppConfig
-from gphotos_takeout_sync.coordinator import SyncCoordinator
-from gphotos_takeout_sync.dedupe_db import DedupeDB
-from gphotos_takeout_sync.google_oauth import GoogleOAuthManager, OAuthTokenBundle
-from gphotos_takeout_sync.pipeline import SyncPipeline
-from gphotos_takeout_sync.web_app import create_web_app
+from photounbox.config import AppConfig
+from photounbox.coordinator import SyncCoordinator
+from photounbox.dedupe_db import DedupeDB
+from photounbox.google_oauth import GoogleOAuthManager, OAuthTokenBundle
+from photounbox.pipeline import SyncPipeline
+from photounbox.web_app import create_web_app
 
 from conftest import make_takeout_json, save_image, write_zip
 
@@ -31,7 +31,7 @@ class _StubOAuthManager(GoogleOAuthManager):
             token_uri="https://oauth2.googleapis.com/token",
             token_expiry="2030-01-01T00:00:00+00:00",
             scopes=[self.config.google_drive_scope],
-            email="josh@example.com",
+            email="alice@example.com",
         )
 
 
@@ -43,12 +43,12 @@ def test_web_ui_oauth_connect_reconnect_and_account_crud(app_config: AppConfig) 
 
     # Health & landing page
     assert client.get("/healthz").json()["ok"] is True
-    assert "gphotos-takeout-sync" in client.get("/").text
+    assert "PhotoUnbox" in client.get("/").text
 
     # 1. Start OAuth flow
     start_resp = client.post(
         "/api/accounts/oauth/start",
-        json={"name": "josh", "drive_folder": "Takeout"},
+        json={"name": "alice", "drive_folder": "Takeout"},
     )
     assert start_resp.status_code == 200
     auth_url = start_resp.json()["auth_url"]
@@ -57,7 +57,7 @@ def test_web_ui_oauth_connect_reconnect_and_account_crud(app_config: AppConfig) 
     assert parsed.netloc == "accounts.google.com"
     assert qs["access_type"] == ["offline"]
     assert qs["prompt"] == ["consent"]
-    assert qs["redirect_uri"] == ["https://photos-sync.shannonhub.com/oauth/callback"]
+    assert qs["redirect_uri"] == ["https://photounbox.example.com/oauth/callback"]
     state = qs["state"][0]
 
     # 2. Invalid CSRF state rejected cleanly
@@ -79,8 +79,8 @@ def test_web_ui_oauth_connect_reconnect_and_account_crud(app_config: AppConfig) 
     accs = client.get("/api/accounts").json()["accounts"]
     assert len(accs) == 1
     acc = accs[0]
-    assert acc["name"] == "josh"
-    assert acc["email"] == "josh@example.com"
+    assert acc["name"] == "alice"
+    assert acc["email"] == "alice@example.com"
     assert acc["drive_folder"] == "Takeout"
     assert acc["status"] == "healthy"
     assert "refresh_token" not in acc

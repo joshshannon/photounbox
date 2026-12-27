@@ -1,11 +1,26 @@
-# `gphotos-takeout-sync`
+# PhotoUnbox
+
+> **Unbox, merge & deduplicate Google Photos Takeout archives.**
 
 A self-hosted, multi-account, viewer-agnostic Docker container that automatically fetches **Google Photos** Google Takeout `.zip` exports directly from multiple Google Drive accounts via the native Google Drive API, merges Google's `.json` sidecar metadata back into standard embedded EXIF/XMP/QuickTime tags via `exiftool`, deduplicates across all accounts (exact SHA-256 + perceptual image hashing), and outputs a single clean chronological `YYYY/MM/` media library.
 
 - **Pure Python + `exiftool` only** — zero coupling to Immich, `immich-go`, Plex, or any photo manager's API or database, and **no `rclone` or manual config files**.
-- **Built-in Web UI (port `8080`)** — 1-click Google OAuth 2.0 account connect/reconnect in your browser, token health badges, **Run Dry-Run / Run Sync** controls, run history & live logs, and a side-by-side `/dupes_review/` visual viewer with safe purge controls.
+- **Built-in Material Design 3 Web UI (Vue 3 + Vite + Vuetify 4, port `8080`)** — Light / Dark / System mode, 1-click Google OAuth 2.0 account connect/reconnect, token health badges, **Run Dry-Run / Run Sync** controls, run history & live logs, and a side-by-side `/dupes_review/` visual viewer with full-size zoom and safe purge controls.
+- **Single-container deployment** — multi-stage Docker build compiles the Vue SPA in `node:26-slim` and serves only static assets from the final `python:3.15-slim` runtime.
 - **No album clutter, no leftover `.json` sidecars** — `/photos` is a plain, self-contained `YYYY/MM/` tree readable by any photo viewer or file browser.
-- **Multi-account & idempotent** — safely merges exports from multiple Google accounts (e.g., you + spouse) and safely handles Google's annual full re-exports without duplicating files.
+- **Multi-account & idempotent** — safely merges exports from multiple Google accounts (e.g., you + spouse) and handles Google's annual full re-exports without duplicating files.
+
+---
+
+## Screenshots
+
+| Dashboard (Dark Mode) | Dashboard (Light Mode) |
+|---|---|
+| ![PhotoUnbox Dashboard Dark Mode](docs/screenshots/dashboard-dark.png) | ![PhotoUnbox Dashboard Light Mode](docs/screenshots/dashboard-light.png) |
+
+| Google Accounts (OAuth 2.0 Management) | Dupes Review (Side-by-Side Quarantine Viewer) |
+|---|---|
+| ![PhotoUnbox Google Accounts](docs/screenshots/accounts-dark.png) | ![PhotoUnbox Dupes Review](docs/screenshots/dupes-review-dark.png) |
 
 ---
 
@@ -13,7 +28,7 @@ A self-hosted, multi-account, viewer-agnostic Docker container that automaticall
 
 1. **Google Photos API changes (March 31, 2025):** Google removed full-library read scopes (`photoslibrary.readonly`, `photoslibrary`, `photoslibrary.sharing`) from the Google Photos Library API. The replacement Picker API requires manual interactive selection, making headless API syncing unviable.
 2. **Captures shared photos & cloud edits:** Unlike phone-only sync, Google Takeout exports shared photos saved from others and edits/creations made inside Google Photos (`-edited` variants).
-3. **Native OAuth 2.0 refresh tokens stored in SQLite:** Google API keys cannot access private Drive files, and Service Accounts don't own personal Drive libraries. Each Google account authorizes once through the built-in Web UI (backed by your Google Cloud OAuth 2.0 Web client in **Production** mode), storing refresh tokens persistently in `/data/sync.db`.
+3. **Native OAuth 2.0 refresh tokens stored in SQLite:** Google API keys cannot access private Drive files, and Service Accounts don't own personal Drive libraries. Each Google account authorizes once through the PhotoUnbox Web UI (backed by your Google Cloud OAuth 2.0 Web client in **Production** mode), storing refresh tokens persistently in `/data/sync.db`.
 
 ---
 
@@ -39,7 +54,7 @@ A self-hosted, multi-account, viewer-agnostic Docker container that automaticall
      - `-edited` variants are always skipped so crops/edits are never merged into originals.
      - **Winner selection:** Higher resolution (`width × height`) → larger `file_size` → incumbent.
      - **Metadata rescue:** If the losing copy has GPS or description that the winner lacks, those tags are merged into the winner via `exiftool` before quarantining the loser.
-     - **Quarantine, never blind-delete:** Losing copies (including lower-res existing files replaced by a higher-res upgrade) are moved to `/dupes_review/` and shown side-by-side with the winning photo in the Web UI's **Dupes Review** tab.
+     - **Quarantine, never blind-delete:** Losing copies (including lower-res existing files replaced by a higher-res upgrade) are moved to `/dupes_review/` and shown side-by-side with the winning photo in the **Dupes Review** page.
 4. **Chronological Output (`/photos/YYYY/MM/`)**
    - Formats filenames with `RENAME_PATTERN` (default `{YYYY}-{MM}-{DD}_{HH}-{mm}-{ss}_{original_stem}`).
    - Keeps Live Photo / Motion Photo pairs (`.HEIC`/`.JPG` + `.MOV`) in the same `YYYY/MM/` folder with matching renamed stems.
@@ -52,20 +67,20 @@ A self-hosted, multi-account, viewer-agnostic Docker container that automaticall
 ### Step 1: Create a Google Cloud OAuth 2.0 Web Client (Production Mode)
 
 > **Important:** You **must** publish your Google Cloud OAuth consent screen to **Production** mode.
-> In Google Cloud's default **Testing** mode, OAuth 2.0 refresh tokens **expire automatically every 7 days**, which breaks unattended syncs. For personal use (you and your spouse), switching to **Production** mode does **not** require formal Google verification — you simply click *Advanced → Go to <App Name> (unsafe)* once per account during initial sign-in.
+> In Google Cloud's default **Testing** mode, OAuth 2.0 refresh tokens **expire automatically every 7 days**, which breaks unattended syncs. For personal use (you and your spouse), switching to **Production** mode does **not** require formal Google verification — you simply click *Advanced → Go to PhotoUnbox (unsafe)* once per account during initial sign-in.
 
-1. Go to the [Google Cloud Console](https://console.cloud.google.com/) and create a project (e.g., `gphotos-takeout-sync`).
+1. Go to the [Google Cloud Console](https://console.cloud.google.com/) and create a project (e.g., `PhotoUnbox`).
 2. Navigate to **APIs & Services → Library**, search for **Google Drive API**, and click **Enable**.
 3. Navigate to **APIs & Services → OAuth consent screen** (or **Google Auth Platform → Audience / Branding**):
    - Choose **External** user type.
-   - Enter an App Name (e.g., `gphotos-takeout-sync`) and your email.
+   - Enter an App Name (`PhotoUnbox`) and your email.
    - Under **Publishing status**, click **Publish App** (**Testing** → **In production**). Ignore prompts to submit for verification.
 4. Navigate to **APIs & Services → Credentials → Create Credentials → OAuth client ID**:
    - Application type: **Web application**
-   - Name: `gphotos-takeout-sync`
+   - Name: `PhotoUnbox`
    - **Authorized redirect URIs:** Add your Web UI callback URL, e.g.:
      ```text
-     https://photos-sync.example.com/oauth/callback
+     https://photounbox.example.com/oauth/callback
      ```
    - Copy the generated **Client ID** and **Client Secret**.
 
@@ -89,18 +104,18 @@ cp .env.example .env
 docker compose up -d
 ```
 
-> **Access control note:** The built-in Web UI has no internal login screen—protect it behind your reverse proxy's forward-auth middleware (e.g., Traefik + Authentik/Authelia) or keep it on your private LAN/tailnet.
+> **Access control note:** PhotoUnbox has no built-in login screen—protect it behind your reverse proxy's forward-auth middleware (e.g., Traefik `local-only,traefik-forward-auth`) or keep it on your private LAN/tailnet.
 
 ---
 
 ### Step 3: Connect Each Google Account in the Web UI
 
-1. Open `BASE_URL` (e.g., `https://photos-sync.example.com`) in your browser.
-2. Under **Google Accounts**, enter an account label (e.g., `josh`), keep the Drive folder as `Takeout` (or customize it), and click **Connect Google Account**.
-3. Sign in with Google (click **Advanced → Go to gphotos-takeout-sync (unsafe)** on the personal-app screen) and approve Drive access.
-4. Repeat for your spouse's account (they can open the same page on their own device and click **Connect Google Account**).
+1. Open `BASE_URL` (e.g., `https://photounbox.example.com`) in your browser.
+2. Under **Google Accounts**, enter an account label (e.g., `alice`), keep the Drive folder as `Takeout` (or customize it), and click **Connect Google**.
+3. Sign in with Google (click **Advanced → Go to PhotoUnbox (unsafe)** on the personal-app screen) and approve Drive access.
+4. Repeat for your spouse's account (they can open the same page on their own device and click **Connect Google**).
 
-Refresh tokens are saved directly in `/data/sync.db` and automatically refreshed on every run. If a token is ever revoked, the account shows a **Needs Re-auth** badge with a 1-click **Reconnect** button.
+Refresh tokens are saved directly in `/data/sync.db` and automatically refreshed on every run. If a token is ever revoked, the account shows a **Needs Re-auth** chip with a 1-click reconnect button.
 
 ---
 
@@ -122,21 +137,43 @@ Log in to [Google Takeout](https://takeout.google.com/) separately for **each** 
 
 ### Step 5: Dry-Run, Go Live & Review `/dupes_review/`
 
-1. Click **Run Dry-Run Now** in the Web UI header (or check **Runs & Logs**) to verify everything safely without modifying `/photos`, `/dupes_review`, or Drive.
+1. Click **Run Dry-Run** in the PhotoUnbox UI (or check **Runs & Logs**) to verify everything safely without modifying `/photos`, `/dupes_review`, or Drive.
 2. When satisfied, set `DRY_RUN=false` in your container environment (or click **Run Sync Now** for a one-off live run).
 3. After verifying imported files in `/photos`, optionally set `DELETE_FROM_DRIVE=true` so processed Takeout zips are deleted from Google Drive after zero-error batches.
-4. Open the **Dupes Review** tab in the Web UI to visually compare any quarantined lower-resolution duplicates side-by-side against the winning photo in `/photos`, then purge them with one click (their `raw_sha256` remains in `/data/sync.db` so future full exports continue skipping them).
+4. Open **Dupes Review** in the UI to visually compare quarantined lower-resolution duplicates side-by-side against the winning photo in `/photos`, zoom full-size, and purge with one click (their `raw_sha256` remains in `/data/sync.db` so future full exports continue skipping them).
 
 ---
 
 ## Local-Inbox Fallback Mode & CLI
 
-You can also drop Takeout `.zip` archives directly into `/staging/` (imported as `local`) or `/staging/<account_name>/` and trigger **Local-Only Dry-Run / Sync** in the Web UI, or run via CLI:
+Drop Takeout `.zip` archives directly into `/staging/` (imported as `local`) or `/staging/<account_name>/` and trigger **Local-Only Dry-Run** in the UI, or run via CLI:
 
 ```bash
-docker exec -it gphotos-takeout-sync gphotos-takeout-sync run --dry-run
-docker exec -it gphotos-takeout-sync gphotos-takeout-sync run --account josh --dry-run
-docker exec -it gphotos-takeout-sync gphotos-takeout-sync run --local-only
+docker exec -it photounbox photounbox run --dry-run
+docker exec -it photounbox photounbox run --account alice --dry-run
+docker exec -it photounbox photounbox run --local-only
+```
+
+---
+
+## Local Development & Playwright Testing
+
+Develop and visually test both backend and frontend locally with Docker (zero host Node or Python required):
+
+```bash
+# Start local dev backend (:8000) + Vite HMR frontend (:5173) with seeded demo data
+docker compose -f docker-compose.dev.yml up -d --build backend frontend
+
+# Run Playwright E2E suite & capture Light/Dark screenshots in frontend/screenshots/
+docker compose -f docker-compose.dev.yml --profile test run --rm playwright
+
+# Reset demo seed data
+docker compose -f docker-compose.dev.yml exec backend python /app/scripts/seed_dev_data.py --reset
+
+# Run Python pytest suite inside the container image
+docker build -t photounbox:test .
+docker run --rm -v "$(pwd)/tests:/app/tests:ro" --entrypoint sh photounbox:test \
+  -c "pip install -q pytest httpx && pytest -v /app/tests"
 ```
 
 ---
@@ -149,7 +186,7 @@ docker exec -it gphotos-takeout-sync gphotos-takeout-sync run --local-only
 |---|---|---|
 | `GOOGLE_CLIENT_ID` | *(empty)* | Google Cloud OAuth 2.0 Web Application Client ID. |
 | `GOOGLE_CLIENT_SECRET` | *(empty)* | Google Cloud OAuth 2.0 Web Application Client Secret. |
-| `BASE_URL` | `http://localhost:8080` | Public HTTPS URL of the Web UI (builds `<BASE_URL>/oauth/callback`). |
+| `BASE_URL` | `https://photounbox.example.com` | Public HTTPS URL of PhotoUnbox (builds `<BASE_URL>/oauth/callback`). |
 | `GOOGLE_DRIVE_SCOPE` | `https://www.googleapis.com/auth/drive` | OAuth scope (`drive` for optional Drive cleanup, or `drive.readonly`). |
 | `WEB_HOST` / `WEB_PORT` | `0.0.0.0` / `8080` | Built-in Web UI bind address and port. |
 | `SCHEDULE_CRON` | `0 3 * * *` | 5-field cron schedule (in container `TZ`). |
@@ -174,13 +211,3 @@ docker exec -it gphotos-takeout-sync gphotos-takeout-sync run --local-only
 | `/staging` | Temporary per-account download & extraction workspace (also serves as local zip inbox). |
 | `/photos` | Clean, viewer-agnostic `YYYY/MM/` output library. |
 | `/dupes_review` | Quarantine folder for lower-resolution perceptual duplicate losers. |
-
----
-
-## Running the Test Suite
-
-```bash
-docker build -t gphotos-takeout-sync:test .
-docker run --rm -v "$(pwd)/tests:/app/tests:ro" --entrypoint sh gphotos-takeout-sync:test \
-  -c "pip install -q pytest httpx && pytest -v /app/tests"
-```

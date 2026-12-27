@@ -10,8 +10,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from gphotos_takeout_sync.exif_writer import ExifToolWrapper
-from gphotos_takeout_sync.takeout_matcher import GpsCoordinates
+from photounbox.exif_writer import ExifToolWrapper
+from photounbox.takeout_matcher import GpsCoordinates
 
 from conftest import make_minimal_video, save_image
 

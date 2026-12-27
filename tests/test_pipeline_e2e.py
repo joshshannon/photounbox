@@ -8,19 +8,19 @@ from unittest.mock import patch
 
 import pytest
 
-from gphotos_takeout_sync.config import AppConfig
-from gphotos_takeout_sync.dedupe_db import AccountRecord, DedupeDB
-from gphotos_takeout_sync.drive_fetcher import (
+from photounbox.config import AppConfig
+from photounbox.dedupe_db import AccountRecord, DedupeDB
+from photounbox.drive_fetcher import (
     ExportBatch,
     GoogleDriveFetcher,
     RemoteZipFile,
     discover_local_inbox_batches,
 )
-from gphotos_takeout_sync.extractor import (
+from photounbox.extractor import (
     InsufficientDiskSpaceError,
     check_staging_disk_space,
 )
-from gphotos_takeout_sync.pipeline import SyncPipeline
+from photounbox.pipeline import SyncPipeline
 
 from conftest import make_takeout_json, save_image, write_zip
 
@@ -85,7 +85,7 @@ def test_incomplete_multipart_batch_is_deferred(tmp_path: Path) -> None:
 def test_insufficient_disk_space_fails_gracefully(tmp_path: Path) -> None:
     zpath = write_zip(tmp_path / "big.zip", {"data.bin": b"A" * 50_000})
     fake_usage = type("Usage", (), {"total": 1000, "used": 950, "free": 50})()
-    with patch("gphotos_takeout_sync.extractor.shutil.disk_usage", return_value=fake_usage):
+    with patch("photounbox.extractor.shutil.disk_usage", return_value=fake_usage):
         with pytest.raises(InsufficientDiskSpaceError, match="Insufficient disk space"):
             check_staging_disk_space([zpath], tmp_path)
 

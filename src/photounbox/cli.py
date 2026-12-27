@@ -1,4 +1,4 @@
-"""CLI entrypoint for gphotos-takeout-sync."""
+"""CLI entrypoint for PhotoUnbox."""
 
 from __future__ import annotations
 
@@ -22,8 +22,8 @@ logger = logging.getLogger(__name__)
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="gphotos-takeout-sync",
-        description="Multi-account, viewer-agnostic Google Photos Takeout sync container.",
+        prog="photounbox",
+        description="PhotoUnbox — Unbox, merge & deduplicate Google Photos Takeout archives.",
     )
     parser.add_argument(
         "--version",
@@ -82,7 +82,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     command = args.command or "run"
     logger.info(
-        "gphotos-takeout-sync v%s starting (mode=%s, dry_run=%s, delete_from_drive=%s, phash=%s, tz=%s)",
+        "PhotoUnbox v%s starting (mode=%s, dry_run=%s, delete_from_drive=%s, phash=%s, tz=%s)",
         __version__,
         command,
         config.dry_run,

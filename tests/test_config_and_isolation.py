@@ -8,21 +8,21 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from gphotos_takeout_sync.config import (
+from photounbox.config import (
     AppConfig,
     ConfigError,
     load_app_config,
 )
-from gphotos_takeout_sync.dedupe_db import AccountRecord, DedupeDB
-from gphotos_takeout_sync.drive_fetcher import (
+from photounbox.dedupe_db import AccountRecord, DedupeDB
+from photounbox.drive_fetcher import (
     DriveAuthError,
     ExportBatch,
     GoogleDriveFetcher,
     RemoteZipFile,
     parse_takeout_zip_name,
 )
-from gphotos_takeout_sync.pipeline import SyncPipeline
-from gphotos_takeout_sync.scheduler import next_cron_time, parse_cron
+from photounbox.pipeline import SyncPipeline
+from photounbox.scheduler import next_cron_time, parse_cron
 
 from conftest import make_takeout_json, save_image, write_zip
 
@@ -61,7 +61,7 @@ def test_load_app_config_env_parsing() -> None:
         {
             "GOOGLE_CLIENT_ID": "cid-123",
             "GOOGLE_CLIENT_SECRET": "sec-456",
-            "BASE_URL": "https://photos-sync.shannonhub.com/",
+            "BASE_URL": "https://photounbox.example.com/",
             "DRY_RUN": "true",
             "DELETE_FROM_DRIVE": "false",
             "ENABLE_PHASH_DEDUPE": "true",
@@ -73,7 +73,7 @@ def test_load_app_config_env_parsing() -> None:
         }
     )
     assert cfg.oauth_configured is True
-    assert cfg.oauth_redirect_uri == "https://photos-sync.shannonhub.com/oauth/callback"
+    assert cfg.oauth_redirect_uri == "https://photounbox.example.com/oauth/callback"
     assert cfg.dry_run is True
     assert cfg.delete_from_drive is False
     assert cfg.phash_threshold == 6
@@ -264,8 +264,8 @@ def test_google_drive_fetcher_folder_traversal_and_multipart_grouping(
 
     account = AccountRecord(
         id=1,
-        name="josh",
-        email="josh@example.com",
+        name="alice",
+        email="alice@example.com",
         drive_folder="Takeout",
         access_token="valid-token",
         refresh_token="refresh-tok",

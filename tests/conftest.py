@@ -13,7 +13,7 @@ from PIL import Image, ImageDraw
 import pillow_heif
 import pytest
 
-from gphotos_takeout_sync.config import AppConfig
+from photounbox.config import AppConfig
 
 pillow_heif.register_heif_opener()
 
@@ -171,7 +171,7 @@ def app_config(tmp_path: Path) -> AppConfig:
         dupes_review_dir=tmp_path / "dupes_review",
         google_client_id="test-client-id.apps.googleusercontent.com",
         google_client_secret="test-client-secret",
-        base_url="https://photos-sync.shannonhub.com",
+        base_url="https://photounbox.example.com",
         dry_run=False,
         delete_from_drive=False,
         enable_phash_dedupe=True,

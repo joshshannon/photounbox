@@ -1,0 +1,155 @@
+import { expect, test } from '@playwright/test'
+import fs from 'node:fs'
+import path from 'node:path'
+
+const SCREENSHOT_DIR = path.resolve(process.cwd(), 'screenshots')
+
+test.beforeAll(() => {
+  fs.mkdirSync(SCREENSHOT_DIR, { recursive: true })
+})
+
+test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
+  test('renders dashboard, switches Light/Dark/System themes, and captures screenshots', async ({
+    page,
+  }) => {
+    await page.goto('/')
+    await expect(page).toHaveTitle('PhotoUnbox')
+    await expect(page.getByTestId('brand-name')).toContainText('PhotoUnbox')
+    await expect(page.getByTestId('app-tagline')).toContainText(
+      'Unbox, merge & deduplicate Google Photos Takeout archives',
+    )
+    await expect(page.getByTestId('kpi-active-photos')).toBeVisible()
+    await expect(page.getByTestId('kpi-accounts-count')).toContainText('3')
+    await expect(page.getByTestId('kpi-quarantined')).toContainText('2')
+
+    // Switch to Dark mode and verify html[data-theme="dark"] + localStorage
+    await page.getByTestId('theme-switcher').click()
+    await page.getByTestId('theme-option-dark').click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+    expect(await page.evaluate(() => localStorage.getItem('photounbox-theme'))).toBe('dark')
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await page.waitForTimeout(250)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-01-dashboard-dark.png'),
+      fullPage: true,
+    })
+
+    // Switch to Light mode and verify persistence across reload
+    await page.getByTestId('theme-switcher').click()
+    await page.getByTestId('theme-option-light').click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+    expect(await page.evaluate(() => localStorage.getItem('photounbox-theme'))).toBe('light')
+    await page.reload()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+    await page.waitForTimeout(250)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-02-dashboard-light.png'),
+      fullPage: true,
+    })
+
+    // Switch back to System ('auto') and confirm stored
+    await page.getByTestId('theme-switcher').click()
+    await page.getByTestId('theme-option-auto').click()
+    expect(await page.evaluate(() => localStorage.getItem('photounbox-theme'))).toBe('auto')
+  })
+
+  test('navigates Accounts page, edits folder inline, and captures screenshots', async ({
+    page,
+  }) => {
+    await page.goto('/accounts')
+    await expect(page.getByTestId('accounts-table')).toContainText('alice@example.com')
+    await expect(page.getByTestId('accounts-table')).toContainText('Needs Re-auth')
+
+    // Dark screenshot
+    await page.getByTestId('theme-switcher').click()
+    await page.getByTestId('theme-option-dark').click()
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await page.waitForTimeout(250)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-03-accounts-dark.png'),
+      fullPage: true,
+    })
+
+    // Light screenshot
+    await page.getByTestId('theme-switcher').click()
+    await page.getByTestId('theme-option-light').click()
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await page.waitForTimeout(250)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-04-accounts-light.png'),
+      fullPage: true,
+    })
+
+    // Test inline folder edit + revert back so demo state stays clean
+    const folderInput = page.getByTestId('folder-input-alice').locator('input')
+    await folderInput.fill('Takeout/Photos2026')
+    await page.getByTestId('folder-save-alice').click()
+    await expect(page.getByTestId('app-snackbar')).toContainText(
+      "Updated Drive folder for 'alice'",
+    )
+
+    await folderInput.fill('Takeout')
+    await page.getByTestId('folder-save-alice').click()
+    await expect(folderInput).toHaveValue('Takeout')
+  })
+
+  test('navigates Runs & Logs page and triggers a local-only dry-run', async ({ page }) => {
+    await page.goto('/runs')
+    await expect(page.getByTestId('runs-table')).toBeVisible()
+    await expect(page.getByTestId('logs-terminal')).toContainText('PhotoUnbox')
+
+    await page.getByTestId('theme-switcher').click()
+    await page.getByTestId('theme-option-dark').click()
+    await page.waitForTimeout(250)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-05-runs-dark.png'),
+      fullPage: true,
+    })
+
+    await page.getByTestId('local-dry-run-btn').click()
+    await expect(page.getByTestId('app-snackbar')).toContainText('Dry-run started')
+  })
+
+  test('renders Dupes Review side-by-side HEIC/JPEG thumbnails and lightbox preview', async ({
+    page,
+  }) => {
+    await page.goto('/dupes')
+    const cards = page.locator('[data-testid^="dupe-card-"]')
+    await expect(cards).toHaveCount(2)
+
+    // Verify all rendered comparison images loaded with naturalWidth > 0
+    const imgs = page.locator('.v-img__img')
+    await expect(imgs).toHaveCount(4)
+    for (let i = 0; i < 4; i++) {
+      await expect
+        .poll(async () => imgs.nth(i).evaluate((el: HTMLImageElement) => el.naturalWidth))
+        .toBeGreaterThan(0)
+    }
+
+    // Dark mode screenshot
+    await page.getByTestId('theme-switcher').click()
+    await page.getByTestId('theme-option-dark').click()
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await page.waitForTimeout(250)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-06-dupes-dark.png'),
+      fullPage: true,
+    })
+
+    // Light mode screenshot
+    await page.getByTestId('theme-switcher').click()
+    await page.getByTestId('theme-option-light').click()
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await page.waitForTimeout(250)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-07-dupes-light.png'),
+      fullPage: true,
+    })
+
+    // Open full-size lightbox preview and close it cleanly
+    await page.locator('[data-testid^="dupe-winner-img-"]').first().click()
+    await expect(page.getByTestId('close-lightbox-btn')).toBeVisible()
+    await page.getByTestId('close-lightbox-btn').click()
+    await expect(page.getByTestId('close-lightbox-btn')).toBeHidden()
+  })
+})

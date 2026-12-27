@@ -5,7 +5,8 @@
 config/
 *.conf
 
-# Runtime data, staging, and media directories
+# Runtime & local dev data, staging, and media directories
+.dev-data/
 data/
 staging/
 photos/
@@ -20,6 +21,13 @@ dupes_review/
 *.sqlite3
 *.sqlite*
 *.zip
+
+# Frontend & Playwright artifacts
+frontend/node_modules/
+frontend/dist/
+frontend/playwright-report/
+frontend/test-results/
+frontend/screenshots/
 
 # Python artifacts
 __pycache__/

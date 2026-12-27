@@ -1,0 +1,215 @@
+export interface ActiveRunInfo {
+  run_id: number | null
+  trigger: string
+  dry_run: boolean
+  account_filter: string | null
+  local_only: boolean
+  started_at: string
+}
+
+export interface LibraryStats {
+  active: number
+  quarantined: number
+  purged: number
+  total: number
+}
+
+export interface AppConfigSummary {
+  oauth_configured: boolean
+  oauth_redirect_uri: string
+  base_url: string
+  google_drive_scope: string
+  schedule_cron: string
+  dry_run_default: boolean
+  delete_from_drive: boolean
+  enable_phash_dedupe: boolean
+  phash_threshold: number
+  phash_window_hours: number
+  tz: string
+}
+
+export interface StatusResponse {
+  version: string
+  running: boolean
+  active_run: ActiveRunInfo | null
+  next_scheduled_run: string | null
+  library: LibraryStats
+  accounts_count: number
+  config: AppConfigSummary
+  logs: string[]
+}
+
+export interface AccountItem {
+  id: number
+  name: string
+  email: string | null
+  drive_folder: string
+  enabled: boolean
+  status: 'healthy' | 'needs_reauth' | 'error' | string
+  last_error: string | null
+  last_sync_at: string | null
+  token_expiry: string | null
+  scopes: string[]
+  created_at: string | null
+  updated_at: string | null
+}
+
+export interface RunSummaryMetrics {
+  accounts_count?: number
+  batches_processed?: number
+  total_files?: number
+  new_imported?: number
+  metadata_merged?: number
+  gps_written?: number
+  exact_dupes_skipped_same_account?: number
+  exact_dupes_skipped_cross_account?: number
+  phash_dupes_quarantined?: number
+  phash_upgrades_replaced?: number
+  errors?: number
+  unmatched_json?: number
+}
+
+export interface SyncRunItem {
+  id: number
+  trigger: string
+  dry_run: boolean
+  account_filter: string | null
+  local_only: boolean
+  status: string
+  started_at: string
+  finished_at: string | null
+  summary: RunSummaryMetrics
+  error_message: string | null
+}
+
+export interface MediaSummaryItem {
+  id: number
+  original_filename: string
+  dest_path: string
+  filename: string
+  exists: boolean
+  width: number | null
+  height: number | null
+  file_size: number
+  has_gps: boolean
+  has_description: boolean
+  capture_date: string | null
+  source_account: string
+  export_batch_id: string
+  processed_at: string
+  status: string
+  hamming_distance: number | null
+  thumb_url: string | null
+}
+
+export interface DupePairItem {
+  loser: MediaSummaryItem
+  winner: MediaSummaryItem | null
+  hamming_distance: number | null
+}
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const resp = await fetch(url, {
+    headers: { 'Content-Type': 'application/json' },
+    ...init,
+  })
+  const data = await resp.json().catch(() => ({}))
+  if (!resp.ok) {
+    const detail = typeof data?.detail === 'string' ? data.detail : `HTTP ${resp.status}`
+    throw new Error(detail)
+  }
+  return data as T
+}
+
+export const api = {
+  getStatus(logLines = 150): Promise<StatusResponse> {
+    return request<StatusResponse>(`/api/status?log_lines=${logLines}`)
+  },
+
+  getAccounts(): Promise<{ accounts: AccountItem[] }> {
+    return request<{ accounts: AccountItem[] }>('/api/accounts')
+  },
+
+  startOAuth(payload: {
+    name: string
+    drive_folder: string
+    reconnect_account_id?: number | null
+  }): Promise<{ auth_url: string }> {
+    return request<{ auth_url: string }>('/api/accounts/oauth/start', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  },
+
+  patchAccount(
+    id: number,
+    payload: { drive_folder?: string; enabled?: boolean },
+  ): Promise<{ account: AccountItem }> {
+    return request<{ account: AccountItem }>(`/api/accounts/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    })
+  },
+
+  deleteAccount(id: number): Promise<{ deleted: boolean }> {
+    return request<{ deleted: boolean }>(`/api/accounts/${id}`, {
+      method: 'DELETE',
+    })
+  },
+
+  triggerSync(payload: {
+    dry_run?: boolean | null
+    account?: string | null
+    local_only?: boolean
+  }): Promise<{ started: boolean; dry_run: boolean }> {
+    return request<{ started: boolean; dry_run: boolean }>('/api/sync/run', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  },
+
+  getRuns(limit = 30): Promise<{ runs: SyncRunItem[] }> {
+    return request<{ runs: SyncRunItem[] }>(`/api/runs?limit=${limit}`)
+  },
+
+  getDupes(): Promise<{ count: number; dupes: DupePairItem[] }> {
+    return request<{ count: number; dupes: DupePairItem[] }>('/api/dupes')
+  },
+
+  purgeDupe(id: number): Promise<{ purged: boolean; id: number }> {
+    return request<{ purged: boolean; id: number }>(`/api/dupes/${id}/purge`, {
+      method: 'POST',
+    })
+  },
+
+  purgeAllDupes(): Promise<{ purged_count: number }> {
+    return request<{ purged_count: number }>('/api/dupes/purge-all', {
+      method: 'POST',
+    })
+  },
+}
+
+export function formatBytes(bytes: number | null | undefined): string {
+  if (bytes == null || Number.isNaN(bytes)) return '—'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let v = Number(bytes)
+  let i = 0
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024
+    i += 1
+  }
+  return `${v.toFixed(i === 0 ? 0 : 1)} ${units[i]}`
+}
+
+export function formatDateTime(iso: string | null | undefined): string {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  return d.toLocaleString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}

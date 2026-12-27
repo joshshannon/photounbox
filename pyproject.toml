@@ -3,9 +3,9 @@ requires = ["setuptools>=69.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "gphotos-takeout-sync"
+name = "photounbox"
 version = "0.2.0"
-description = "Multi-account, viewer-agnostic Google Photos Takeout sync, metadata merger, deduplicator, and Web UI"
+description = "PhotoUnbox — Unbox, merge & deduplicate Google Photos Takeout archives"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -26,13 +26,13 @@ dev = [
 ]
 
 [project.scripts]
-gphotos-takeout-sync = "gphotos_takeout_sync.cli:main"
+photounbox = "photounbox.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-gphotos_takeout_sync = ["static/*"]
+photounbox = ["static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

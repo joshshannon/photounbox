@@ -8,10 +8,10 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from gphotos_takeout_sync.config import AppConfig
-from gphotos_takeout_sync.dedupe_db import DedupeDB
-from gphotos_takeout_sync.exif_writer import ExifToolWrapper
-from gphotos_takeout_sync.pipeline import SyncPipeline
+from photounbox.config import AppConfig
+from photounbox.dedupe_db import DedupeDB
+from photounbox.exif_writer import ExifToolWrapper
+from photounbox.pipeline import SyncPipeline
 
 from conftest import make_minimal_video, make_takeout_json, save_image, write_zip
 

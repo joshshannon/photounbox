@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from io import BytesIO
 import logging
+import os
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps
 from pydantic import BaseModel
 
@@ -24,6 +26,20 @@ from .phash_matcher import ensure_heif_registered
 logger = logging.getLogger(__name__)
 
 STATIC_INDEX = Path(__file__).parent / "static" / "index.html"
+
+
+def _resolve_frontend_dist() -> Optional[Path]:
+    """Locate the built Vue/Vite/Quasar SPA dist directory if present."""
+    candidates: list[Path] = []
+    env_dir = os.environ.get("FRONTEND_DIST_DIR", "").strip()
+    if env_dir:
+        candidates.append(Path(env_dir))
+    candidates.append(Path("/app/frontend_dist"))
+    candidates.append(Path(__file__).resolve().parents[2] / "frontend" / "dist")
+    for cand in candidates:
+        if (cand / "index.html").is_file():
+            return cand
+    return None
 
 
 class OAuthStartRequest(BaseModel):
@@ -83,7 +99,7 @@ def create_web_app(
     oauth_manager: Optional[GoogleOAuthManager] = None,
 ) -> FastAPI:
     """Create the FastAPI application backing the homelab Web UI."""
-    app = FastAPI(title="gphotos-takeout-sync", version=__version__)
+    app = FastAPI(title="PhotoUnbox", version=__version__)
     oauth = oauth_manager or GoogleOAuthManager(config)
 
     # Ensure DB exists so UI endpoints always have a valid schema
@@ -95,11 +111,24 @@ def create_web_app(
     def healthz() -> dict[str, Any]:
         return {"ok": True, "version": __version__}
 
+    frontend_dist = _resolve_frontend_dist()
+    if frontend_dist is not None and (frontend_dist / "assets").is_dir():
+        app.mount(
+            "/assets",
+            StaticFiles(directory=str(frontend_dist / "assets")),
+            name="frontend-assets",
+        )
+
+    def _serve_spa_index() -> Response:
+        if frontend_dist is not None and (frontend_dist / "index.html").is_file():
+            return FileResponse(str(frontend_dist / "index.html"))
+        if STATIC_INDEX.exists():
+            return HTMLResponse(STATIC_INDEX.read_text(encoding="utf-8"))
+        return HTMLResponse("<h1>PhotoUnbox</h1><p>UI asset missing.</p>", status_code=500)
+
     @app.get("/", response_class=HTMLResponse)
-    def index() -> HTMLResponse:
-        if not STATIC_INDEX.exists():
-            return HTMLResponse("<h1>gphotos-takeout-sync</h1><p>UI asset missing.</p>", status_code=500)
-        return HTMLResponse(STATIC_INDEX.read_text(encoding="utf-8"))
+    def index() -> Response:
+        return _serve_spa_index()
 
     @app.get("/api/status")
     def api_status(log_lines: int = Query(default=120, ge=0, le=400)) -> dict[str, Any]:
@@ -345,5 +374,16 @@ def create_web_app(
                 if loser.id is not None and _purge_single_record(db, loser.id):
                     count += 1
         return {"purged_count": count}
+
+    # SPA history-mode catch-all (must be registered LAST after all /api and /oauth routes)
+    @app.get("/{full_path:path}")
+    def spa_fallback(full_path: str) -> Response:
+        if full_path.startswith(("api/", "oauth/")) or full_path in {"api", "oauth"}:
+            raise HTTPException(status_code=404, detail="Not found")
+        if frontend_dist is not None:
+            candidate = (frontend_dist / full_path).resolve()
+            if _is_within(candidate, frontend_dist) and candidate.is_file():
+                return FileResponse(str(candidate))
+        return _serve_spa_index()
 
     return app

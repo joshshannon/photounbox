@@ -1,0 +1,79 @@
+# PhotoUnbox local development & Playwright E2E environment (zero host Node/Python required)
+# Start dev servers:
+#   docker compose -f docker-compose.dev.yml up -d backend frontend
+#   -> Open http://localhost:5173 (Vite HMR + API proxy to FastAPI backend on :8000)
+#
+# Run Playwright E2E tests + capture screenshots:
+#   docker compose -f docker-compose.dev.yml --profile test run --rm playwright
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: photounbox-dev-backend
+    ports:
+      - "8000:8000"
+    environment:
+      PYTHONPATH: /app/src
+      DATA_DIR: /data
+      STAGING_DIR: /staging
+      PHOTOS_DIR: /photos
+      DUPES_REVIEW_DIR: /dupes_review
+      WEB_HOST: 0.0.0.0
+      WEB_PORT: "8000"
+      GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-demo-client-id.apps.googleusercontent.com}"
+      GOOGLE_CLIENT_SECRET: "${GOOGLE_CLIENT_SECRET:-demo-client-secret}"
+      BASE_URL: "${BASE_URL:-http://localhost:5173}"
+      SCHEDULE_CRON: "0 3 * * *"
+      DRY_RUN: "true"
+      DELETE_FROM_DRIVE: "false"
+      TZ: "America/New_York"
+      LOG_LEVEL: "INFO"
+    volumes:
+      - ./src:/app/src
+      - ./scripts:/app/scripts:ro
+      - ./.dev-data/data:/data
+      - ./.dev-data/staging:/staging
+      - ./.dev-data/photos:/photos
+      - ./.dev-data/dupes_review:/dupes_review
+    entrypoint: ["sh", "-c"]
+    command:
+      - "python /app/scripts/seed_dev_data.py && photounbox daemon"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  frontend:
+    image: node:26-slim
+    container_name: photounbox-dev-frontend
+    working_dir: /frontend
+    ports:
+      - "5173:5173"
+    environment:
+      VITE_API_TARGET: http://backend:8000
+    volumes:
+      - ./frontend:/frontend
+      - frontend_node_modules:/frontend/node_modules
+    depends_on:
+      backend:
+        condition: service_healthy
+    command: ["sh", "-c", "npm install && npm run dev"]
+
+  playwright:
+    profiles: ["test"]
+    image: mcr.microsoft.com/playwright:v1.66.1-noble
+    working_dir: /frontend
+    environment:
+      PLAYWRIGHT_BASE_URL: http://frontend:5173
+    volumes:
+      - ./frontend:/frontend
+      - frontend_node_modules:/frontend/node_modules
+    depends_on:
+      - frontend
+    command: ["npx", "playwright", "test"]
+
+volumes:
+  frontend_node_modules:
