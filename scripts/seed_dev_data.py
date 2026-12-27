@@ -410,6 +410,33 @@ def seed_dev_environment(
             },
         )
 
+        # Backdate seeded run timestamps so durations & chronological ordering look realistic
+        db._conn.execute(
+            "UPDATE sync_runs SET started_at = ?, finished_at = ? WHERE id = ?",
+            (
+                (now - timedelta(days=2, hours=5)).isoformat(),
+                (now - timedelta(days=2, hours=5) + timedelta(minutes=2, seconds=14)).isoformat(),
+                r1,
+            ),
+        )
+        db._conn.execute(
+            "UPDATE sync_runs SET started_at = ?, finished_at = ? WHERE id = ?",
+            (
+                (now - timedelta(days=1, hours=3)).isoformat(),
+                (now - timedelta(days=1, hours=3) + timedelta(seconds=18)).isoformat(),
+                r2,
+            ),
+        )
+        db._conn.execute(
+            "UPDATE sync_runs SET started_at = ?, finished_at = ? WHERE id = ?",
+            (
+                (now - timedelta(hours=4)).isoformat(),
+                (now - timedelta(hours=4) + timedelta(seconds=42)).isoformat(),
+                r3,
+            ),
+        )
+        db._conn.commit()
+
         # 4. Sample per-run log files under /data/logs/
         logs_dir = data_dir / "logs"
         logs_dir.mkdir(parents=True, exist_ok=True)

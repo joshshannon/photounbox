@@ -367,3 +367,51 @@ export function formatDateTime(iso: string | null | undefined): string {
     minute: '2-digit',
   })
 }
+
+export function formatDuration(
+  startedAt: string | null | undefined,
+  finishedAt: string | null | undefined,
+  nowMs?: number,
+): string {
+  if (!startedAt) return '—'
+  const startMs = Date.parse(startedAt)
+  if (Number.isNaN(startMs)) return '—'
+
+  let endMs: number
+  if (finishedAt) {
+    endMs = Date.parse(finishedAt)
+    if (Number.isNaN(endMs)) return '—'
+  } else if (nowMs !== undefined) {
+    endMs = nowMs
+  } else {
+    return '—'
+  }
+
+  const diffMs = Math.max(0, endMs - startMs)
+  if (finishedAt && diffMs < 1000) {
+    return '<1s'
+  }
+  const totalSeconds = Math.floor(diffMs / 1000)
+  if (totalSeconds < 60) {
+    return `${totalSeconds}s`
+  }
+  const hours = Math.floor(totalSeconds / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+  const seconds = totalSeconds % 60
+  if (hours > 0) {
+    return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`
+  }
+  return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`
+}
+
+export function formatVisualDupesSummary(
+  summary: RunSummaryMetrics | null | undefined,
+): string {
+  const review = summary?.phash_dupes_quarantined ?? 0
+  const upgraded = summary?.phash_upgrades_replaced ?? 0
+  if (review === 0 && upgraded === 0) return '0 visual'
+  const parts: string[] = []
+  if (review > 0) parts.push(`${review} review`)
+  if (upgraded > 0) parts.push(`${upgraded} upgraded`)
+  return parts.join(' · ')
+}

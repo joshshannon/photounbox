@@ -71,54 +71,62 @@
         data-testid="runs-table"
       >
         <template #item.started_at="{ item }">
-          <span class="text-no-wrap">{{ formatDateTime(item.started_at) }}</span>
-        </template>
-
-        <template #item.mode="{ item }">
-          <div class="d-flex align-center flex-wrap ga-1 py-1">
-            <v-chip size="x-small" variant="tonal">{{ item.trigger }}</v-chip>
-            <v-chip v-if="item.dry_run" size="x-small" color="info" variant="tonal">DRY-RUN</v-chip>
-            <v-chip v-if="item.local_only" size="x-small" color="secondary" variant="tonal">LOCAL</v-chip>
-            <v-chip v-if="item.account_filter" size="x-small" color="accent" variant="tonal">
-              {{ item.account_filter }}
-            </v-chip>
+          <div class="py-2">
+            <div class="font-weight-medium text-no-wrap">{{ formatDateTime(item.started_at) }}</div>
+            <div class="d-flex align-center flex-wrap ga-1 mt-1">
+              <v-chip size="x-small" variant="tonal">{{ item.trigger }}</v-chip>
+              <v-chip v-if="item.dry_run" size="x-small" color="info" variant="tonal">DRY-RUN</v-chip>
+              <v-chip v-if="item.local_only" size="x-small" color="secondary" variant="tonal">LOCAL</v-chip>
+              <v-chip v-if="item.account_filter" size="x-small" color="accent" variant="tonal">
+                {{ item.account_filter }}
+              </v-chip>
+            </div>
           </div>
         </template>
 
         <template #item.status="{ item }">
-          <div class="d-flex align-center ga-2 py-1">
-            <v-chip
-              size="small"
-              variant="tonal"
-              :color="
-                item.status === 'completed'
-                  ? 'success'
-                  : item.status === 'running'
-                    ? 'warning'
-                    : item.status === 'cancelled' || item.status === 'interrupted'
-                      ? 'secondary'
-                      : 'error'
-              "
+          <div class="py-2">
+            <div class="d-flex align-center ga-2">
+              <v-chip
+                size="small"
+                variant="tonal"
+                :color="
+                  item.status === 'completed'
+                    ? 'success'
+                    : item.status === 'running'
+                      ? 'warning'
+                      : item.status === 'cancelled' || item.status === 'interrupted'
+                        ? 'secondary'
+                        : 'error'
+                "
+              >
+                {{ item.status }}
+                <v-tooltip v-if="item.error_message" activator="parent" location="top">
+                  {{ item.error_message }}
+                </v-tooltip>
+              </v-chip>
+              <v-btn
+                v-if="item.status === 'running'"
+                size="x-small"
+                variant="tonal"
+                color="error"
+                prepend-icon="mdi-stop"
+                :disabled="
+                  status?.active_run?.run_id === item.id && Boolean(status?.active_run?.cancelling)
+                "
+                :data-testid="`stop-run-btn-${item.id}`"
+                @click="cancelSync(item.id)"
+              >
+                Stop
+              </v-btn>
+            </div>
+            <div
+              class="text-caption text-medium-emphasis d-flex align-center ga-1 mt-1"
+              :data-testid="`run-duration-${item.id}`"
             >
-              {{ item.status }}
-              <v-tooltip v-if="item.error_message" activator="parent" location="top">
-                {{ item.error_message }}
-              </v-tooltip>
-            </v-chip>
-            <v-btn
-              v-if="item.status === 'running'"
-              size="x-small"
-              variant="tonal"
-              color="error"
-              prepend-icon="mdi-stop"
-              :disabled="
-                status?.active_run?.run_id === item.id && Boolean(status?.active_run?.cancelling)
-              "
-              :data-testid="`stop-run-btn-${item.id}`"
-              @click="cancelSync(item.id)"
-            >
-              Stop
-            </v-btn>
+              <v-icon icon="mdi-timer-outline" size="13" />
+              <span>{{ runDurationLabel(item) }}</span>
+            </div>
           </div>
         </template>
 
@@ -126,16 +134,20 @@
           <strong>{{ item.summary?.new_imported ?? '—' }}</strong>
         </template>
 
-        <template #item.dupes="{ item }">
-          {{
-            (item.summary?.exact_dupes_skipped_same_account ?? 0) +
-            (item.summary?.exact_dupes_skipped_cross_account ?? 0)
-          }}
-        </template>
-
-        <template #item.phash="{ item }">
-          {{ item.summary?.phash_dupes_quarantined ?? 0 }} /
-          {{ item.summary?.phash_upgrades_replaced ?? 0 }}
+        <template #item.duplicates="{ item }">
+          <div class="py-2 text-right">
+            <div class="font-weight-medium text-no-wrap">
+              {{ exactDupesCount(item) }} exact
+            </div>
+            <div class="text-caption text-medium-emphasis text-no-wrap">
+              {{ formatVisualDupesSummary(item.summary) }}
+            </div>
+            <v-tooltip activator="parent" location="top">
+              Exact skipped: {{ exactDupesCount(item) }} · Visual quarantined for review:
+              {{ item.summary?.phash_dupes_quarantined ?? 0 }} · Higher-res upgrades:
+              {{ item.summary?.phash_upgrades_replaced ?? 0 }}
+            </v-tooltip>
+          </div>
         </template>
 
         <template #item.errors="{ item }">
@@ -210,6 +222,9 @@
               "
             >
               {{ selectedRun.status }}
+            </v-chip>
+            <v-chip v-if="selectedRun" size="x-small" variant="tonal" prepend-icon="mdi-timer-outline">
+              {{ runDurationLabel(selectedRun) }}
             </v-chip>
             <v-chip v-if="runLogsData" size="x-small" variant="tonal">
               {{ formatBytes(runLogsData.size_bytes) }}
@@ -341,6 +356,8 @@ import {
   api,
   formatBytes,
   formatDateTime,
+  formatDuration,
+  formatVisualDupesSummary,
   type RunLogsResponse,
   type SyncRunItem,
 } from '../api/client'
@@ -352,6 +369,9 @@ const { notify } = useNotifications()
 const logsEl = ref<HTMLElement | null>(null)
 const runLogsEl = ref<HTMLElement | null>(null)
 
+const nowTick = ref(Date.now())
+let durationTickTimer: number | null = null
+
 const runLogsDialogOpen = ref(false)
 const selectedRun = ref<SyncRunItem | null>(null)
 const runLogsData = ref<RunLogsResponse | null>(null)
@@ -359,6 +379,43 @@ const runLogsLoading = ref(false)
 const runLogSearch = ref('')
 const runLogLevel = ref<'all' | 'warn' | 'error'>('all')
 let runLogPollTimer: number | null = null
+
+const hasRunningItem = computed(
+  () => Boolean(status.value?.running) || runs.value.some((r) => r.status === 'running'),
+)
+
+watch(
+  hasRunningItem,
+  (isRunning) => {
+    if (isRunning && durationTickTimer === null) {
+      nowTick.value = Date.now()
+      durationTickTimer = window.setInterval(() => {
+        if (!document.hidden) {
+          nowTick.value = Date.now()
+        }
+      }, 1000)
+    } else if (!isRunning && durationTickTimer !== null) {
+      window.clearInterval(durationTickTimer)
+      durationTickTimer = null
+    }
+  },
+  { immediate: true },
+)
+
+function exactDupesCount(run: SyncRunItem): number {
+  return (
+    (run.summary?.exact_dupes_skipped_same_account ?? 0) +
+    (run.summary?.exact_dupes_skipped_cross_account ?? 0)
+  )
+}
+
+function runDurationLabel(run: SyncRunItem): string {
+  return formatDuration(
+    run.started_at,
+    run.finished_at,
+    run.status === 'running' ? nowTick.value : undefined,
+  )
+}
 
 const logText = computed(() => {
   const lines = status.value?.logs ?? []
@@ -412,15 +469,17 @@ watch(runLogsDialogOpen, (isOpen) => {
 
 onUnmounted(() => {
   stopRunLogPolling()
+  if (durationTickTimer !== null) {
+    window.clearInterval(durationTickTimer)
+    durationTickTimer = null
+  }
 })
 
 const headers = [
-  { title: 'Started', key: 'started_at', sortable: true },
-  { title: 'Mode', key: 'mode', sortable: false },
+  { title: 'Run', key: 'started_at', sortable: true },
   { title: 'Status', key: 'status', sortable: true },
   { title: 'Imported', key: 'imported', align: 'end' as const, sortable: false },
-  { title: 'Exact Dupes', key: 'dupes', align: 'end' as const, sortable: false },
-  { title: 'pHash Q / Up', key: 'phash', align: 'end' as const, sortable: false },
+  { title: 'Duplicates', key: 'duplicates', align: 'end' as const, sortable: false },
   { title: 'Errors', key: 'errors', align: 'end' as const, sortable: false },
   { title: 'Logs', key: 'logs', align: 'end' as const, sortable: false },
 ]

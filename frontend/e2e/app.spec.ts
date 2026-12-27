@@ -131,6 +131,9 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await page.goto('/runs')
     await expect(page).toHaveTitle('PhotoUnbox - Runs & Logs')
     await expect(page.getByTestId('runs-table')).toBeVisible()
+    await expect(page.getByTestId('runs-table')).toContainText('2m 14s')
+    await expect(page.getByTestId('runs-table')).toContainText('51 exact')
+    await expect(page.getByTestId('runs-table')).toContainText('2 review · 1 upgraded')
     await expect(page.getByTestId('logs-terminal')).toContainText('PhotoUnbox')
 
     await page.getByTestId('theme-switcher').click()

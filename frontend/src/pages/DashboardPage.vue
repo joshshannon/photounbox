@@ -237,14 +237,13 @@
                 <v-chip v-if="run.local_only" size="x-small" color="secondary" variant="tonal">LOCAL</v-chip>
               </v-list-item-title>
               <v-list-item-subtitle>
-                Imported: <strong>{{ run.summary.new_imported ?? 0 }}</strong> · Exact dupes:
+                <span>{{ runDurationLabel(run) }}</span>
+                · Imported: <strong>{{ run.summary.new_imported ?? 0 }}</strong> · Exact:
                 {{
                   (run.summary.exact_dupes_skipped_same_account ?? 0) +
                   (run.summary.exact_dupes_skipped_cross_account ?? 0)
                 }}
-                · pHash Q/Up: {{ run.summary.phash_dupes_quarantined ?? 0 }}/{{
-                  run.summary.phash_upgrades_replaced ?? 0
-                }}
+                · {{ formatVisualDupesSummary(run.summary) }}
               </v-list-item-subtitle>
 
               <template #append>
@@ -278,13 +277,58 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { formatDateTime } from '../api/client'
+import {
+  formatDateTime,
+  formatDuration,
+  formatVisualDupesSummary,
+  type SyncRunItem,
+} from '../api/client'
 import { useAppState } from '../composables/useAppState'
 
 const router = useRouter()
 const { status, accounts, runs, triggerSync, cancelSync } = useAppState()
+
+const nowTick = ref(Date.now())
+let durationTickTimer: number | null = null
+
+const hasRunningItem = computed(
+  () => Boolean(status.value?.running) || runs.value.some((r) => r.status === 'running'),
+)
+
+watch(
+  hasRunningItem,
+  (isRunning) => {
+    if (isRunning && durationTickTimer === null) {
+      nowTick.value = Date.now()
+      durationTickTimer = window.setInterval(() => {
+        if (!document.hidden) {
+          nowTick.value = Date.now()
+        }
+      }, 1000)
+    } else if (!isRunning && durationTickTimer !== null) {
+      window.clearInterval(durationTickTimer)
+      durationTickTimer = null
+    }
+  },
+  { immediate: true },
+)
+
+onUnmounted(() => {
+  if (durationTickTimer !== null) {
+    window.clearInterval(durationTickTimer)
+    durationTickTimer = null
+  }
+})
+
+function runDurationLabel(run: SyncRunItem): string {
+  return formatDuration(
+    run.started_at,
+    run.finished_at,
+    run.status === 'running' ? nowTick.value : undefined,
+  )
+}
 
 const healthyAccountsCount = computed(
   () => accounts.value.filter((a) => a.status === 'healthy').length,
