@@ -21,8 +21,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
       - name: Build production image for CI testing
-        run: docker build -t photounbox:ci .
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: photounbox:ci
+          cache-from: |
+            type=gha,scope=ci-amd64
+            type=gha,scope=publish-multiarch
+          cache-to: type=gha,scope=ci-amd64,mode=max
 
       - name: Run Python pytest suite inside container
         run: |
@@ -114,5 +125,7 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: |
+            type=gha,scope=publish-multiarch
+            type=gha,scope=ci-amd64
+          cache-to: type=gha,scope=publish-multiarch,mode=max

@@ -1,5 +1,5 @@
-# Stage 1: Build Vue 3 + Vite + Vuetify 4 (Material Design 3) SPA
-FROM node:26-slim AS frontend-builder
+# Stage 1: Build Vue 3 + Vite + Vuetify 4 (Material Design 3) SPA once on native build host
+FROM --platform=$BUILDPLATFORM node:26-slim AS frontend-builder
 
 WORKDIR /frontend
 
@@ -27,12 +27,19 @@ RUN apt-get update \
 
 WORKDIR /app
 
-COPY pyproject.toml README.md* ./
-COPY src/ ./src/
-COPY --from=frontend-builder /frontend/dist /app/frontend_dist
+# Install third-party Python dependencies in a cached layer before copying app source/frontend
+COPY pyproject.toml ./
+RUN python -c "import pathlib, tomllib; deps = tomllib.loads(pathlib.Path('pyproject.toml').read_text())['project']['dependencies']; pathlib.Path('/tmp/requirements.txt').write_text('\n'.join(deps) + '\n')" \
+    && pip install setuptools -r /tmp/requirements.txt \
+    && rm -f /tmp/requirements.txt
 
-RUN pip install --upgrade pip \
-    && pip install .
+# Install photounbox itself without re-resolving deps or creating a build-isolation venv
+COPY README.md* ./
+COPY src/ ./src/
+RUN pip install --no-deps --no-build-isolation .
+
+# Copy static SPA last so frontend-only edits never invalidate Python layers
+COPY --from=frontend-builder /frontend/dist /app/frontend_dist
 
 # Standard mount points (accounts & OAuth tokens live in /data/sync.db)
 RUN mkdir -p /data /staging /photos /dupes_review
