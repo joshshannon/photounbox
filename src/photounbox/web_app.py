@@ -147,10 +147,11 @@ def create_web_app(
     app = FastAPI(title="PhotoUnbox", version=__version__)
     oauth = oauth_manager or GoogleOAuthManager(config)
 
-    # Ensure DB exists so UI endpoints always have a valid schema
+    # Ensure DB exists and mark any orphaned 'running' runs from prior container restarts
     config.data_dir.mkdir(parents=True, exist_ok=True)
     with DedupeDB(config.db_path):
         pass
+    coordinator.reconcile_stale_runs()
 
     @app.get("/healthz")
     def healthz() -> dict[str, Any]:
@@ -192,6 +193,7 @@ def create_web_app(
                     "account_filter": active.account_filter,
                     "local_only": active.local_only,
                     "started_at": active.started_at,
+                    "cancelling": active.cancelling,
                 }
                 if active
                 else None
@@ -330,6 +332,20 @@ def create_web_app(
             "account": payload.account,
             "local_only": payload.local_only,
         }
+
+    @app.post("/api/sync/cancel")
+    def cancel_sync() -> dict[str, Any]:
+        result = coordinator.request_cancel()
+        if not result["cancelling"] and not result["stale_cleared"]:
+            raise HTTPException(status_code=409, detail="No running sync to cancel")
+        return result
+
+    @app.post("/api/runs/{run_id}/cancel")
+    def cancel_run_by_id(run_id: int) -> dict[str, Any]:
+        result = coordinator.request_cancel(run_id=run_id)
+        if not result["cancelling"] and not result["stale_cleared"]:
+            raise HTTPException(status_code=404, detail="Running sync run not found")
+        return result
 
     @app.get("/api/runs")
     def list_runs(limit: int = Query(default=25, ge=1, le=100)) -> dict[str, Any]:

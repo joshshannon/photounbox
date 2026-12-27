@@ -532,3 +532,87 @@ def test_web_ui_manual_sync_trigger_and_run_history(app_config: AppConfig, tmp_p
     assert len(runs) == 1
     assert runs[0]["status"] == "completed"
     assert runs[0]["summary"]["new_imported"] == 1
+
+
+def test_web_ui_reconciles_stale_running_runs_and_supports_cancel(app_config: AppConfig) -> None:
+    """Verify startup reconciles orphaned 'running' runs and /api/runs/{id}/cancel + /api/sync/cancel work."""
+    # Seed an orphaned 'running' row simulating a container restart mid-run
+    with DedupeDB(app_config.db_path) as db:
+        orphaned_id = db.start_sync_run(trigger="manual", dry_run=True, local_only=True)
+
+    coordinator = SyncCoordinator(app_config)
+    app = create_web_app(app_config, coordinator)
+    client = TestClient(app)
+
+    # Startup reconciled orphaned run -> 'interrupted'
+    runs = client.get("/api/runs").json()["runs"]
+    assert len(runs) == 1
+    assert runs[0]["id"] == orphaned_id
+    assert runs[0]["status"] == "interrupted"
+    assert runs[0]["finished_at"] is not None
+
+    # No active or stale run -> /api/sync/cancel returns 409
+    assert client.post("/api/sync/cancel").status_code == 409
+
+    # Insert another stuck 'running' row and clear it via per-run cancel endpoint
+    with DedupeDB(app_config.db_path) as db:
+        stale_id = db.start_sync_run(trigger="manual", dry_run=True, local_only=True)
+
+    cancel_resp = client.post(f"/api/runs/{stale_id}/cancel")
+    assert cancel_resp.status_code == 200
+    assert cancel_resp.json()["stale_cleared"] == 1
+
+    runs_after = client.get("/api/runs").json()["runs"]
+    by_id = {r["id"]: r for r in runs_after}
+    assert by_id[stale_id]["status"] == "cancelled"
+    assert by_id[stale_id]["finished_at"] is not None
+
+    # Verify cooperative cancellation of an actively blocked run
+    import threading
+    from photounbox.drive_fetcher import GoogleDriveFetcher
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    class _SlowFetcher(GoogleDriveFetcher):
+        def list_batches(self, account, *, db=None):  # type: ignore[override]
+            entered.set()
+            release.wait(timeout=5.0)
+            return []
+
+    with DedupeDB(app_config.db_path) as db:
+        db.upsert_account(
+            name="alice",
+            email="alice@example.com",
+            drive_folder="Takeout",
+            access_token="tok",
+            refresh_token="ref",
+        )
+        db.upsert_account(
+            name="bob",
+            email="bob@example.com",
+            drive_folder="Takeout",
+            access_token="tok2",
+            refresh_token="ref2",
+        )
+
+    slow_coord = SyncCoordinator(app_config, drive_fetcher_factory=lambda cfg: _SlowFetcher(cfg))
+    slow_app = create_web_app(app_config, slow_coord)
+    slow_client = TestClient(slow_app)
+
+    assert slow_client.post("/api/sync/run", json={"dry_run": True, "local_only": False}).status_code == 202
+    assert entered.wait(timeout=3.0)
+
+    c_resp = slow_client.post("/api/sync/cancel")
+    assert c_resp.status_code == 200
+    assert c_resp.json()["cancelling"] is True
+    active_id = c_resp.json()["run_id"]
+    release.set()
+
+    for _ in range(100):
+        if not slow_client.get("/api/status").json()["running"]:
+            break
+        time.sleep(0.05)
+
+    final_runs = {r["id"]: r for r in slow_client.get("/api/runs").json()["runs"]}
+    assert final_runs[active_id]["status"] == "cancelled"

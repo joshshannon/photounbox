@@ -10,6 +10,16 @@
       </div>
       <div class="d-flex ga-2">
         <v-btn
+          v-if="status?.running"
+          variant="tonal"
+          color="error"
+          prepend-icon="mdi-stop-circle-outline"
+          :loading="Boolean(status?.active_run?.cancelling)"
+          @click="cancelSync()"
+        >
+          {{ status?.active_run?.cancelling ? 'Stopping...' : 'Stop Run' }}
+        </v-btn>
+        <v-btn
           variant="tonal"
           color="primary"
           prepend-icon="mdi-flask-outline"
@@ -246,7 +256,9 @@
                       ? 'success'
                       : run.status === 'running'
                         ? 'warning'
-                        : 'error'
+                        : run.status === 'cancelled' || run.status === 'interrupted'
+                          ? 'secondary'
+                          : 'error'
                   "
                 >
                   {{ run.status }}
@@ -272,7 +284,7 @@ import { formatDateTime } from '../api/client'
 import { useAppState } from '../composables/useAppState'
 
 const router = useRouter()
-const { status, accounts, runs, triggerSync } = useAppState()
+const { status, accounts, runs, triggerSync, cancelSync } = useAppState()
 
 const healthyAccountsCount = computed(
   () => accounts.value.filter((a) => a.status === 'healthy').length,

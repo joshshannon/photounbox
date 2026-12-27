@@ -9,6 +9,17 @@
       </div>
       <div class="d-flex flex-wrap ga-2">
         <v-btn
+          v-if="status?.running"
+          variant="flat"
+          color="error"
+          prepend-icon="mdi-stop-circle-outline"
+          :loading="Boolean(status?.active_run?.cancelling)"
+          data-testid="runs-stop-btn"
+          @click="cancelSync()"
+        >
+          {{ status?.active_run?.cancelling ? 'Stopping...' : 'Stop Active Run' }}
+        </v-btn>
+        <v-btn
           variant="tonal"
           color="secondary"
           prepend-icon="mdi-folder-zip-outline"
@@ -75,19 +86,40 @@
         </template>
 
         <template #item.status="{ item }">
-          <v-chip
-            size="small"
-            variant="tonal"
-            :color="
-              item.status === 'completed'
-                ? 'success'
-                : item.status === 'running'
-                  ? 'warning'
-                  : 'error'
-            "
-          >
-            {{ item.status }}
-          </v-chip>
+          <div class="d-flex align-center ga-2 py-1">
+            <v-chip
+              size="small"
+              variant="tonal"
+              :color="
+                item.status === 'completed'
+                  ? 'success'
+                  : item.status === 'running'
+                    ? 'warning'
+                    : item.status === 'cancelled' || item.status === 'interrupted'
+                      ? 'secondary'
+                      : 'error'
+              "
+            >
+              {{ item.status }}
+              <v-tooltip v-if="item.error_message" activator="parent" location="top">
+                {{ item.error_message }}
+              </v-tooltip>
+            </v-chip>
+            <v-btn
+              v-if="item.status === 'running'"
+              size="x-small"
+              variant="tonal"
+              color="error"
+              prepend-icon="mdi-stop"
+              :disabled="
+                status?.active_run?.run_id === item.id && Boolean(status?.active_run?.cancelling)
+              "
+              :data-testid="`stop-run-btn-${item.id}`"
+              @click="cancelSync(item.id)"
+            >
+              Stop
+            </v-btn>
+          </div>
         </template>
 
         <template #item.imported="{ item }">
@@ -145,7 +177,7 @@ import { formatDateTime } from '../api/client'
 import { useAppState } from '../composables/useAppState'
 import { useNotifications } from '../composables/useNotifications'
 
-const { status, runs, loadStatus, loadRuns, triggerSync } = useAppState()
+const { status, runs, loadStatus, loadRuns, triggerSync, cancelSync } = useAppState()
 const { notify } = useNotifications()
 const logsEl = ref<HTMLElement | null>(null)
 

@@ -154,11 +154,33 @@ export function useAppState() {
     }
   }
 
+  async function cancelSync(runId?: number): Promise<void> {
+    try {
+      const res = runId !== undefined ? await api.cancelRun(runId) : await api.cancelSync()
+      if (res.cancelling) {
+        notify('Stopping active sync run...', 'warning')
+      } else if (res.stale_cleared > 0) {
+        notify(`Cleared ${res.stale_cleared} stale running entry`, 'success')
+      }
+      await Promise.all([loadStatus(), loadRuns()])
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to stop sync run', 'error')
+    }
+  }
+
   function startPolling(intervalMs = 5000): void {
     if (pollTimer !== null) return
-    pollTimer = window.setInterval(() => {
+    pollTimer = window.setInterval(async () => {
       if (document.hidden) return
-      loadStatus().catch(() => {})
+      const wasRunning = Boolean(status.value?.running)
+      try {
+        await loadStatus()
+        if (wasRunning && !status.value?.running) {
+          await loadRuns()
+        }
+      } catch {
+        // ignore transient poll errors
+      }
     }, intervalMs)
   }
 
@@ -192,6 +214,7 @@ export function useAppState() {
     replaceDupeLocally,
     refreshAll,
     triggerSync,
+    cancelSync,
     startPolling,
     stopPolling,
   }

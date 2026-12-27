@@ -995,6 +995,55 @@ class DedupeDB:
         )
         self._conn.commit()
 
+    def reconcile_stale_running_runs(
+        self,
+        *,
+        active_run_id: Optional[int] = None,
+        status: str = "interrupted",
+        reason: str = "Interrupted by container restart",
+    ) -> int:
+        """Mark orphaned 'running' sync_runs rows (not matching active_run_id) as finished."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        if active_run_id is not None:
+            cur = self._conn.execute(
+                """
+                UPDATE sync_runs
+                SET status = ?, finished_at = ?, error_message = COALESCE(error_message, ?)
+                WHERE status = 'running' AND id != ?
+                """,
+                (status, now_iso, reason, active_run_id),
+            )
+        else:
+            cur = self._conn.execute(
+                """
+                UPDATE sync_runs
+                SET status = ?, finished_at = ?, error_message = COALESCE(error_message, ?)
+                WHERE status = 'running'
+                """,
+                (status, now_iso, reason),
+            )
+        self._conn.commit()
+        return cur.rowcount
+
+    def cancel_stale_run_by_id(
+        self,
+        run_id: int,
+        *,
+        reason: str = "Marked cancelled by user",
+    ) -> bool:
+        """Mark a single orphaned 'running' sync_runs row as cancelled."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        cur = self._conn.execute(
+            """
+            UPDATE sync_runs
+            SET status = 'cancelled', finished_at = ?, error_message = COALESCE(error_message, ?)
+            WHERE id = ? AND status = 'running'
+            """,
+            (now_iso, reason, run_id),
+        )
+        self._conn.commit()
+        return cur.rowcount > 0
+
     def list_recent_runs(self, limit: int = 25) -> list[SyncRunRecord]:
         cur = self._conn.execute(
             "SELECT * FROM sync_runs ORDER BY id DESC LIMIT ?",

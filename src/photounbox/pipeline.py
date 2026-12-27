@@ -9,6 +9,7 @@ import logging
 import os
 from pathlib import Path
 import shutil
+import threading
 from typing import Optional
 from zoneinfo import ZoneInfo
 
@@ -56,6 +57,10 @@ from .takeout_matcher import (
 logger = logging.getLogger(__name__)
 
 
+class SyncCancelledError(RuntimeError):
+    """Raised when an active sync run is cooperatively cancelled by the user."""
+
+
 def compute_sha256(file_path: Path, chunk_size: int = 1024 * 1024) -> str:
     """Compute SHA-256 hex digest using streaming reads."""
     digest = hashlib.sha256()
@@ -84,11 +89,17 @@ class SyncPipeline:
         *,
         drive_fetcher: Optional[GoogleDriveFetcher] = None,
         exiftool: Optional[ExifToolWrapper] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> None:
         self.config = config
         self.drive_fetcher = drive_fetcher or GoogleDriveFetcher(config)
         self.exiftool = exiftool or ExifToolWrapper()
+        self.cancel_event = cancel_event
         self.tz: ZoneInfo = config.get_zoneinfo()
+
+    def _check_cancelled(self) -> None:
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            raise SyncCancelledError("Sync run cancelled by user.")
 
     def run(
         self,
@@ -124,6 +135,7 @@ class SyncPipeline:
             if not local_only and db is not None:
                 accounts = self._load_filtered_accounts(db, account_filter)
                 for account in accounts:
+                    self._check_cancelled()
                     acc_summary = summary.get_or_create_account(account.name)
                     try:
                         batches = self.drive_fetcher.list_batches(account, db=db)
@@ -160,6 +172,7 @@ class SyncPipeline:
                         logger.info("No ready Drive export batches for account %s", account.name)
 
                     for batch in batches:
+                        self._check_cancelled()
                         processed_drive_keys.add((batch.account, batch.batch_id))
                         batch_summary = self._process_batch(
                             batch,
@@ -198,6 +211,7 @@ class SyncPipeline:
             )
             local_accounts_touched: set[str] = set()
             for batch in local_batches:
+                self._check_cancelled()
                 acc_summary = summary.get_or_create_account(batch.account)
                 local_accounts_touched.add(batch.account)
                 batch_summary = self._process_batch(
@@ -287,6 +301,7 @@ class SyncPipeline:
             live_placements: dict[str, _LivePairPlacement] = {}
 
             for item in discovered:
+                self._check_cancelled()
                 try:
                     self._process_single_media(
                         item,
@@ -302,6 +317,8 @@ class SyncPipeline:
                         reserved_photo_paths=reserved_photo_paths,
                         reserved_quarantine_paths=reserved_quarantine_paths,
                     )
+                except SyncCancelledError:
+                    raise
                 except Exception as exc:
                     logger.error(
                         "Error processing %s in (%s, %s): %s",
@@ -312,6 +329,9 @@ class SyncPipeline:
                     )
                     batch_summary.errors += 1
 
+        except SyncCancelledError:
+            logger.warning("Batch (%s, %s) cancelled by user; retaining staging/Drive files", batch.account, batch.batch_id)
+            raise
         except (DriveFetchError, InsufficientDiskSpaceError, ExtractionError) as exc:
             logger.error("Batch (%s, %s) failed: %s", batch.account, batch.batch_id, exc)
             batch_summary.errors += 1

@@ -13,7 +13,7 @@ from .dedupe_db import DedupeDB
 from .drive_fetcher import GoogleDriveFetcher
 from .exif_writer import ExifToolWrapper
 from .logging_utils import RunSummary
-from .pipeline import SyncPipeline
+from .pipeline import SyncCancelledError, SyncPipeline
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +30,7 @@ class ActiveRunInfo:
     account_filter: Optional[str]
     local_only: bool
     started_at: str
+    cancelling: bool = False
 
 
 class SyncCoordinator:
@@ -46,6 +47,7 @@ class SyncCoordinator:
         self._drive_fetcher_factory = drive_fetcher_factory
         self._exiftool = exiftool
         self._lock = threading.Lock()
+        self._cancel_event = threading.Event()
         self._active_run: Optional[ActiveRunInfo] = None
         self.next_scheduled_run: Optional[str] = None
 
@@ -56,6 +58,70 @@ class SyncCoordinator:
     @property
     def active_run(self) -> Optional[ActiveRunInfo]:
         return self._active_run
+
+    def reconcile_stale_runs(self) -> int:
+        """Mark any orphaned 'running' sync_runs rows left over from a prior container process."""
+        if not self.config.db_path.exists():
+            return 0
+        active_id = self._active_run.run_id if self._active_run else None
+        try:
+            with DedupeDB(self.config.db_path) as db:
+                cleared = db.reconcile_stale_running_runs(
+                    active_run_id=active_id,
+                    status="interrupted",
+                    reason="Interrupted by container restart",
+                )
+            if cleared:
+                logger.warning(
+                    "Marked %d orphaned 'running' sync_runs record(s) as interrupted on startup",
+                    cleared,
+                )
+            return cleared
+        except Exception as exc:
+            logger.warning("Could not reconcile stale sync_runs rows: %s", exc)
+            return 0
+
+    def request_cancel(self, *, run_id: Optional[int] = None) -> dict[str, object]:
+        """Request cooperative cancellation of the active run and/or clear stale 'running' rows."""
+        active = self._active_run
+        cancelling_active = False
+        cancelled_run_id: Optional[int] = None
+        stale_cleared = 0
+
+        if active is not None and (run_id is None or run_id == active.run_id):
+            active.cancelling = True
+            self._cancel_event.set()
+            cancelling_active = True
+            cancelled_run_id = active.run_id
+            logger.warning(
+                "Cancellation requested for active sync run (id=%s, dry_run=%s)",
+                active.run_id,
+                active.dry_run,
+            )
+
+        if self.config.db_path.exists():
+            try:
+                with DedupeDB(self.config.db_path) as db:
+                    if run_id is not None:
+                        if not cancelling_active:
+                            if db.cancel_stale_run_by_id(run_id, reason="Cleared stale run by user"):
+                                stale_cleared = 1
+                                cancelled_run_id = run_id
+                    else:
+                        active_id = active.run_id if active is not None else None
+                        stale_cleared = db.reconcile_stale_running_runs(
+                            active_run_id=active_id,
+                            status="cancelled",
+                            reason="Cleared stale run by user",
+                        )
+            except Exception as exc:
+                logger.warning("Could not update stale sync_runs during cancel: %s", exc)
+
+        return {
+            "cancelling": cancelling_active,
+            "run_id": cancelled_run_id,
+            "stale_cleared": stale_cleared,
+        }
 
     def _begin_run(
         self,
@@ -80,6 +146,7 @@ class SyncCoordinator:
             except Exception as exc:
                 logger.warning("Could not record sync_run start in SQLite: %s", exc)
 
+        self._cancel_event.clear()
         self._active_run = ActiveRunInfo(
             run_id=run_id,
             trigger=trigger,
@@ -87,6 +154,7 @@ class SyncCoordinator:
             account_filter=account_filter,
             local_only=local_only,
             started_at=datetime.now(timezone.utc).isoformat(),
+            cancelling=False,
         )
         return run_id
 
@@ -104,7 +172,12 @@ class SyncCoordinator:
             if self._drive_fetcher_factory is not None
             else GoogleDriveFetcher(run_cfg)
         )
-        pipeline = SyncPipeline(run_cfg, drive_fetcher=fetcher, exiftool=self._exiftool)
+        pipeline = SyncPipeline(
+            run_cfg,
+            drive_fetcher=fetcher,
+            exiftool=self._exiftool,
+            cancel_event=self._cancel_event,
+        )
 
         try:
             summary = pipeline.run(account_filter=account_filter, local_only=local_only)
@@ -117,6 +190,20 @@ class SyncCoordinator:
                         summary=summary.to_dict(),
                     )
             return summary
+        except SyncCancelledError as exc:
+            logger.warning("Sync run %s cancelled cleanly: %s", run_id, exc)
+            if run_id is not None:
+                try:
+                    with DedupeDB(self.config.db_path) as db:
+                        db.finish_sync_run(
+                            run_id,
+                            status="cancelled",
+                            summary={},
+                            error_message="Cancelled by user",
+                        )
+                except Exception:
+                    pass
+            return RunSummary()
         except Exception as exc:
             logger.exception("Sync run failed unexpectedly: %s", exc)
             if run_id is not None:
@@ -132,6 +219,7 @@ class SyncCoordinator:
                     pass
             raise
         finally:
+            self._cancel_event.clear()
             self._active_run = None
             self._lock.release()
 

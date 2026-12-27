@@ -5,6 +5,7 @@ export interface ActiveRunInfo {
   account_filter: string | null
   local_only: boolean
   started_at: string
+  cancelling?: boolean
 }
 
 export interface LibraryStats {
@@ -194,6 +195,22 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     })
+  },
+
+  cancelSync(): Promise<{ cancelling: boolean; run_id: number | null; stale_cleared: number }> {
+    return request<{ cancelling: boolean; run_id: number | null; stale_cleared: number }>(
+      '/api/sync/cancel',
+      { method: 'POST' },
+    )
+  },
+
+  cancelRun(
+    runId: number,
+  ): Promise<{ cancelling: boolean; run_id: number | null; stale_cleared: number }> {
+    return request<{ cancelling: boolean; run_id: number | null; stale_cleared: number }>(
+      `/api/runs/${runId}/cancel`,
+      { method: 'POST' },
+    )
   },
 
   getRuns(limit = 30): Promise<{ runs: SyncRunItem[] }> {

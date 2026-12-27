@@ -111,11 +111,23 @@
 
       <div class="d-flex align-center ga-2 pr-3">
         <v-btn
+          v-if="status?.running"
+          variant="tonal"
+          color="error"
+          size="small"
+          prepend-icon="mdi-stop-circle-outline"
+          :loading="Boolean(status?.active_run?.cancelling)"
+          data-testid="header-stop-run-btn"
+          @click="cancelSync()"
+        >
+          {{ status?.active_run?.cancelling ? 'Stopping...' : 'Stop Run' }}
+        </v-btn>
+        <v-btn
+          v-else
           variant="tonal"
           color="primary"
           size="small"
           prepend-icon="mdi-flask-outline"
-          :disabled="status?.running"
           class="d-none d-md-inline-flex"
           data-testid="header-dry-run-btn"
           @click="triggerSync({ dryRun: true })"
@@ -123,11 +135,11 @@
           Dry-Run
         </v-btn>
         <v-btn
+          v-if="!status?.running"
           variant="flat"
           color="primary"
           size="small"
           prepend-icon="mdi-play"
-          :disabled="status?.running"
           class="d-none d-md-inline-flex"
           data-testid="header-sync-now-btn"
           @click="triggerSync({ dryRun: false })"
@@ -226,7 +238,8 @@ const route = useRoute()
 const drawerOpen = ref(true)
 const { themeMode, themeIcon, themeLabel, setTheme } = useThemeMode()
 const { activeToast, snackbarOpen, notify } = useNotifications()
-const { status, accounts, loading, refreshAll, triggerSync, startPolling, stopPolling } = useAppState()
+const { status, accounts, loading, refreshAll, triggerSync, cancelSync, startPolling, stopPolling } =
+  useAppState()
 
 const pageTitle = computed(() => {
   switch (route.name) {
@@ -243,6 +256,7 @@ const pageTitle = computed(() => {
 
 const runBadgeLabel = computed(() => {
   if (!status.value || !status.value.running) return 'Idle'
+  if (status.value.active_run?.cancelling) return 'Stopping...'
   return status.value.active_run?.dry_run ? 'Dry-Run Running' : 'Sync Running'
 })
 
