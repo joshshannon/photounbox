@@ -49,6 +49,7 @@ from .takeout_matcher import (
     TakeoutMetadata,
     detect_edited,
     find_sidecar_json,
+    is_trashed_takeout_path,
     parse_takeout_json,
 )
 
@@ -289,6 +290,7 @@ class SyncPipeline:
                 try:
                     self._process_single_media(
                         item,
+                        work_dir=work_dir,
                         batch=batch,
                         batch_summary=batch_summary,
                         db=db,
@@ -362,6 +364,7 @@ class SyncPipeline:
         self,
         item: DiscoveredMedia,
         *,
+        work_dir: Path,
         batch: ExportBatch,
         batch_summary: BatchSummary,
         db: Optional[DedupeDB],
@@ -374,6 +377,36 @@ class SyncPipeline:
         reserved_quarantine_paths: set[Path],
     ) -> None:
         media_path = item.path
+
+        # Skip Google Photos Trash/Bin folder items before hashing or importing
+        if self.config.skip_trashed and is_trashed_takeout_path(media_path, work_dir):
+            batch_summary.trashed_skipped += 1
+            logger.info(
+                "Skipping trashed media in Trash/Bin folder: %s (account=%s, batch=%s)",
+                media_path.name,
+                batch.account,
+                batch.batch_id,
+            )
+            return
+
+        # Match Google Takeout JSON sidecar early so `"trashed": true` items are skipped cleanly
+        parent_dir = media_path.parent
+        if parent_dir not in dir_indexes:
+            dir_indexes[parent_dir] = DirectoryJsonIndex(parent_dir)
+        json_path = find_sidecar_json(media_path, dir_index=dir_indexes[parent_dir])
+        if json_path is not None:
+            takeout_meta = parse_takeout_json(json_path)
+            if self.config.skip_trashed and takeout_meta.trashed:
+                batch_summary.trashed_skipped += 1
+                logger.info(
+                    "Skipping trashed media (JSON trashed=true): %s (account=%s, batch=%s)",
+                    media_path.name,
+                    batch.account,
+                    batch.batch_id,
+                )
+                return
+        else:
+            takeout_meta = TakeoutMetadata(json_path=None)
 
         # Stage 1: Compute raw_sha256 BEFORE exiftool touches the file
         raw_sha256 = compute_sha256(media_path)
@@ -423,14 +456,7 @@ class SyncPipeline:
 
         is_edited, _ = detect_edited(media_path.name)
 
-        # Match Google Takeout JSON sidecar
-        parent_dir = media_path.parent
-        if parent_dir not in dir_indexes:
-            dir_indexes[parent_dir] = DirectoryJsonIndex(parent_dir)
-        json_path = find_sidecar_json(media_path, dir_index=dir_indexes[parent_dir])
-        if json_path is not None:
-            takeout_meta = parse_takeout_json(json_path)
-        else:
+        if json_path is None:
             batch_summary.unmatched_json += 1
             logger.warning(
                 "No JSON sidecar matched for %s (account=%s, batch=%s); falling back to embedded EXIF",
@@ -438,7 +464,6 @@ class SyncPipeline:
                 batch.account,
                 batch.batch_id,
             )
-            takeout_meta = TakeoutMetadata(json_path=None)
 
         # Read existing embedded metadata BEFORE writing
         existing_embedded = self.exiftool.read_metadata(media_path, self.tz)

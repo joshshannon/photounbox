@@ -586,6 +586,39 @@ class DedupeDB:
         self._conn.commit()
         return cur.rowcount > 0
 
+    def mark_purged_both(self, loser_id: int, winner_id: int) -> bool:
+        """Mark both a quarantined duplicate and its active winner as purged in one transaction.
+
+        Keeps both raw_sha256 rows so future full exports skip both files automatically.
+        """
+        cur1 = self._conn.execute(
+            "UPDATE media_files SET status = 'purged' WHERE id = ? AND status = 'quarantined'",
+            (loser_id,),
+        )
+        if cur1.rowcount == 0:
+            self._conn.rollback()
+            return False
+
+        cur2 = self._conn.execute(
+            "UPDATE media_files SET status = 'purged' WHERE id = ? AND status = 'active'",
+            (winner_id,),
+        )
+        if cur2.rowcount == 0:
+            self._conn.rollback()
+            return False
+
+        # Detach any other quarantined copies that pointed at the purged winner
+        self._conn.execute(
+            """
+            UPDATE media_files
+            SET duplicate_of_id = NULL
+            WHERE duplicate_of_id = ? AND id != ?
+            """,
+            (winner_id, loser_id),
+        )
+        self._conn.commit()
+        return True
+
     def mark_restored_active(self, record_id: int, *, dest_path: str) -> bool:
         """Restore a quarantined duplicate back to active status inside /photos/."""
         cur = self._conn.execute(
@@ -702,6 +735,7 @@ class DedupeDB:
         account: Optional[str] = None,
         max_distance: Optional[int] = None,
         sort: str = "closest",
+        order: Optional[str] = None,
     ) -> tuple[int, list[tuple[MediaRecord, Optional[MediaRecord]]]]:
         """Return (total_count, page_of_(loser, winner)_pairs) using a single SQL LEFT JOIN."""
         where_clauses = ["q.status = 'quarantined'"]
@@ -724,12 +758,37 @@ class DedupeDB:
         if total == 0:
             return 0, []
 
-        order_map = {
-            "closest": "COALESCE(q.hamming_distance, 999) ASC, q.processed_at DESC, q.id DESC",
-            "newest": "q.processed_at DESC, q.id DESC",
-            "largest": "q.file_size DESC, q.id DESC",
+        # Normalize legacy sort aliases ("newest" -> "captured", "largest" -> "size")
+        sort_key = {
+            "closest": "closest",
+            "captured": "captured",
+            "newest": "captured",
+            "size": "size",
+            "largest": "size",
+        }.get(sort, "closest")
+
+        default_orders = {
+            "closest": "asc",
+            "captured": "desc",
+            "size": "desc",
         }
-        order_sql = order_map.get(sort, order_map["closest"])
+        direction = order.lower() if order and order.lower() in {"asc", "desc"} else default_orders[sort_key]
+        dir_sql = "ASC" if direction == "asc" else "DESC"
+
+        if sort_key == "captured":
+            # Keep unknown-date rows (NULL capture_epoch) at the bottom in both asc & desc
+            order_sql = (
+                f"q.capture_epoch IS NULL ASC, q.capture_epoch {dir_sql}, q.id {dir_sql}"
+            )
+        elif sort_key == "size":
+            order_sql = f"q.file_size {dir_sql}, q.id {dir_sql}"
+        else:
+            # closest (pHash Hamming distance), with capture_epoch tie-breaker
+            order_sql = (
+                f"q.hamming_distance IS NULL ASC, q.hamming_distance {dir_sql}, "
+                f"q.capture_epoch IS NULL ASC, q.capture_epoch DESC, q.id DESC"
+            )
+
         effective_offset = max(0, offset) if offset is not None else max(0, (page - 1) * page_size)
 
         cols = (

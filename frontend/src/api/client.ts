@@ -22,6 +22,7 @@ export interface AppConfigSummary {
   schedule_cron: string
   dry_run_default: boolean
   delete_from_drive: boolean
+  skip_trashed: boolean
   enable_phash_dedupe: boolean
   phash_threshold: number
   phash_window_hours: number
@@ -108,7 +109,8 @@ export interface DupePairItem {
   hamming_distance: number | null
 }
 
-export type DupeSortOption = 'closest' | 'newest' | 'largest'
+export type DupeSortOption = 'closest' | 'captured' | 'size'
+export type DupeSortOrder = 'asc' | 'desc'
 
 export interface DupesQueryParams {
   page?: number
@@ -117,6 +119,7 @@ export interface DupesQueryParams {
   account?: string | null
   max_distance?: number | null
   sort?: DupeSortOption
+  order?: DupeSortOrder
 }
 
 export interface DupesPageResponse {
@@ -127,6 +130,8 @@ export interface DupesPageResponse {
   offset: number
   has_more: boolean
   total_pages: number
+  sort: DupeSortOption
+  order: DupeSortOrder
   dupes: DupePairItem[]
 }
 
@@ -206,6 +211,7 @@ export const api = {
       qs.set('max_distance', String(params.max_distance))
     }
     if (params?.sort) qs.set('sort', params.sort)
+    if (params?.order) qs.set('order', params.order)
     const query = qs.toString()
     return request<DupesPageResponse>(query ? `/api/dupes?${query}` : '/api/dupes')
   },
@@ -214,6 +220,17 @@ export const api = {
     return request<{ purged: boolean; id: number }>(`/api/dupes/${id}/purge`, {
       method: 'POST',
     })
+  },
+
+  purgeBothDupes(
+    id: number,
+  ): Promise<{ purged_both: boolean; loser_id: number; winner_id: number }> {
+    return request<{ purged_both: boolean; loser_id: number; winner_id: number }>(
+      `/api/dupes/${id}/purge-both`,
+      {
+        method: 'POST',
+      },
+    )
   },
 
   keepBothDupe(id: number): Promise<{ restored: boolean; id: number; dest_path: string }> {

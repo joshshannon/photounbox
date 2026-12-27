@@ -266,9 +266,28 @@ def test_web_ui_dupes_pagination_filters_and_batch_purge(app_config: AppConfig, 
     assert off["has_more"] is False
     assert [d["hamming_distance"] for d in off["dupes"]] == [2, 4]
 
-    # Sort by largest file_size first (500_000, 250_000, 100_000)
-    by_size = client.get("/api/dupes?sort=largest").json()
+    # Sort by largest file_size first (desc) and smallest first (asc)
+    by_size = client.get("/api/dupes?sort=size&order=desc").json()
     assert [d["loser"]["file_size"] for d in by_size["dupes"]] == [500_000, 250_000, 100_000]
+    by_size_asc = client.get("/api/dupes?sort=size&order=asc").json()
+    assert [d["loser"]["file_size"] for d in by_size_asc["dupes"]] == [100_000, 250_000, 500_000]
+
+    # Sort by Date Captured (newest desc vs oldest asc) — verifies capture_epoch, not processed_at
+    by_cap_desc = client.get("/api/dupes?sort=captured&order=desc").json()
+    assert [d["loser"]["original_filename"] for d in by_cap_desc["dupes"]] == [
+        "LOSE_3.jpg",
+        "LOSE_2.jpg",
+        "LOSE_1.jpg",
+    ]
+    by_cap_asc = client.get("/api/dupes?sort=captured&order=asc").json()
+    assert [d["loser"]["original_filename"] for d in by_cap_asc["dupes"]] == [
+        "LOSE_1.jpg",
+        "LOSE_2.jpg",
+        "LOSE_3.jpg",
+    ]
+    # Closest match reversed (farthest first: 4, 2, 0)
+    by_dist_desc = client.get("/api/dupes?sort=closest&order=desc").json()
+    assert [d["hamming_distance"] for d in by_dist_desc["dupes"]] == [4, 2, 0]
 
     # Filter by account=alice (2 items) and max_distance=2 (1 item)
     alice_only = client.get("/api/dupes?account=alice").json()
@@ -464,6 +483,23 @@ def test_web_ui_dupes_keep_both_and_swap_winner(app_config: AppConfig, tmp_path:
         assert demoted_rec is not None and demoted_rec.status == "quarantined"
         assert demoted_rec.duplicate_of_id == lose2_id
         assert demoted_rec.hamming_distance == 2
+
+    # 3. Purge Both deletes BOTH the quarantined file AND the active winner, preserving both hashes
+    pb_resp = client.post(f"/api/dupes/{win2_id}/purge-both")
+    assert pb_resp.status_code == 200
+    pb_data = pb_resp.json()
+    assert pb_data["purged_both"] is True
+    assert pb_data["loser_id"] == win2_id
+    assert pb_data["winner_id"] == lose2_id
+    assert not promoted_path.exists()
+    assert not demoted_path.exists()
+    assert client.get("/api/dupes").json()["total"] == 0
+
+    with DedupeDB(app_config.db_path) as db:
+        r_a = db.get_by_id(win2_id)
+        r_b = db.get_by_id(lose2_id)
+        assert r_a is not None and r_a.status == "purged"
+        assert r_b is not None and r_b.status == "purged"
 
 
 def test_web_ui_manual_sync_trigger_and_run_history(app_config: AppConfig, tmp_path: Path) -> None:

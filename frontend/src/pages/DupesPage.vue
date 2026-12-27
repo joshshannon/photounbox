@@ -56,18 +56,40 @@
       <v-card class="md3-card pa-4 mb-5" data-testid="dupes-toolbar">
         <v-row density="comfortable" align="center">
           <v-col cols="12" sm="4">
-            <v-select
-              v-model="dupesSort"
-              :items="sortOptions"
-              item-title="title"
-              item-value="value"
-              label="Sort by"
-              variant="outlined"
-              density="compact"
-              hide-details
-              prepend-inner-icon="mdi-sort"
-              data-testid="dupes-sort-select"
-            />
+            <div class="d-flex align-center ga-2">
+              <v-select
+                :model-value="dupesSort"
+                :items="sortOptions"
+                item-title="title"
+                item-value="value"
+                label="Sort by"
+                variant="outlined"
+                density="compact"
+                hide-details
+                prepend-inner-icon="mdi-sort"
+                class="flex-grow-1"
+                data-testid="dupes-sort-select"
+                @update:model-value="onSortChange"
+              />
+              <v-btn
+                variant="outlined"
+                size="small"
+                height="40"
+                min-width="42"
+                class="px-2 rounded-lg"
+                :aria-label="sortOrderTooltip"
+                data-testid="dupes-order-toggle"
+                @click="toggleSortOrder"
+              >
+                <v-icon
+                  :icon="dupesOrder === 'asc' ? 'mdi-sort-ascending' : 'mdi-sort-descending'"
+                  size="20"
+                />
+                <v-tooltip activator="parent" location="top">
+                  {{ sortOrderTooltip }}
+                </v-tooltip>
+              </v-btn>
+            </div>
           </v-col>
           <v-col cols="12" sm="4">
             <v-select
@@ -422,6 +444,17 @@
                       :data-testid="`swap-winner-option-${dupes[vRow.index].loser.id}`"
                       @click="openSwapWinner(dupes[vRow.index])"
                     />
+                    <v-divider class="my-1" />
+                    <v-list-item
+                      prepend-icon="mdi-delete-forever-outline"
+                      title="Purge Both"
+                      subtitle="Delete quarantined copy & winner in /photos"
+                      base-color="error"
+                      rounded="lg"
+                      :disabled="!dupes[vRow.index].winner"
+                      :data-testid="`purge-both-option-${dupes[vRow.index].loser.id}`"
+                      @click="openPurgeBoth(dupes[vRow.index])"
+                    />
                   </v-list>
                 </v-menu>
               </div>
@@ -590,6 +623,43 @@
       </v-card>
     </v-dialog>
 
+    <!-- Confirm Purge Both Dialog -->
+    <v-dialog v-model="purgeBothDialogOpen" max-width="480">
+      <v-card class="pa-2">
+        <v-card-title class="text-h6 text-error">Permanently delete both photos?</v-card-title>
+        <v-card-text class="text-body-2 text-medium-emphasis">
+          This will permanently delete <strong>both</strong> files from disk:
+          <ul class="mt-2 ml-4">
+            <li>
+              <strong>{{ pendingActionPair?.loser.original_filename }}</strong> in
+              <code class="mono-code">/dupes_review/</code>
+            </li>
+            <li>
+              <strong>{{ pendingActionPair?.winner?.filename }}</strong> in
+              <code class="mono-code">/photos/</code>
+            </li>
+          </ul>
+          <div class="mt-2">
+            Both hashes remain in <code class="mono-code">/data/sync.db</code> so future yearly
+            Takeout exports automatically skip them.
+          </div>
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer />
+          <v-btn variant="text" @click="purgeBothDialogOpen = false">Cancel</v-btn>
+          <v-btn
+            variant="flat"
+            color="error"
+            :loading="purging"
+            data-testid="confirm-purge-both-btn"
+            @click="confirmPurgeBoth"
+          >
+            Purge Both
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
+
     <!-- Confirm Purge Loaded Dialog -->
     <v-dialog v-model="purgeLoadedDialogOpen" max-width="460">
       <v-card class="pa-2">
@@ -671,6 +741,7 @@ const {
   dupesTotal,
   dupesHasMore,
   dupesSort,
+  dupesOrder,
   dupesAccountFilter,
   dupesMaxDistance,
   dupesLoading,
@@ -694,6 +765,7 @@ let headerResizeObserver: ResizeObserver | null = null
 const previewOpen = ref(false)
 const previewItem = ref<MediaSummaryItem | null>(null)
 const purgeOneDialogOpen = ref(false)
+const purgeBothDialogOpen = ref(false)
 const keepBothDialogOpen = ref(false)
 const swapWinnerDialogOpen = ref(false)
 const pendingActionPair = ref<DupePairItem | null>(null)
@@ -702,10 +774,39 @@ const purgeAllDialogOpen = ref(false)
 const purging = ref(false)
 
 const sortOptions: { title: string; value: DupeSortOption }[] = [
-  { title: 'Closest match', value: 'closest' },
-  { title: 'Newest', value: 'newest' },
-  { title: 'Largest file', value: 'largest' },
+  { title: 'Match closeness', value: 'closest' },
+  { title: 'Date captured', value: 'captured' },
+  { title: 'File size', value: 'size' },
 ]
+
+const sortOrderTooltip = computed(() => {
+  if (dupesSort.value === 'captured') {
+    return dupesOrder.value === 'desc'
+      ? 'Newest captured first (click for Oldest first)'
+      : 'Oldest captured first (click for Newest first)'
+  }
+  if (dupesSort.value === 'size') {
+    return dupesOrder.value === 'desc'
+      ? 'Largest file first (click for Smallest first)'
+      : 'Smallest file first (click for Largest first)'
+  }
+  return dupesOrder.value === 'asc'
+    ? 'Closest match first (click for Farthest first)'
+    : 'Farthest match first (click for Closest first)'
+})
+
+function onSortChange(nextSort: DupeSortOption): void {
+  dupesSort.value = nextSort
+  dupesOrder.value = nextSort === 'closest' ? 'asc' : 'desc'
+  window.scrollTo({ top: 0 })
+  loadDupes()
+}
+
+function toggleSortOrder(): void {
+  dupesOrder.value = dupesOrder.value === 'asc' ? 'desc' : 'asc'
+  window.scrollTo({ top: 0 })
+  loadDupes()
+}
 
 const distanceOptions: { title: string; value: number | null }[] = [
   { title: 'Any distance', value: null },
@@ -809,6 +910,11 @@ function openPurgeOne(pair: DupePairItem): void {
   purgeOneDialogOpen.value = true
 }
 
+function openPurgeBoth(pair: DupePairItem): void {
+  pendingActionPair.value = pair
+  purgeBothDialogOpen.value = true
+}
+
 function openKeepBoth(pair: DupePairItem): void {
   pendingActionPair.value = pair
   keepBothDialogOpen.value = true
@@ -834,6 +940,29 @@ async function confirmPurgeOne(): Promise<void> {
     }
   } catch (err) {
     notify(err instanceof Error ? err.message : 'Failed to purge file', 'error')
+  } finally {
+    purging.value = false
+  }
+}
+
+async function confirmPurgeBoth(): Promise<void> {
+  const pair = pendingActionPair.value
+  if (!pair) return
+  purgeBothDialogOpen.value = false
+  purging.value = true
+  try {
+    await api.purgeBothDupes(pair.loser.id)
+    removeDupeLocally(pair.loser.id)
+    notify(
+      `Purged both '${pair.loser.original_filename}' and '${pair.winner?.filename || 'winner'}'`,
+      'success',
+    )
+    await loadStatus()
+    if (dupes.value.length === 0 && dupesHasMore.value) {
+      await loadMoreDupes()
+    }
+  } catch (err) {
+    notify(err instanceof Error ? err.message : 'Failed to purge both files', 'error')
   } finally {
     purging.value = false
   }
@@ -959,7 +1088,7 @@ watch(sentinelEl, (el) => {
   setupIntersectionObserver(el)
 })
 
-watch([dupesSort, dupesAccountFilter, dupesMaxDistance], () => {
+watch([dupesAccountFilter, dupesMaxDistance], () => {
   window.scrollTo({ top: 0 })
   loadDupes()
 })

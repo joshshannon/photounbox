@@ -19,6 +19,8 @@ COUNTER_RE = re.compile(r"^(.*?)(\(\d+\))$")
 EDITED_RE = re.compile(r"^(.*?)-edited(\(\d+\))?$", re.IGNORECASE)
 # Google Takeout truncates sidecar base names around 46 characters before `.json`
 GOOGLE_TRUNCATE_LIMIT = 46
+# Folder names Google Photos Takeout uses for items currently in Trash / Bin
+TRASH_FOLDER_NAMES: frozenset[str] = frozenset({"trash", "bin"})
 
 
 @dataclass(frozen=True)
@@ -37,6 +39,7 @@ class TakeoutMetadata:
     taken_timestamp: Optional[int] = None  # UTC Unix seconds
     gps: Optional[GpsCoordinates] = None
     description: Optional[str] = None
+    trashed: bool = False
 
     @property
     def has_valid_gps(self) -> bool:
@@ -45,6 +48,15 @@ class TakeoutMetadata:
     @property
     def has_description(self) -> bool:
         return bool(self.description)
+
+
+def is_trashed_takeout_path(media_path: Path, extract_root: Path) -> bool:
+    """Return True if media_path lives inside a Google Photos Takeout Trash/Bin directory."""
+    try:
+        rel_parts = media_path.resolve().relative_to(extract_root.resolve()).parts[:-1]
+    except ValueError:
+        rel_parts = media_path.parts[:-1]
+    return any(part.strip().lower() in TRASH_FOLDER_NAMES for part in rel_parts)
 
 
 def detect_edited(filename: str) -> tuple[bool, str]:
@@ -144,12 +156,21 @@ def parse_takeout_json(json_path: Path) -> TakeoutMetadata:
     title_raw = data.get("title")
     title = title_raw.strip() if isinstance(title_raw, str) and title_raw.strip() else None
 
+    trashed_raw = data.get("trashed")
+    if isinstance(trashed_raw, bool):
+        trashed = trashed_raw
+    elif isinstance(trashed_raw, str):
+        trashed = trashed_raw.strip().lower() in {"true", "1", "yes"}
+    else:
+        trashed = bool(trashed_raw)
+
     return TakeoutMetadata(
         json_path=json_path,
         title=title,
         taken_timestamp=taken_ts,
         gps=gps,
         description=description,
+        trashed=trashed,
     )
 
 

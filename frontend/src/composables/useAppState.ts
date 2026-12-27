@@ -4,6 +4,7 @@ import {
   type AccountItem,
   type DupePairItem,
   type DupeSortOption,
+  type DupeSortOrder,
   type StatusResponse,
   type SyncRunItem,
 } from '../api/client'
@@ -18,6 +19,7 @@ const dupes = ref<DupePairItem[]>([])
 const dupesTotal = ref(0)
 const dupesHasMore = ref(false)
 const dupesSort = ref<DupeSortOption>('closest')
+const dupesOrder = ref<DupeSortOrder>('asc')
 const dupesAccountFilter = ref<string | null>(null)
 const dupesMaxDistance = ref<number | null>(null)
 const loading = ref(false)
@@ -55,6 +57,7 @@ export function useAppState() {
         account: dupesAccountFilter.value,
         max_distance: dupesMaxDistance.value,
         sort: dupesSort.value,
+        order: dupesOrder.value,
       })
       if (seq !== dupesRequestSeq) return
       dupes.value = res.dupes
@@ -81,6 +84,7 @@ export function useAppState() {
         account: dupesAccountFilter.value,
         max_distance: dupesMaxDistance.value,
         sort: dupesSort.value,
+        order: dupesOrder.value,
       })
       if (seq !== dupesRequestSeq) return
       const seen = new Set(dupes.value.map((pair) => pair.loser.id))
@@ -173,6 +177,7 @@ export function useAppState() {
     dupesTotal,
     dupesHasMore,
     dupesSort,
+    dupesOrder,
     dupesAccountFilter,
     dupesMaxDistance,
     loading,

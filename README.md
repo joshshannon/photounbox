@@ -197,6 +197,7 @@ docker run --rm -v "$(pwd)/tests:/app/tests:ro" --entrypoint sh photounbox:test 
 | `RUN_ON_STARTUP` | `false` | Run an immediate sync pass when starting in `daemon` mode. |
 | `DRY_RUN` | `false` | Simulate scheduled runs without modifying `/photos`, `/dupes_review`, SQLite, or Drive. |
 | `DELETE_FROM_DRIVE` | `false` | Delete processed Takeout zips from Drive **only** after a zero-error batch when `DRY_RUN=false`. |
+| `SKIP_TRASHED` | `true` | Skip Google Photos items in Takeout `Trash/`/`Bin/` folders or marked `"trashed": true` in JSON sidecars. |
 | `ENABLE_PHASH_DEDUPE` | `true` | Enable Stage 2 perceptual hashing for still images (JPEG/PNG/HEIC/WebP/etc.). |
 | `PHASH_THRESHOLD` | `4` | Maximum Hamming distance (out of 64 bits) to consider two images perceptual duplicates. |
 | `PHASH_WINDOW_HOURS` | `24` | Only compare pHash candidates within `±N` hours of capture time. |

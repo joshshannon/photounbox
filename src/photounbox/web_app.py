@@ -207,6 +207,7 @@ def create_web_app(
                 "schedule_cron": config.schedule_cron,
                 "dry_run_default": config.dry_run,
                 "delete_from_drive": config.delete_from_drive,
+                "skip_trashed": config.skip_trashed,
                 "enable_phash_dedupe": config.enable_phash_dedupe,
                 "phash_threshold": config.phash_threshold,
                 "phash_window_hours": config.phash_window_hours,
@@ -359,8 +360,18 @@ def create_web_app(
         account: Optional[str] = Query(default=None),
         max_distance: Optional[int] = Query(default=None, ge=0, le=64),
         sort: str = Query(default="closest"),
+        order: Optional[str] = Query(default=None),
     ) -> dict[str, Any]:
-        clean_sort = sort if sort in {"closest", "newest", "largest"} else "closest"
+        sort_aliases = {
+            "closest": "closest",
+            "captured": "captured",
+            "newest": "captured",
+            "size": "size",
+            "largest": "size",
+        }
+        clean_sort = sort_aliases.get(sort, "closest")
+        default_order = "asc" if clean_sort == "closest" else "desc"
+        clean_order = order.lower() if order and order.lower() in {"asc", "desc"} else default_order
         clean_account = account.strip() if account and account.strip() else None
         with DedupeDB(config.db_path) as db:
             total, pairs = db.list_quarantined_pairs_paginated(
@@ -370,6 +381,7 @@ def create_web_app(
                 account=clean_account,
                 max_distance=max_distance,
                 sort=clean_sort,
+                order=clean_order,
             )
         total_pages = math.ceil(total / page_size) if total > 0 else 0
         effective_offset = offset if offset is not None else (page - 1) * page_size
@@ -389,6 +401,8 @@ def create_web_app(
             "offset": effective_offset,
             "has_more": (effective_offset + len(items)) < total,
             "total_pages": total_pages,
+            "sort": clean_sort,
+            "order": clean_order,
             "dupes": items,
         }
 
@@ -561,6 +575,57 @@ def create_web_app(
         if not purged:
             raise HTTPException(status_code=404, detail="Quarantined duplicate not found")
         return {"purged": True, "id": record_id}
+
+    @app.post("/api/dupes/{record_id}/purge-both")
+    def purge_both_dupes(record_id: int) -> dict[str, Any]:
+        """Permanently delete both the quarantined copy and its kept winner, keeping both hashes."""
+        with DedupeDB(config.db_path) as db:
+            loser = db.get_by_id(record_id)
+            if loser is None or loser.status != "quarantined":
+                raise HTTPException(status_code=404, detail="Quarantined duplicate not found")
+            loser_path = Path(loser.dest_path)
+            if not _is_within(loser_path, config.dupes_review_dir):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Refusing to delete file outside /dupes_review/",
+                )
+
+            winner = (
+                db.get_by_id(loser.duplicate_of_id)
+                if loser.duplicate_of_id is not None
+                else None
+            )
+            if winner is None or winner.id is None or winner.status != "active":
+                raise HTTPException(
+                    status_code=409,
+                    detail="Current winner record is unavailable; purge the quarantined copy directly instead.",
+                )
+            winner_path = Path(winner.dest_path)
+            if not _is_within(winner_path, config.photos_dir):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Refusing to delete winner file outside /photos/",
+                )
+
+            if loser_path.exists():
+                loser_path.unlink()
+            if winner_path.exists():
+                winner_path.unlink()
+                cleanup_empty_dirs(winner_path.parent, config.photos_dir)
+
+            ok = db.mark_purged_both(record_id, winner.id)
+            if not ok:
+                raise HTTPException(status_code=409, detail="Could not mark both records purged")
+
+        _evict_thumb_cache([record_id, winner.id])
+        logger.info(
+            "Purged both quarantined duplicate %d (%s) and winner %d (%s)",
+            record_id,
+            loser_path.name,
+            winner.id,
+            winner_path.name,
+        )
+        return {"purged_both": True, "loser_id": record_id, "winner_id": winner.id}
 
     @app.post("/api/dupes/{record_id}/keep-both")
     def keep_both_dupe(record_id: int) -> dict[str, Any]:

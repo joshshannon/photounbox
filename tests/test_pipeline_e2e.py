@@ -187,3 +187,41 @@ def test_delete_from_drive_flag_respected(app_config: AppConfig, tmp_path: Path)
     fetcher2 = _FakeDriveFetcher(app_config, src_zip)
     SyncPipeline(app_config, drive_fetcher=fetcher2).run()
     assert fetcher2.deleted_batches == [("account_a", "takeout-20260701T000000Z")]
+
+
+def test_skip_trashed_photos_by_json_flag_and_trash_folder(
+    app_config: AppConfig, tmp_path: Path
+) -> None:
+    """Verify Takeout items in Trash/Bin folders or with JSON trashed=true are skipped by default."""
+    keep_bytes = save_image(tmp_path / "keep.jpg", seed=91).read_bytes()
+    trashed_json_bytes = save_image(tmp_path / "trashed_json.jpg", seed=92).read_bytes()
+    trashed_folder_bytes = save_image(tmp_path / "trashed_folder.jpg", seed=93).read_bytes()
+
+    trashed_sidecar = make_takeout_json(title="IMG_TRASHED.jpg", taken_ts=1718454600)
+    trashed_sidecar["trashed"] = True
+
+    write_zip(
+        app_config.staging_dir / "account_a" / "takeout-20260815T000000Z-001.zip",
+        {
+            "Takeout/Google Photos/Photos from 2024/IMG_KEEP.jpg": keep_bytes,
+            "Takeout/Google Photos/Photos from 2024/IMG_KEEP.jpg.json": make_takeout_json(
+                title="IMG_KEEP.jpg", taken_ts=1718454500
+            ),
+            "Takeout/Google Photos/Photos from 2024/IMG_TRASHED.jpg": trashed_json_bytes,
+            "Takeout/Google Photos/Photos from 2024/IMG_TRASHED.jpg.json": trashed_sidecar,
+            "Takeout/Google Photos/Trash/IMG_IN_TRASH.jpg": trashed_folder_bytes,
+            "Takeout/Google Photos/Trash/IMG_IN_TRASH.jpg.json": make_takeout_json(
+                title="IMG_IN_TRASH.jpg", taken_ts=1718454700
+            ),
+        },
+    )
+
+    summary = SyncPipeline(app_config).run(local_only=True)
+    acc = summary.accounts["account_a"]
+    assert acc.new_imported == 1
+    assert acc.trashed_skipped == 2
+    assert acc.errors == 0
+
+    imported = list(app_config.photos_dir.rglob("*.jpg"))
+    assert len(imported) == 1
+    assert "IMG_KEEP" in imported[0].name

@@ -206,11 +206,22 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await expect(page.getByTestId('purge-all-btn')).toContainText('Purge All (2)')
     await expect(cards).toHaveCount(2)
 
-    // Verify split action dropdown reveals Keep Both & Swap Winner, and test round-trip Swap Winner
+    // Verify Date Captured sort + Asc/Desc order toggle flips card order cleanly
+    await page.getByTestId('dupes-sort-select').click()
+    await page.getByRole('option', { name: 'Date captured' }).click()
+    await expect(cards.first()).toContainText('PXL_20250803_compressed.jpg')
+    await page.getByTestId('dupes-order-toggle').click()
+    await expect(cards.first()).toContainText('IMG_4821_shared.jpg')
+    // Reset sort back to Match closeness
+    await page.getByTestId('dupes-sort-select').click()
+    await page.getByRole('option', { name: 'Match closeness' }).click()
+
+    // Verify split action dropdown reveals Keep Both, Swap Winner, & Purge Both, and test round-trip Swap Winner
     const firstMenuBtn = page.locator('[data-testid^="dupe-actions-menu-"]').first()
     await firstMenuBtn.click()
     await expect(page.locator('[data-testid^="keep-both-option-"]').first()).toBeVisible()
     await expect(page.locator('[data-testid^="swap-winner-option-"]').first()).toBeVisible()
+    await expect(page.locator('[data-testid^="purge-both-option-"]').first()).toBeVisible()
     await page.locator('[data-testid^="swap-winner-option-"]').first().click()
     await page.getByTestId('confirm-swap-winner-btn').click()
     await expect(page.getByTestId('app-snackbar')).toContainText('Promoted')
