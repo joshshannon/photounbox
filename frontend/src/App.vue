@@ -278,12 +278,14 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import LoginGate from './components/LoginGate.vue'
 import { useAppState } from './composables/useAppState'
 import { useAuth } from './composables/useAuth'
 import { useNotifications } from './composables/useNotifications'
 import { useThemeMode } from './composables/useTheme'
 
+const route = useRoute()
 const drawerOpen = ref(true)
 const avatarImgError = ref(false)
 const { themeMode, themeIcon, themeLabel, setTheme } = useThemeMode()
@@ -313,6 +315,19 @@ watch(authenticated, (isAuthed) => {
     stopPolling()
   }
 })
+
+watch(
+  [authLoading, authEnabled, authenticated, () => route.meta.title],
+  ([isLoading, isAuthEnabled, isAuthed, metaTitle]) => {
+    if (!isLoading && isAuthEnabled && !isAuthed) {
+      document.title = 'PhotoUnbox - Sign In'
+      return
+    }
+    const pageTitle = typeof metaTitle === 'string' ? metaTitle : ''
+    document.title = pageTitle ? `PhotoUnbox - ${pageTitle}` : 'PhotoUnbox'
+  },
+  { immediate: true },
+)
 
 async function onSignOut(): Promise<void> {
   stopPolling()

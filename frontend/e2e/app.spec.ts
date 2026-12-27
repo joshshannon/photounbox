@@ -13,7 +13,7 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     page,
   }) => {
     await page.goto('/')
-    await expect(page).toHaveTitle('PhotoUnbox')
+    await expect(page).toHaveTitle('PhotoUnbox - Dashboard')
     await expect(page.getByTestId('brand-name')).toContainText('PhotoUnbox')
     await expect(page.getByTestId('brand-logo')).toBeVisible()
     await expect
@@ -89,8 +89,10 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     page,
   }) => {
     await page.goto('/accounts')
+    await expect(page).toHaveTitle('PhotoUnbox - Google Accounts')
     await expect(page.getByTestId('accounts-table')).toContainText('alice@example.com')
     await expect(page.getByTestId('accounts-table')).toContainText('Needs Re-auth')
+    await expect(page.getByTestId('redirect-uri-chip')).toHaveCount(0)
 
     // Dark screenshot
     await page.getByTestId('theme-switcher').click()
@@ -127,6 +129,7 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
 
   test('navigates Runs & Logs page and triggers a local-only dry-run', async ({ page }) => {
     await page.goto('/runs')
+    await expect(page).toHaveTitle('PhotoUnbox - Runs & Logs')
     await expect(page.getByTestId('runs-table')).toBeVisible()
     await expect(page.getByTestId('logs-terminal')).toContainText('PhotoUnbox')
 
@@ -146,6 +149,7 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     page,
   }) => {
     await page.goto('/dupes')
+    await expect(page).toHaveTitle('PhotoUnbox - Dupes Review')
     await expect(page.getByTestId('dupes-toolbar')).toBeVisible()
     await expect(page.getByTestId('dupes-range-summary')).toContainText('Showing 2 of 2')
     await expect(page.getByTestId('purge-loaded-btn')).toContainText('Purge Loaded (2)')
@@ -304,6 +308,7 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     })
 
     await page.goto('/?auth_error=Access%20denied%3A%20not%20authorized')
+    await expect(page).toHaveTitle('PhotoUnbox - Sign In')
     await expect(page.getByTestId('login-card')).toBeVisible()
     await expect(page.getByTestId('login-error-alert')).toContainText('Access denied')
     await expect(page.getByTestId('google-signin-btn')).toHaveAttribute('href', '/auth/login')

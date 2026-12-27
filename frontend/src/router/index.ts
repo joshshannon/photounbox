@@ -7,10 +7,20 @@ import DupesPage from '../pages/DupesPage.vue'
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: '/', name: 'dashboard', component: DashboardPage },
-    { path: '/accounts', name: 'accounts', component: AccountsPage },
-    { path: '/runs', name: 'runs', component: RunsPage },
-    { path: '/dupes', name: 'dupes', component: DupesPage },
+    { path: '/', name: 'dashboard', component: DashboardPage, meta: { title: 'Dashboard' } },
+    {
+      path: '/accounts',
+      name: 'accounts',
+      component: AccountsPage,
+      meta: { title: 'Google Accounts' },
+    },
+    { path: '/runs', name: 'runs', component: RunsPage, meta: { title: 'Runs & Logs' } },
+    { path: '/dupes', name: 'dupes', component: DupesPage, meta: { title: 'Dupes Review' } },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
+})
+
+router.afterEach((to) => {
+  const pageTitle = typeof to.meta.title === 'string' ? to.meta.title : ''
+  document.title = pageTitle ? `PhotoUnbox - ${pageTitle}` : 'PhotoUnbox'
 })

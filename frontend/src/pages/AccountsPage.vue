@@ -11,15 +11,16 @@
     <v-card class="md3-card mb-6">
       <v-card-item class="py-4 px-5">
         <v-card-title class="text-subtitle-1 font-weight-bold">Connect a Google Account</v-card-title>
-        <template #append>
+        <template v-if="status && !status.config.auth_enabled && accounts.length === 0" #append>
           <v-chip
             size="small"
             variant="tonal"
             append-icon="mdi-content-copy"
             class="mono-code cursor-pointer"
+            data-testid="redirect-uri-chip"
             @click="copyRedirectUri"
           >
-            {{ status?.config.oauth_redirect_uri || '—' }}
+            {{ status.config.oauth_redirect_uri || '—' }}
             <v-tooltip activator="parent" location="bottom">Copy Authorized Redirect URI</v-tooltip>
           </v-chip>
         </template>
