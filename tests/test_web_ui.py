@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from photounbox.config import AppConfig
 from photounbox.coordinator import SyncCoordinator
-from photounbox.dedupe_db import DedupeDB
+from photounbox.dedupe_db import DedupeDB, MediaRecord
 from photounbox.google_oauth import GoogleOAuthManager, OAuthTokenBundle
 from photounbox.pipeline import SyncPipeline
 from photounbox.web_app import create_web_app
@@ -142,22 +142,34 @@ def test_web_ui_dupes_review_thumbnails_and_purge(app_config: AppConfig, tmp_pat
     assert loser_path.exists()
     assert winner_path.exists()
 
-    # Both HEIC winner and JPEG loser render valid JPEG thumbnails!
+    # Both HEIC winner and JPEG loser render valid JPEG thumbnails and populate disk cache
     t_loser = client.get(f"/api/media/thumb/{loser_id}")
     assert t_loser.status_code == 200
     assert t_loser.headers["content-type"] == "image/jpeg"
     assert t_loser.content[:2] == b"\xff\xd8"  # JPEG SOI
+    assert "max-age=86400" in t_loser.headers.get("cache-control", "")
 
     t_winner = client.get(f"/api/media/thumb/{winner_id}")
     assert t_winner.status_code == 200
     assert t_winner.headers["content-type"] == "image/jpeg"
     assert t_winner.content[:2] == b"\xff\xd8"
 
+    thumb_cache_dir = app_config.data_dir / ".thumb_cache"
+    assert list(thumb_cache_dir.glob(f"{loser_id}_480_*.jpg"))
+    assert list(thumb_cache_dir.glob(f"{winner_id}_480_*.jpg"))
+
+    # Second request serves directly from disk cache
+    t_loser_cached = client.get(f"/api/media/thumb/{loser_id}")
+    assert t_loser_cached.status_code == 200
+    assert t_loser_cached.content == t_loser.content
+
     # Purge quarantined loser
     purge_resp = client.post(f"/api/dupes/{loser_id}/purge")
     assert purge_resp.status_code == 200
     assert not loser_path.exists()
     assert winner_path.exists()  # Winner in /photos/ untouched!
+    # Loser's cached thumbnails are evicted on purge
+    assert not list(thumb_cache_dir.glob(f"{loser_id}_*.jpg"))
 
     # /api/dupes now empty, and loser's raw_sha256 stays in SQLite as 'purged'
     assert client.get("/api/dupes").json()["count"] == 0
@@ -165,6 +177,113 @@ def test_web_ui_dupes_review_thumbnails_and_purge(app_config: AppConfig, tmp_pat
         rec = db.get_by_id(loser_id)
         assert rec is not None
         assert rec.status == "purged"
+
+
+def test_web_ui_dupes_pagination_filters_and_batch_purge(app_config: AppConfig, tmp_path: Path) -> None:
+    """Verify paginated /api/dupes, account/distance/sort filters, purge-batch, and fast purge-all."""
+    app_config.photos_dir.mkdir(parents=True, exist_ok=True)
+    app_config.dupes_review_dir.mkdir(parents=True, exist_ok=True)
+
+    with DedupeDB(app_config.db_path) as db:
+        loser_ids: list[int] = []
+        for idx, (acct, dist, fsize) in enumerate(
+            [("alice", 0, 100_000), ("bob", 2, 500_000), ("alice", 4, 250_000)],
+            start=1,
+        ):
+            winner_file = app_config.photos_dir / f"win_{idx}.jpg"
+            loser_file = app_config.dupes_review_dir / f"lose_{idx}.jpg"
+            save_image(winner_file, width=800, height=600, seed=100 + idx)
+            save_image(loser_file, width=400, height=300, seed=100 + idx)
+
+            winner_id = db.insert_media(
+                MediaRecord(
+                    raw_sha256=f"w_raw_{idx}",
+                    final_sha256=f"w_fin_{idx}",
+                    phash="0" * 16,
+                    width=800,
+                    height=600,
+                    file_size=fsize * 2,
+                    is_edited=False,
+                    has_gps=True,
+                    has_description=False,
+                    original_filename=f"WIN_{idx}.jpg",
+                    dest_path=str(winner_file),
+                    capture_date=f"2024-06-0{idx}T12:00:00+00:00",
+                    capture_epoch=1717243200 + idx * 86400,
+                    source_account="alice",
+                    export_batch_id="batch_1",
+                    processed_at=f"2026-01-0{idx}T00:00:00+00:00",
+                    status="active",
+                )
+            )
+            loser_id = db.insert_media(
+                MediaRecord(
+                    raw_sha256=f"l_raw_{idx}",
+                    final_sha256=f"l_fin_{idx}",
+                    phash="0" * 16,
+                    width=400,
+                    height=300,
+                    file_size=fsize,
+                    is_edited=False,
+                    has_gps=False,
+                    has_description=False,
+                    original_filename=f"LOSE_{idx}.jpg",
+                    dest_path=str(loser_file),
+                    capture_date=f"2024-06-0{idx}T12:00:00+00:00",
+                    capture_epoch=1717243200 + idx * 86400,
+                    source_account=acct,
+                    export_batch_id="batch_2",
+                    processed_at=f"2026-01-0{idx}T01:00:00+00:00",
+                    status="quarantined",
+                    duplicate_of_id=winner_id,
+                    hamming_distance=dist,
+                )
+            )
+            loser_ids.append(loser_id)
+
+    coordinator = SyncCoordinator(app_config)
+    app = create_web_app(app_config, coordinator)
+    client = TestClient(app)
+
+    # Page 1 of 2 (page_size=2, sort=closest => distances 0, 2)
+    p1 = client.get("/api/dupes?page=1&page_size=2&sort=closest").json()
+    assert p1["total"] == 3
+    assert p1["count"] == 3
+    assert p1["total_pages"] == 2
+    assert len(p1["dupes"]) == 2
+    assert [d["hamming_distance"] for d in p1["dupes"]] == [0, 2]
+
+    # Page 2 of 2 (distance 4)
+    p2 = client.get("/api/dupes?page=2&page_size=2&sort=closest").json()
+    assert len(p2["dupes"]) == 1
+    assert p2["dupes"][0]["hamming_distance"] == 4
+
+    # Sort by largest file_size first (500_000, 250_000, 100_000)
+    by_size = client.get("/api/dupes?sort=largest").json()
+    assert [d["loser"]["file_size"] for d in by_size["dupes"]] == [500_000, 250_000, 100_000]
+
+    # Filter by account=alice (2 items) and max_distance=2 (1 item)
+    alice_only = client.get("/api/dupes?account=alice").json()
+    assert alice_only["total"] == 2
+    alice_close = client.get("/api/dupes?account=alice&max_distance=2").json()
+    assert alice_close["total"] == 1
+    assert alice_close["dupes"][0]["hamming_distance"] == 0
+
+    # Batch purge the first two losers
+    batch_resp = client.post("/api/dupes/purge-batch", json={"ids": loser_ids[:2]})
+    assert batch_resp.status_code == 200
+    assert batch_resp.json()["purged_count"] == 2
+    assert not (app_config.dupes_review_dir / "lose_1.jpg").exists()
+    assert not (app_config.dupes_review_dir / "lose_2.jpg").exists()
+    assert (app_config.dupes_review_dir / "lose_3.jpg").exists()
+    assert (app_config.photos_dir / "win_1.jpg").exists()
+
+    # Fast purge-all cleans up the remaining item in one transaction
+    all_resp = client.post("/api/dupes/purge-all")
+    assert all_resp.status_code == 200
+    assert all_resp.json()["purged_count"] == 1
+    assert not (app_config.dupes_review_dir / "lose_3.jpg").exists()
+    assert client.get("/api/dupes").json()["total"] == 0
 
 
 def test_web_ui_manual_sync_trigger_and_run_history(app_config: AppConfig, tmp_path: Path) -> None:

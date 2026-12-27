@@ -3,6 +3,7 @@ import {
   api,
   type AccountItem,
   type DupePairItem,
+  type DupeSortOption,
   type StatusResponse,
   type SyncRunItem,
 } from '../api/client'
@@ -12,6 +13,13 @@ const status = ref<StatusResponse | null>(null)
 const accounts = ref<AccountItem[]>([])
 const runs = ref<SyncRunItem[]>([])
 const dupes = ref<DupePairItem[]>([])
+const dupesTotal = ref(0)
+const dupesPage = ref(1)
+const dupesPageSize = ref(12)
+const dupesTotalPages = ref(0)
+const dupesSort = ref<DupeSortOption>('closest')
+const dupesAccountFilter = ref<string | null>(null)
+const dupesMaxDistance = ref<number | null>(null)
 const loading = ref(false)
 const dupesLoading = ref(false)
 
@@ -37,8 +45,29 @@ export function useAppState() {
   async function loadDupes(): Promise<void> {
     dupesLoading.value = true
     try {
-      const res = await api.getDupes()
+      let res = await api.getDupes({
+        page: dupesPage.value,
+        page_size: dupesPageSize.value,
+        account: dupesAccountFilter.value,
+        max_distance: dupesMaxDistance.value,
+        sort: dupesSort.value,
+      })
+      // If user purged the final page, clamp back to the last non-empty page
+      if (res.total > 0 && res.dupes.length === 0 && res.total_pages > 0 && dupesPage.value > res.total_pages) {
+        dupesPage.value = res.total_pages
+        res = await api.getDupes({
+          page: dupesPage.value,
+          page_size: dupesPageSize.value,
+          account: dupesAccountFilter.value,
+          max_distance: dupesMaxDistance.value,
+          sort: dupesSort.value,
+        })
+      }
       dupes.value = res.dupes
+      dupesTotal.value = res.total
+      dupesTotalPages.value = res.total_pages
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to load duplicates', 'error')
     } finally {
       dupesLoading.value = false
     }
@@ -47,7 +76,7 @@ export function useAppState() {
   async function refreshAll(): Promise<void> {
     loading.value = true
     try {
-      await Promise.all([loadStatus(), loadAccounts(), loadRuns(), loadDupes()])
+      await Promise.all([loadStatus(), loadAccounts(), loadRuns()])
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to refresh application data', 'error')
     } finally {
@@ -98,6 +127,13 @@ export function useAppState() {
     accounts,
     runs,
     dupes,
+    dupesTotal,
+    dupesPage,
+    dupesPageSize,
+    dupesTotalPages,
+    dupesSort,
+    dupesAccountFilter,
+    dupesMaxDistance,
     loading,
     dupesLoading,
     loadStatus,

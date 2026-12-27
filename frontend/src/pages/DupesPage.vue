@@ -7,35 +7,154 @@
           Compare lower-resolution perceptual duplicates in /dupes_review/ side-by-side against kept winners in /photos/
         </div>
       </div>
-      <div class="d-flex ga-2">
+      <div class="d-flex flex-wrap ga-2">
         <v-btn
           variant="text"
           prepend-icon="mdi-refresh"
           :loading="dupesLoading"
-          @click="loadDupes"
+          @click="refreshDupes"
         >
           Refresh
+        </v-btn>
+        <v-btn
+          variant="tonal"
+          color="error"
+          prepend-icon="mdi-delete-variant"
+          :disabled="dupes.length === 0 || purging"
+          data-testid="purge-page-btn"
+          @click="purgePageDialogOpen = true"
+        >
+          Purge Page ({{ dupes.length }})
         </v-btn>
         <v-btn
           variant="flat"
           color="error"
           prepend-icon="mdi-delete-sweep-outline"
-          :disabled="dupes.length === 0"
+          :disabled="totalQuarantined === 0 || purging"
           data-testid="purge-all-btn"
           @click="purgeAllDialogOpen = true"
         >
-          Purge All Quarantined
+          Purge All ({{ totalQuarantined.toLocaleString() }})
         </v-btn>
       </div>
     </div>
 
-    <v-alert type="info" variant="tonal" rounded="xl" class="mb-6">
+    <v-alert type="info" variant="tonal" rounded="xl" class="mb-5">
       Purging permanently deletes the quarantined copy from
       <code class="mono-code">/dupes_review/</code> while keeping its
       <code class="mono-code">raw_sha256</code> in <code class="mono-code">/data/sync.db</code>
       so future yearly full exports automatically skip it. Winning files in
       <code class="mono-code">/photos/</code> are never deleted.
     </v-alert>
+
+    <!-- Filter, Sort & Page Size Toolbar -->
+    <v-card class="md3-card pa-4 mb-5" data-testid="dupes-toolbar">
+      <v-row density="comfortable" align="center">
+        <v-col cols="12" sm="6" md="3">
+          <v-select
+            v-model="dupesSort"
+            :items="sortOptions"
+            item-title="title"
+            item-value="value"
+            label="Sort by"
+            variant="outlined"
+            density="compact"
+            hide-details
+            prepend-inner-icon="mdi-sort"
+            data-testid="dupes-sort-select"
+          />
+        </v-col>
+        <v-col cols="12" sm="6" md="3">
+          <v-select
+            v-model="dupesAccountFilter"
+            :items="accountFilterOptions"
+            item-title="title"
+            item-value="value"
+            label="Account"
+            variant="outlined"
+            density="compact"
+            hide-details
+            prepend-inner-icon="mdi-account-outline"
+            data-testid="dupes-account-select"
+          />
+        </v-col>
+        <v-col cols="12" sm="6" md="3">
+          <v-select
+            v-model="dupesMaxDistance"
+            :items="distanceOptions"
+            item-title="title"
+            item-value="value"
+            label="Max pHash Distance"
+            variant="outlined"
+            density="compact"
+            hide-details
+            prepend-inner-icon="mdi-fingerprint"
+            data-testid="dupes-distance-select"
+          />
+        </v-col>
+        <v-col cols="12" sm="6" md="3">
+          <v-select
+            v-model="dupesPageSize"
+            :items="pageSizeOptions"
+            item-title="title"
+            item-value="value"
+            label="Per page"
+            variant="outlined"
+            density="compact"
+            hide-details
+            prepend-inner-icon="mdi-view-grid-outline"
+            data-testid="dupes-pagesize-select"
+          />
+        </v-col>
+      </v-row>
+
+      <div class="d-flex flex-wrap align-center justify-space-between ga-3 mt-4 pt-3 border-t">
+        <div class="text-body-2 text-medium-emphasis" data-testid="dupes-range-summary">
+          <template v-if="dupesTotal > 0">
+            Showing <strong>{{ rangeStart.toLocaleString() }}–{{ rangeEnd.toLocaleString() }}</strong>
+            of <strong>{{ dupesTotal.toLocaleString() }}</strong> quarantined
+            {{ dupesTotal === 1 ? 'duplicate' : 'duplicates' }}
+            <span v-if="hasActiveFilters"> (filtered)</span>
+          </template>
+          <template v-else-if="hasActiveFilters">
+            No quarantined duplicates match the current filters.
+          </template>
+          <template v-else>
+            0 quarantined duplicates waiting for review.
+          </template>
+        </div>
+
+        <div class="d-flex align-center ga-2">
+          <v-btn
+            v-if="hasActiveFilters"
+            variant="text"
+            size="small"
+            prepend-icon="mdi-filter-off-outline"
+            @click="resetFilters"
+          >
+            Clear Filters
+          </v-btn>
+          <v-pagination
+            v-if="dupesTotalPages > 1"
+            :model-value="dupesPage"
+            :length="dupesTotalPages"
+            :total-visible="5"
+            density="comfortable"
+            rounded="circle"
+            data-testid="dupes-pagination-top"
+            @update:model-value="onPageChange"
+          />
+        </div>
+      </div>
+    </v-card>
+
+    <v-progress-linear
+      v-if="dupesLoading"
+      indeterminate
+      color="primary"
+      rounded
+      class="mb-4"
+    />
 
     <div v-if="dupes.length" class="d-flex flex-column ga-5">
       <v-card
@@ -70,11 +189,16 @@
               >
                 <v-img
                   v-if="pair.loser.exists && pair.loser.thumb_url"
-                  :src="pair.loser.thumb_url"
+                  :src="`${pair.loser.thumb_url}?size=480`"
                   :aspect-ratio="16 / 10"
                   cover
-                  eager
-                />
+                >
+                  <template #placeholder>
+                    <div class="d-flex align-center justify-center fill-height">
+                      <v-progress-circular indeterminate color="primary" size="28" width="3" />
+                    </div>
+                  </template>
+                </v-img>
                 <div
                   v-else
                   class="d-flex align-center justify-center text-medium-emphasis"
@@ -153,11 +277,16 @@
               >
                 <v-img
                   v-if="pair.winner && pair.winner.exists && pair.winner.thumb_url"
-                  :src="pair.winner.thumb_url"
+                  :src="`${pair.winner.thumb_url}?size=480`"
                   :aspect-ratio="16 / 10"
                   cover
-                  eager
-                />
+                >
+                  <template #placeholder>
+                    <div class="d-flex align-center justify-center fill-height">
+                      <v-progress-circular indeterminate color="primary" size="28" width="3" />
+                    </div>
+                  </template>
+                </v-img>
                 <div
                   v-else
                   class="d-flex align-center justify-center text-medium-emphasis"
@@ -232,6 +361,7 @@
             variant="tonal"
             color="error"
             prepend-icon="mdi-delete-outline"
+            :disabled="purging"
             :data-testid="`purge-dupe-btn-${pair.loser.id}`"
             @click="openPurgeOne(pair)"
           >
@@ -239,14 +369,45 @@
           </v-btn>
         </v-card-actions>
       </v-card>
+
+      <!-- Bottom Pagination -->
+      <div v-if="dupesTotalPages > 1" class="d-flex justify-center pt-2 pb-4">
+        <v-pagination
+          :model-value="dupesPage"
+          :length="dupesTotalPages"
+          :total-visible="7"
+          rounded="circle"
+          data-testid="dupes-pagination-bottom"
+          @update:model-value="onPageChange"
+        />
+      </div>
     </div>
 
-    <v-card v-else class="md3-card pa-12 text-center">
-      <v-icon icon="mdi-check-circle-outline" color="success" size="52" />
-      <div class="text-h6 mt-3">All clean!</div>
-      <div class="text-body-2 text-medium-emphasis mt-1">
-        No quarantined perceptual duplicates waiting in /dupes_review/.
+    <v-card v-else-if="!dupesLoading" class="md3-card pa-12 text-center">
+      <v-icon
+        :icon="hasActiveFilters ? 'mdi-filter-off-outline' : 'mdi-check-circle-outline'"
+        :color="hasActiveFilters ? 'primary' : 'success'"
+        size="52"
+      />
+      <div class="text-h6 mt-3">
+        {{ hasActiveFilters ? 'No matching duplicates' : 'All clean!' }}
       </div>
+      <div class="text-body-2 text-medium-emphasis mt-1">
+        {{
+          hasActiveFilters
+            ? 'Try relaxing or clearing the active filters above.'
+            : 'No quarantined perceptual duplicates waiting in /dupes_review/.'
+        }}
+      </div>
+      <v-btn
+        v-if="hasActiveFilters"
+        variant="tonal"
+        color="primary"
+        class="mt-4"
+        @click="resetFilters"
+      >
+        Clear Filters
+      </v-btn>
     </v-card>
 
     <!-- Full-size Lightbox Preview Dialog -->
@@ -292,7 +453,30 @@
         <v-card-actions>
           <v-spacer />
           <v-btn variant="text" @click="purgeOneDialogOpen = false">Cancel</v-btn>
-          <v-btn variant="flat" color="error" @click="confirmPurgeOne">Purge File</v-btn>
+          <v-btn variant="flat" color="error" :loading="purging" @click="confirmPurgeOne">
+            Purge File
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
+
+    <!-- Confirm Purge Current Page Dialog -->
+    <v-dialog v-model="purgePageDialogOpen" max-width="460">
+      <v-card class="pa-2">
+        <v-card-title class="text-h6">
+          Purge {{ dupes.length }} file(s) on this page?
+        </v-card-title>
+        <v-card-text class="text-body-2 text-medium-emphasis">
+          Only the <strong>{{ dupes.length }}</strong> quarantined duplicates currently shown on page
+          {{ dupesPage }} will be deleted from <code class="mono-code">/dupes_review/</code>.
+          Winning files in <code class="mono-code">/photos/</code> will not be touched.
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer />
+          <v-btn variant="text" @click="purgePageDialogOpen = false">Cancel</v-btn>
+          <v-btn variant="flat" color="error" :loading="purging" @click="confirmPurgePage">
+            Purge This Page
+          </v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
@@ -301,7 +485,7 @@
     <v-dialog v-model="purgeAllDialogOpen" max-width="460">
       <v-card class="pa-2">
         <v-card-title class="text-h6">
-          Purge all {{ dupes.length }} quarantined file(s)?
+          Purge all {{ totalQuarantined.toLocaleString() }} quarantined file(s)?
         </v-card-title>
         <v-card-text class="text-body-2 text-medium-emphasis">
           All files in <code class="mono-code">/dupes_review/</code> will be permanently deleted
@@ -311,7 +495,9 @@
         <v-card-actions>
           <v-spacer />
           <v-btn variant="text" @click="purgeAllDialogOpen = false">Cancel</v-btn>
-          <v-btn variant="flat" color="error" @click="confirmPurgeAll">Purge All</v-btn>
+          <v-btn variant="flat" color="error" :loading="purging" @click="confirmPurgeAll">
+            Purge All
+          </v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
@@ -319,25 +505,105 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import {
   api,
   formatBytes,
   formatDateTime,
   type DupePairItem,
+  type DupeSortOption,
   type MediaSummaryItem,
 } from '../api/client'
 import { useAppState } from '../composables/useAppState'
 import { useNotifications } from '../composables/useNotifications'
 
-const { dupes, dupesLoading, loadDupes, refreshAll } = useAppState()
+const {
+  status,
+  accounts,
+  dupes,
+  dupesTotal,
+  dupesPage,
+  dupesPageSize,
+  dupesTotalPages,
+  dupesSort,
+  dupesAccountFilter,
+  dupesMaxDistance,
+  dupesLoading,
+  loadStatus,
+  loadDupes,
+} = useAppState()
 const { notify } = useNotifications()
 
 const previewOpen = ref(false)
 const previewItem = ref<MediaSummaryItem | null>(null)
 const purgeOneDialogOpen = ref(false)
 const pendingPurgePair = ref<DupePairItem | null>(null)
+const purgePageDialogOpen = ref(false)
 const purgeAllDialogOpen = ref(false)
+const purging = ref(false)
+
+const sortOptions: { title: string; value: DupeSortOption }[] = [
+  { title: 'Closest match', value: 'closest' },
+  { title: 'Newest', value: 'newest' },
+  { title: 'Largest file', value: 'largest' },
+]
+
+const distanceOptions: { title: string; value: number | null }[] = [
+  { title: 'Any distance', value: null },
+  { title: 'Exact match (0)', value: 0 },
+  { title: 'Very close (≤ 1)', value: 1 },
+  { title: 'Close (≤ 2)', value: 2 },
+  { title: 'Threshold (≤ 4)', value: 4 },
+]
+
+const pageSizeOptions = [
+  { title: '12 per page', value: 12 },
+  { title: '24 per page', value: 24 },
+  { title: '48 per page', value: 48 },
+]
+
+const accountFilterOptions = computed(() => {
+  const names = new Set<string>()
+  for (const acc of accounts.value) {
+    names.add(acc.name)
+  }
+  for (const pair of dupes.value) {
+    if (pair.loser.source_account) {
+      names.add(pair.loser.source_account)
+    }
+  }
+  return [
+    { title: 'All accounts', value: null as string | null },
+    ...Array.from(names)
+      .sort()
+      .map((name) => ({ title: name, value: name })),
+  ]
+})
+
+const totalQuarantined = computed(
+  () => status.value?.library.quarantined ?? dupesTotal.value,
+)
+
+const hasActiveFilters = computed(
+  () => dupesAccountFilter.value !== null || dupesMaxDistance.value !== null,
+)
+
+const rangeStart = computed(() =>
+  dupesTotal.value === 0 ? 0 : (dupesPage.value - 1) * dupesPageSize.value + 1,
+)
+
+const rangeEnd = computed(() =>
+  Math.min(dupesTotal.value, (dupesPage.value - 1) * dupesPageSize.value + dupes.value.length),
+)
+
+function resetFilters(): void {
+  dupesAccountFilter.value = null
+  dupesMaxDistance.value = null
+}
+
+async function refreshDupes(): Promise<void> {
+  await Promise.all([loadStatus(), loadDupes()])
+}
 
 function openPreview(item: MediaSummaryItem): void {
   previewItem.value = item
@@ -353,23 +619,63 @@ async function confirmPurgeOne(): Promise<void> {
   const pair = pendingPurgePair.value
   if (!pair) return
   purgeOneDialogOpen.value = false
+  purging.value = true
   try {
     await api.purgeDupe(pair.loser.id)
     notify(`Purged '${pair.loser.original_filename}'`, 'success')
-    await refreshAll()
+    await refreshDupes()
   } catch (err) {
     notify(err instanceof Error ? err.message : 'Failed to purge file', 'error')
+  } finally {
+    purging.value = false
+  }
+}
+
+async function confirmPurgePage(): Promise<void> {
+  const ids = dupes.value.map((pair) => pair.loser.id)
+  if (!ids.length) return
+  purgePageDialogOpen.value = false
+  purging.value = true
+  try {
+    const res = await api.purgeDupeBatch(ids)
+    notify(`Purged ${res.purged_count} quarantined duplicate(s) from this page`, 'success')
+    await refreshDupes()
+  } catch (err) {
+    notify(err instanceof Error ? err.message : 'Failed to purge page', 'error')
+  } finally {
+    purging.value = false
   }
 }
 
 async function confirmPurgeAll(): Promise<void> {
   purgeAllDialogOpen.value = false
+  purging.value = true
   try {
     const res = await api.purgeAllDupes()
-    notify(`Purged ${res.purged_count} quarantined duplicate(s)`, 'success')
-    await refreshAll()
+    notify(`Purged ${res.purged_count.toLocaleString()} quarantined duplicate(s)`, 'success')
+    dupesPage.value = 1
+    await refreshDupes()
   } catch (err) {
     notify(err instanceof Error ? err.message : 'Failed to purge duplicates', 'error')
+  } finally {
+    purging.value = false
   }
 }
+
+function onPageChange(newPage: number): void {
+  if (newPage === dupesPage.value) return
+  dupesPage.value = newPage
+  loadDupes()
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+
+// Reset to page 1 when sort/filter/pageSize changes
+watch([dupesSort, dupesAccountFilter, dupesMaxDistance, dupesPageSize], () => {
+  dupesPage.value = 1
+  loadDupes()
+})
+
+onMounted(() => {
+  loadDupes()
+})
 </script>

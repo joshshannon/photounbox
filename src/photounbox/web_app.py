@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from io import BytesIO
 import logging
+import math
 import os
 from pathlib import Path
-from typing import Any, Optional
+import tempfile
+import threading
+from typing import Any, Iterable, Optional
 from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Query
@@ -27,9 +30,12 @@ logger = logging.getLogger(__name__)
 
 STATIC_INDEX = Path(__file__).parent / "static" / "index.html"
 
+# Limit concurrent image decodes so low-RAM hosts (e.g. Raspberry Pi) stay responsive
+_THUMB_DECODE_SEMAPHORE = threading.Semaphore(4)
+
 
 def _resolve_frontend_dist() -> Optional[Path]:
-    """Locate the built Vue/Vite/Quasar SPA dist directory if present."""
+    """Locate the built Vue/Vite SPA dist directory if present."""
     candidates: list[Path] = []
     env_dir = os.environ.get("FRONTEND_DIST_DIR", "").strip()
     if env_dir:
@@ -57,6 +63,10 @@ class SyncTriggerRequest(BaseModel):
     dry_run: Optional[bool] = None
     account: Optional[str] = None
     local_only: bool = False
+
+
+class PurgeBatchRequest(BaseModel):
+    ids: list[int]
 
 
 def _is_within(path: Path, root: Path) -> bool:
@@ -294,10 +304,37 @@ def create_web_app(
     # /dupes_review/ Visual Side-by-Side Viewer & Purge
     # ------------------------------------------------------------------
 
+    thumb_cache_dir = config.data_dir / ".thumb_cache"
+
+    def _evict_thumb_cache(record_ids: Iterable[int]) -> None:
+        if not thumb_cache_dir.is_dir():
+            return
+        for rec_id in record_ids:
+            for cached in thumb_cache_dir.glob(f"{rec_id}_*.jpg"):
+                try:
+                    cached.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
     @app.get("/api/dupes")
-    def list_dupes() -> dict[str, Any]:
+    def list_dupes(
+        page: int = Query(default=1, ge=1),
+        page_size: int = Query(default=12, ge=1, le=100),
+        account: Optional[str] = Query(default=None),
+        max_distance: Optional[int] = Query(default=None, ge=0, le=64),
+        sort: str = Query(default="closest"),
+    ) -> dict[str, Any]:
+        clean_sort = sort if sort in {"closest", "newest", "largest"} else "closest"
+        clean_account = account.strip() if account and account.strip() else None
         with DedupeDB(config.db_path) as db:
-            pairs = db.list_quarantined_pairs()
+            total, pairs = db.list_quarantined_pairs_paginated(
+                page=page,
+                page_size=page_size,
+                account=clean_account,
+                max_distance=max_distance,
+                sort=clean_sort,
+            )
+        total_pages = math.ceil(total / page_size) if total > 0 else 0
         items = [
             {
                 "loser": _serialize_media_summary(loser),
@@ -306,7 +343,14 @@ def create_web_app(
             }
             for loser, winner in pairs
         ]
-        return {"count": len(items), "dupes": items}
+        return {
+            "count": total,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "total_pages": total_pages,
+            "dupes": items,
+        }
 
     @app.get("/api/media/thumb/{record_id}")
     def media_thumbnail(record_id: int, size: int = Query(default=480, ge=64, le=1200)) -> Response:
@@ -321,25 +365,68 @@ def create_web_app(
             or _is_within(file_path, config.dupes_review_dir)
         ):
             raise HTTPException(status_code=403, detail="Media path outside allowed directories")
-        if not file_path.exists() or not file_path.is_file():
+        try:
+            src_stat = file_path.stat()
+        except OSError as exc:
+            raise HTTPException(status_code=404, detail="Media file not found on disk") from exc
+        if not file_path.is_file():
             raise HTTPException(status_code=404, detail="Media file not found on disk")
 
+        cache_headers = {"Cache-Control": "private, max-age=86400"}
+        cache_path = thumb_cache_dir / f"{record_id}_{size}_{src_stat.st_mtime_ns}.jpg"
+        if cache_path.is_file():
+            return FileResponse(str(cache_path), media_type="image/jpeg", headers=cache_headers)
+
         ensure_heif_registered()
-        try:
-            with Image.open(file_path) as img:
-                transposed = ImageOps.exif_transpose(img).convert("RGB")
-                transposed.thumbnail((size, size))
-                buf = BytesIO()
-                transposed.save(buf, format="JPEG", quality=82)
-                return Response(
-                    content=buf.getvalue(),
-                    media_type="image/jpeg",
-                    headers={"Cache-Control": "private, max-age=300"},
+        with _THUMB_DECODE_SEMAPHORE:
+            # Re-check cache after acquiring semaphore in case a peer request finished it
+            if cache_path.is_file():
+                return FileResponse(str(cache_path), media_type="image/jpeg", headers=cache_headers)
+            try:
+                with Image.open(file_path) as img:
+                    if (img.format or "").upper() == "JPEG":
+                        try:
+                            img.draft("RGB", (size, size))
+                        except Exception:
+                            pass
+                    transposed = ImageOps.exif_transpose(img).convert("RGB")
+                    transposed.thumbnail((size, size), Image.Resampling.LANCZOS)
+                    buf = BytesIO()
+                    transposed.save(buf, format="JPEG", quality=80, optimize=True)
+                    jpeg_bytes = buf.getvalue()
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=415, detail=f"Cannot render thumbnail for {file_path.name}: {exc}"
+                ) from exc
+
+            try:
+                thumb_cache_dir.mkdir(parents=True, exist_ok=True)
+                # Clean stale mtime variants for the same (record_id, size)
+                for old_cached in thumb_cache_dir.glob(f"{record_id}_{size}_*.jpg"):
+                    if old_cached != cache_path:
+                        old_cached.unlink(missing_ok=True)
+                fd, tmp_name = tempfile.mkstemp(
+                    prefix=f".tmp_{record_id}_{size}_",
+                    suffix=".jpg",
+                    dir=str(thumb_cache_dir),
                 )
-        except Exception as exc:
-            raise HTTPException(
-                status_code=415, detail=f"Cannot render thumbnail for {file_path.name}: {exc}"
-            ) from exc
+                try:
+                    with os.fdopen(fd, "wb") as fh:
+                        fh.write(jpeg_bytes)
+                    os.replace(tmp_name, cache_path)
+                except Exception:
+                    try:
+                        os.unlink(tmp_name)
+                    except OSError:
+                        pass
+                    raise
+                return FileResponse(str(cache_path), media_type="image/jpeg", headers=cache_headers)
+            except OSError:
+                return Response(
+                    content=jpeg_bytes,
+                    media_type="image/jpeg",
+                    headers=cache_headers,
+                )
 
     def _purge_single_record(db: DedupeDB, record_id: int) -> bool:
         rec = db.get_by_id(record_id)
@@ -355,7 +442,63 @@ def create_web_app(
         if file_path.exists():
             file_path.unlink()
         db.mark_purged(record_id)
+        _evict_thumb_cache([record_id])
         return True
+
+    @app.post("/api/dupes/purge-batch")
+    def purge_batch_dupes(payload: PurgeBatchRequest) -> dict[str, Any]:
+        unique_ids = list(dict.fromkeys(payload.ids))
+        if not unique_ids:
+            return {"purged_count": 0}
+        purged_ids: list[int] = []
+        with DedupeDB(config.db_path) as db:
+            to_delete: list[tuple[int, Path]] = []
+            for record_id in unique_ids:
+                rec = db.get_by_id(record_id)
+                if rec is None or rec.status != "quarantined":
+                    continue
+                file_path = Path(rec.dest_path)
+                if not _is_within(file_path, config.dupes_review_dir):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Refusing to delete file outside /dupes_review/",
+                    )
+                to_delete.append((record_id, file_path))
+
+            for record_id, file_path in to_delete:
+                if file_path.exists():
+                    file_path.unlink()
+                purged_ids.append(record_id)
+
+            if purged_ids:
+                db.mark_purged_many(purged_ids)
+        _evict_thumb_cache(purged_ids)
+        return {"purged_count": len(purged_ids)}
+
+    @app.post("/api/dupes/purge-all")
+    def purge_all_dupes() -> dict[str, Any]:
+        purged_ids: list[int] = []
+        with DedupeDB(config.db_path) as db:
+            rows = db.list_all_quarantined_files()
+            to_delete: list[tuple[int, Path]] = []
+            for record_id, dest_path in rows:
+                file_path = Path(dest_path)
+                if not _is_within(file_path, config.dupes_review_dir):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Refusing to delete file outside /dupes_review/",
+                    )
+                to_delete.append((record_id, file_path))
+
+            for record_id, file_path in to_delete:
+                if file_path.exists():
+                    file_path.unlink()
+                purged_ids.append(record_id)
+
+            if purged_ids:
+                db.mark_purged_many(purged_ids)
+        _evict_thumb_cache(purged_ids)
+        return {"purged_count": len(purged_ids)}
 
     @app.post("/api/dupes/{record_id}/purge")
     def purge_dupe(record_id: int) -> dict[str, Any]:
@@ -364,16 +507,6 @@ def create_web_app(
         if not purged:
             raise HTTPException(status_code=404, detail="Quarantined duplicate not found")
         return {"purged": True, "id": record_id}
-
-    @app.post("/api/dupes/purge-all")
-    def purge_all_dupes() -> dict[str, Any]:
-        count = 0
-        with DedupeDB(config.db_path) as db:
-            pairs = db.list_quarantined_pairs()
-            for loser, _winner in pairs:
-                if loser.id is not None and _purge_single_record(db, loser.id):
-                    count += 1
-        return {"purged_count": count}
 
     # SPA history-mode catch-all (must be registered LAST after all /api and /oauth routes)
     @app.get("/{full_path:path}")

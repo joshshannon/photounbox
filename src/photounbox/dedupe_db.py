@@ -586,20 +586,137 @@ class DedupeDB:
         self._conn.commit()
         return cur.rowcount > 0
 
-    def list_quarantined_pairs(self) -> list[tuple[MediaRecord, Optional[MediaRecord]]]:
-        """Return (quarantined_loser, active_winner) pairs for the /dupes_review/ UI."""
+    def mark_purged_many(self, record_ids: list[int]) -> int:
+        """Bulk-mark quarantined records as purged in a single SQLite transaction."""
+        if not record_ids:
+            return 0
+        total = 0
+        # Chunk to stay well under SQLite's max variable limit (999)
+        for i in range(0, len(record_ids), 500):
+            chunk = record_ids[i : i + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            cur = self._conn.execute(
+                f"UPDATE media_files SET status = 'purged' WHERE status = 'quarantined' AND id IN ({placeholders})",
+                chunk,
+            )
+            total += cur.rowcount
+        self._conn.commit()
+        return total
+
+    def list_all_quarantined_files(self) -> list[tuple[int, str]]:
+        """Return lightweight (id, dest_path) tuples for all quarantined rows (used for fast purge-all)."""
         cur = self._conn.execute(
-            """
-            SELECT * FROM media_files
-            WHERE status = 'quarantined'
-            ORDER BY processed_at DESC, id DESC
-            """
+            "SELECT id, dest_path FROM media_files WHERE status = 'quarantined'"
         )
-        losers = [_row_to_record(r) for r in cur.fetchall()]
-        pairs: list[tuple[MediaRecord, Optional[MediaRecord]]] = []
-        for loser in losers:
-            winner = self.get_by_id(loser.duplicate_of_id) if loser.duplicate_of_id else None
-            pairs.append((loser, winner))
+        return [(int(row["id"]), str(row["dest_path"])) for row in cur.fetchall()]
+
+    def list_quarantined_pairs_paginated(
+        self,
+        *,
+        page: int = 1,
+        page_size: int = 24,
+        account: Optional[str] = None,
+        max_distance: Optional[int] = None,
+        sort: str = "closest",
+    ) -> tuple[int, list[tuple[MediaRecord, Optional[MediaRecord]]]]:
+        """Return (total_count, page_of_(loser, winner)_pairs) using a single SQL LEFT JOIN."""
+        where_clauses = ["q.status = 'quarantined'"]
+        params: list[Any] = []
+
+        if account:
+            where_clauses.append("q.source_account = ?")
+            params.append(account)
+        if max_distance is not None:
+            where_clauses.append("q.hamming_distance IS NOT NULL AND q.hamming_distance <= ?")
+            params.append(max_distance)
+
+        where_sql = " AND ".join(where_clauses)
+
+        count_cur = self._conn.execute(
+            f"SELECT COUNT(*) FROM media_files q WHERE {where_sql}",
+            params,
+        )
+        total = int(count_cur.fetchone()[0])
+        if total == 0:
+            return 0, []
+
+        order_map = {
+            "closest": "COALESCE(q.hamming_distance, 999) ASC, q.processed_at DESC, q.id DESC",
+            "newest": "q.processed_at DESC, q.id DESC",
+            "largest": "q.file_size DESC, q.id DESC",
+        }
+        order_sql = order_map.get(sort, order_map["closest"])
+        offset = max(0, (page - 1) * page_size)
+
+        cols = (
+            "id",
+            "raw_sha256",
+            "final_sha256",
+            "phash",
+            "width",
+            "height",
+            "file_size",
+            "is_edited",
+            "has_gps",
+            "has_description",
+            "original_filename",
+            "dest_path",
+            "capture_date",
+            "capture_epoch",
+            "source_account",
+            "export_batch_id",
+            "processed_at",
+            "status",
+            "duplicate_of_id",
+            "hamming_distance",
+        )
+        select_q = ", ".join(f"q.{c} AS q_{c}" for c in cols)
+        select_w = ", ".join(f"w.{c} AS w_{c}" for c in cols)
+
+        cur = self._conn.execute(
+            f"""
+            SELECT {select_q}, {select_w}
+            FROM media_files q
+            LEFT JOIN media_files w ON q.duplicate_of_id = w.id
+            WHERE {where_sql}
+            ORDER BY {order_sql}
+            LIMIT ? OFFSET ?
+            """,
+            [*params, page_size, offset],
+        )
+
+        def _extract(row: sqlite3.Row, prefix: str) -> Optional[MediaRecord]:
+            if row[f"{prefix}id"] is None:
+                return None
+            return MediaRecord(
+                id=row[f"{prefix}id"],
+                raw_sha256=row[f"{prefix}raw_sha256"],
+                final_sha256=row[f"{prefix}final_sha256"],
+                phash=row[f"{prefix}phash"],
+                width=row[f"{prefix}width"],
+                height=row[f"{prefix}height"],
+                file_size=row[f"{prefix}file_size"],
+                is_edited=bool(row[f"{prefix}is_edited"]),
+                has_gps=bool(row[f"{prefix}has_gps"]),
+                has_description=bool(row[f"{prefix}has_description"]),
+                original_filename=row[f"{prefix}original_filename"],
+                dest_path=row[f"{prefix}dest_path"],
+                capture_date=row[f"{prefix}capture_date"],
+                capture_epoch=row[f"{prefix}capture_epoch"],
+                source_account=row[f"{prefix}source_account"],
+                export_batch_id=row[f"{prefix}export_batch_id"],
+                processed_at=row[f"{prefix}processed_at"],
+                status=row[f"{prefix}status"],
+                duplicate_of_id=row[f"{prefix}duplicate_of_id"],
+                hamming_distance=row[f"{prefix}hamming_distance"],
+            )
+
+        pairs = [(_extract(r, "q_"), _extract(r, "w_")) for r in cur.fetchall()]
+        return total, [(l, w) for l, w in pairs if l is not None]
+
+    def list_quarantined_pairs(self) -> list[tuple[MediaRecord, Optional[MediaRecord]]]:
+        """Return (quarantined_loser, active_winner) pairs (single JOIN)."""
+        _total, pairs = self.list_quarantined_pairs_paginated(page=1, page_size=100_000)
         return pairs
 
     def update_metadata_after_rescue(

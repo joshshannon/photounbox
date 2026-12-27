@@ -108,6 +108,25 @@ export interface DupePairItem {
   hamming_distance: number | null
 }
 
+export type DupeSortOption = 'closest' | 'newest' | 'largest'
+
+export interface DupesQueryParams {
+  page?: number
+  page_size?: number
+  account?: string | null
+  max_distance?: number | null
+  sort?: DupeSortOption
+}
+
+export interface DupesPageResponse {
+  count: number
+  total: number
+  page: number
+  page_size: number
+  total_pages: number
+  dupes: DupePairItem[]
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(url, {
     headers: { 'Content-Type': 'application/json' },
@@ -172,13 +191,29 @@ export const api = {
     return request<{ runs: SyncRunItem[] }>(`/api/runs?limit=${limit}`)
   },
 
-  getDupes(): Promise<{ count: number; dupes: DupePairItem[] }> {
-    return request<{ count: number; dupes: DupePairItem[] }>('/api/dupes')
+  getDupes(params?: DupesQueryParams): Promise<DupesPageResponse> {
+    const qs = new URLSearchParams()
+    if (params?.page) qs.set('page', String(params.page))
+    if (params?.page_size) qs.set('page_size', String(params.page_size))
+    if (params?.account) qs.set('account', params.account)
+    if (params?.max_distance !== undefined && params?.max_distance !== null) {
+      qs.set('max_distance', String(params.max_distance))
+    }
+    if (params?.sort) qs.set('sort', params.sort)
+    const query = qs.toString()
+    return request<DupesPageResponse>(query ? `/api/dupes?${query}` : '/api/dupes')
   },
 
   purgeDupe(id: number): Promise<{ purged: boolean; id: number }> {
     return request<{ purged: boolean; id: number }>(`/api/dupes/${id}/purge`, {
       method: 'POST',
+    })
+  },
+
+  purgeDupeBatch(ids: number[]): Promise<{ purged_count: number }> {
+    return request<{ purged_count: number }>('/api/dupes/purge-batch', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
     })
   },
 

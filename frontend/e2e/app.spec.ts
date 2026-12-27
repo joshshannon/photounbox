@@ -114,13 +114,24 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     page,
   }) => {
     await page.goto('/dupes')
+    await expect(page.getByTestId('dupes-toolbar')).toBeVisible()
+    await expect(page.getByTestId('dupes-range-summary')).toContainText('Showing 1–2 of 2')
+    await expect(page.getByTestId('purge-page-btn')).toContainText('Purge Page (2)')
+    await expect(page.getByTestId('purge-all-btn')).toContainText('Purge All (2)')
+
     const cards = page.locator('[data-testid^="dupe-card-"]')
     await expect(cards).toHaveCount(2)
+
+    // Scroll each card into view so lazy-loaded <v-img> elements load cleanly
+    for (let i = 0; i < 2; i++) {
+      await cards.nth(i).scrollIntoViewIfNeeded()
+    }
 
     // Verify all rendered comparison images loaded with naturalWidth > 0
     const imgs = page.locator('.v-img__img')
     await expect(imgs).toHaveCount(4)
     for (let i = 0; i < 4; i++) {
+      await imgs.nth(i).scrollIntoViewIfNeeded()
       await expect
         .poll(async () => imgs.nth(i).evaluate((el: HTMLImageElement) => el.naturalWidth))
         .toBeGreaterThan(0)
