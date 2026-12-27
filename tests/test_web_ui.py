@@ -10,10 +10,11 @@ from urllib.parse import parse_qs, urlparse
 
 from fastapi.testclient import TestClient
 
+from photounbox.auth_session import SESSION_COOKIE_NAME, SessionManager, SessionUser, sanitize_next_path
 from photounbox.config import AppConfig
 from photounbox.coordinator import SyncCoordinator
 from photounbox.dedupe_db import DedupeDB, MediaRecord
-from photounbox.google_oauth import GoogleOAuthManager, OAuthTokenBundle
+from photounbox.google_oauth import GoogleOAuthManager, OAuthTokenBundle, OidcUserClaims
 from photounbox.pipeline import SyncPipeline
 from photounbox.web_app import create_web_app
 
@@ -616,3 +617,165 @@ def test_web_ui_reconciles_stale_running_runs_and_supports_cancel(app_config: Ap
 
     final_runs = {r["id"]: r for r in slow_client.get("/api/runs").json()["runs"]}
     assert final_runs[active_id]["status"] == "cancelled"
+
+
+def test_session_manager_signing_expiry_and_next_path(app_config: AppConfig) -> None:
+    mgr = SessionManager.from_config(app_config)
+    secret_file = app_config.data_dir / ".session_secret"
+    assert secret_file.is_file()
+
+    # Re-instantiating loads the persisted secret cleanly
+    mgr2 = SessionManager.from_config(app_config)
+    user = SessionUser(
+        sub="google-sub-1",
+        email="Alice@Example.com",
+        name="Alice Example",
+        picture="https://example.com/avatar.png",
+    )
+    tok = mgr.create_token(user, now=1000.0)
+    parsed = mgr2.verify_token(tok, now=1100.0)
+    assert parsed is not None
+    assert parsed.email == "alice@example.com"
+    assert parsed.name == "Alice Example"
+    assert parsed.picture == "https://example.com/avatar.png"
+
+    # Tampered signature or expired token rejected
+    tampered = tok[:-4] + "AAAA"
+    assert mgr2.verify_token(tampered, now=1100.0) is None
+    assert mgr2.verify_token(tok, now=1000.0 + mgr.ttl_seconds + 1) is None
+
+    # Open redirect protection
+    assert sanitize_next_path("/dupes?sort=captured") == "/dupes?sort=captured"
+    assert sanitize_next_path("//evil.example.com") == "/"
+    assert sanitize_next_path("https://evil.example.com") == "/"
+    assert sanitize_next_path("/\nLocation: evil") == "/"
+
+
+def test_google_oidc_login_flow_and_api_enforcement(app_config: AppConfig) -> None:
+    """Verify OIDC sign-in reusing /oauth/callback, email allowlist, 401 protection, and logout."""
+    app_config.auth_allowed_emails = ("alice@example.com",)
+
+    class _StubOidcOAuthManager(_StubOAuthManager):
+        def exchange_oidc_code(
+            self,
+            *,
+            code: str,
+            code_verifier: Optional[str],
+            expected_nonce: str,
+        ) -> OidcUserClaims:
+            assert expected_nonce
+            if code == "unauthorized-code":
+                return OidcUserClaims(
+                    sub="sub-intruder",
+                    email="intruder@example.com",
+                    email_verified=True,
+                    name="Intruder",
+                )
+            if code == "unverified-code":
+                return OidcUserClaims(
+                    sub="sub-alice",
+                    email="alice@example.com",
+                    email_verified=False,
+                    name="Alice Example",
+                )
+            assert code == "valid-oidc-code"
+            return OidcUserClaims(
+                sub="sub-alice",
+                email="alice@example.com",
+                email_verified=True,
+                name="Alice Example",
+                picture="https://example.com/alice.png",
+            )
+
+    coordinator = SyncCoordinator(app_config)
+    oauth = _StubOidcOAuthManager(app_config)
+    app = create_web_app(app_config, coordinator, oauth_manager=oauth)
+    client = TestClient(app, base_url="https://photounbox.example.com")
+
+    # Healthcheck and /api/auth/me stay accessible while API endpoints require auth
+    assert client.get("/healthz").status_code == 200
+    me = client.get("/api/auth/me").json()
+    assert me == {"auth_enabled": True, "authenticated": False, "user": None}
+    assert client.get("/api/status").status_code == 401
+    assert client.get("/api/accounts").status_code == 401
+    assert client.get("/api/runs").status_code == 401
+    assert client.get("/api/dupes").status_code == 401
+
+    # Start OIDC login -> redirects to Google with openid email profile & existing /oauth/callback
+    login_resp = client.get("/auth/login?next=/dupes", follow_redirects=False)
+    assert login_resp.status_code == 302
+    parsed = urlparse(login_resp.headers["location"])
+    qs = parse_qs(parsed.query)
+    assert parsed.netloc == "accounts.google.com"
+    assert qs["redirect_uri"] == ["https://photounbox.example.com/oauth/callback"]
+    assert qs["access_type"] == ["online"]
+    scopes = set(qs["scope"][0].split())
+    assert {"openid", "email", "profile"}.issubset(scopes)
+    assert app_config.google_drive_scope not in scopes
+    assert qs["nonce"][0]
+
+    # Unauthorized email rejected without issuing cookie
+    bad_email_cb = client.get(
+        f"/oauth/callback?code=unauthorized-code&state={qs['state'][0]}",
+        follow_redirects=False,
+    )
+    assert bad_email_cb.status_code == 302
+    assert "auth_error=" in bad_email_cb.headers["location"]
+    assert SESSION_COOKIE_NAME not in client.cookies
+
+    # Unverified email rejected
+    login_resp2 = client.get("/auth/login", follow_redirects=False)
+    state2 = parse_qs(urlparse(login_resp2.headers["location"]).query)["state"][0]
+    unverified_cb = client.get(
+        f"/oauth/callback?code=unverified-code&state={state2}",
+        follow_redirects=False,
+    )
+    assert unverified_cb.status_code == 302
+    assert "auth_error=" in unverified_cb.headers["location"]
+    assert SESSION_COOKIE_NAME not in client.cookies
+
+    # Authorized user succeeds, gets HttpOnly session cookie, and redirects to /dupes
+    login_resp3 = client.get("/auth/login?next=/dupes", follow_redirects=False)
+    state3 = parse_qs(urlparse(login_resp3.headers["location"]).query)["state"][0]
+    ok_cb = client.get(
+        f"/oauth/callback?code=valid-oidc-code&state={state3}",
+        follow_redirects=False,
+    )
+    assert ok_cb.status_code == 302
+    assert ok_cb.headers["location"] == "/dupes"
+    assert SESSION_COOKIE_NAME in client.cookies
+
+    # Authenticated API access succeeds and returns user profile
+    me_authed = client.get("/api/auth/me").json()
+    assert me_authed["auth_enabled"] is True
+    assert me_authed["authenticated"] is True
+    assert me_authed["user"]["email"] == "alice@example.com"
+    assert me_authed["user"]["name"] == "Alice Example"
+    assert me_authed["user"]["picture"] == "https://example.com/alice.png"
+    assert client.get("/api/status").status_code == 200
+    assert client.get("/api/accounts").status_code == 200
+
+    # Drive OAuth connect flow works normally while signed in
+    drive_start = client.post(
+        "/api/accounts/oauth/start",
+        json={"name": "alice", "drive_folder": "Takeout"},
+    )
+    assert drive_start.status_code == 200
+    drive_state = parse_qs(urlparse(drive_start.json()["auth_url"]).query)["state"][0]
+    drive_cb = client.get(
+        f"/oauth/callback?code=valid-auth-code&state={drive_state}",
+        follow_redirects=False,
+    )
+    assert drive_cb.status_code == 302
+    assert "notice=" in drive_cb.headers["location"]
+
+    # Removing email from allowlist immediately invalidates active session
+    app_config.auth_allowed_emails = ("bob@example.com",)
+    assert client.get("/api/status").status_code == 401
+    app_config.auth_allowed_emails = ("alice@example.com",)
+    assert client.get("/api/status").status_code == 200
+
+    # Sign out clears cookie and revokes access
+    logout_resp = client.post("/auth/logout")
+    assert logout_resp.status_code == 200
+    assert client.get("/api/status").status_code == 401

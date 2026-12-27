@@ -1,3 +1,16 @@
+export interface AuthUser {
+  sub: string
+  email: string
+  name: string
+  picture: string | null
+}
+
+export interface AuthMeResponse {
+  auth_enabled: boolean
+  authenticated: boolean
+  user: AuthUser | null
+}
+
 export interface ActiveRunInfo {
   run_id: number | null
   trigger: string
@@ -18,6 +31,7 @@ export interface LibraryStats {
 export interface AppConfigSummary {
   oauth_configured: boolean
   oauth_redirect_uri: string
+  auth_enabled?: boolean
   base_url: string
   google_drive_scope: string
   schedule_cron: string
@@ -137,13 +151,23 @@ export interface DupesPageResponse {
   dupes: DupePairItem[]
 }
 
+let unauthorizedHandler: (() => void) | null = null
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(url, {
+    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     ...init,
   })
   const data = await resp.json().catch(() => ({}))
   if (!resp.ok) {
+    if (resp.status === 401 && url !== '/api/auth/me' && unauthorizedHandler) {
+      unauthorizedHandler()
+    }
     const detail = typeof data?.detail === 'string' ? data.detail : `HTTP ${resp.status}`
     throw new Error(detail)
   }
@@ -151,6 +175,16 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  getAuthMe(): Promise<AuthMeResponse> {
+    return request<AuthMeResponse>('/api/auth/me')
+  },
+
+  logout(): Promise<{ signed_out: boolean }> {
+    return request<{ signed_out: boolean }>('/auth/logout', {
+      method: 'POST',
+    })
+  },
+
   getStatus(logLines = 150): Promise<StatusResponse> {
     return request<StatusResponse>(`/api/status?log_lines=${logLines}`)
   },

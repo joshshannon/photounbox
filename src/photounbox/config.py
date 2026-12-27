@@ -48,6 +48,17 @@ def _parse_optional_int(value: Optional[str]) -> Optional[int]:
     return parsed
 
 
+def _parse_email_list(value: Optional[str]) -> tuple[str, ...]:
+    if value is None or value.strip() == "":
+        return ()
+    seen: list[str] = []
+    for raw in value.split(","):
+        cleaned = raw.strip().lower()
+        if cleaned and cleaned not in seen:
+            seen.append(cleaned)
+    return tuple(seen)
+
+
 def validate_account_name(name: str) -> str:
     cleaned = name.strip()
     if not cleaned:
@@ -72,9 +83,12 @@ class AppConfig:
     base_url: str = "http://localhost:8080"
     google_drive_scope: str = "https://www.googleapis.com/auth/drive"
 
-    # Built-in Web UI bind settings
+    # Built-in Web UI bind settings & optional Google OIDC authentication
     web_host: str = "0.0.0.0"
     web_port: int = 8080
+    auth_allowed_emails: tuple[str, ...] = ()
+    auth_session_secret: str = ""
+    auth_session_ttl_hours: int = 168
 
     # Schedule & pipeline behavior
     schedule_cron: str = "0 3 * * *"
@@ -109,6 +123,15 @@ class AppConfig:
     def oauth_redirect_uri(self) -> str:
         return f"{self.base_url.rstrip('/')}/oauth/callback"
 
+    @property
+    def auth_enabled(self) -> bool:
+        return len(self.auth_allowed_emails) > 0
+
+    def is_email_allowed(self, email: Optional[str]) -> bool:
+        if not email:
+            return False
+        return email.strip().lower() in self.auth_allowed_emails
+
     def get_zoneinfo(self) -> ZoneInfo:
         try:
             return ZoneInfo(self.tz)
@@ -138,18 +161,28 @@ def load_app_config(env: Optional[Mapping[str, str]] = None) -> AppConfig:
         source.get("GOOGLE_DRIVE_SCOPE", "https://www.googleapis.com/auth/drive").strip()
         or "https://www.googleapis.com/auth/drive"
     )
+    google_client_id = source.get("GOOGLE_CLIENT_ID", "").strip()
+    google_client_secret = source.get("GOOGLE_CLIENT_SECRET", "").strip()
+    auth_allowed_emails = _parse_email_list(source.get("AUTH_ALLOWED_EMAILS"))
+    if auth_allowed_emails and not (google_client_id and google_client_secret):
+        raise ConfigError(
+            "AUTH_ALLOWED_EMAILS requires GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to be configured."
+        )
 
     return AppConfig(
         data_dir=Path(source.get("DATA_DIR", "/data")),
         staging_dir=Path(source.get("STAGING_DIR", "/staging")),
         photos_dir=Path(source.get("PHOTOS_DIR", "/photos")),
         dupes_review_dir=Path(source.get("DUPES_REVIEW_DIR", "/dupes_review")),
-        google_client_id=source.get("GOOGLE_CLIENT_ID", "").strip(),
-        google_client_secret=source.get("GOOGLE_CLIENT_SECRET", "").strip(),
+        google_client_id=google_client_id,
+        google_client_secret=google_client_secret,
         base_url=base_url,
         google_drive_scope=drive_scope,
         web_host=source.get("WEB_HOST", "0.0.0.0").strip() or "0.0.0.0",
         web_port=_parse_int(source.get("WEB_PORT"), 8080, minimum=1),
+        auth_allowed_emails=auth_allowed_emails,
+        auth_session_secret=source.get("AUTH_SESSION_SECRET", "").strip(),
+        auth_session_ttl_hours=_parse_int(source.get("AUTH_SESSION_TTL_HOURS"), 168, minimum=1),
         schedule_cron=source.get("SCHEDULE_CRON", "0 3 * * *").strip(),
         run_on_startup=_parse_bool(source.get("RUN_ON_STARTUP"), False),
         dry_run=_parse_bool(source.get("DRY_RUN"), False),

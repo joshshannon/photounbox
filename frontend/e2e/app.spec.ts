@@ -255,4 +255,75 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
       })
       .toBe(true)
   })
+
+  test('renders Google OIDC Sign-In gate and top-bar user profile menu when auth is enabled', async ({
+    page,
+  }) => {
+    // 1. Unauthenticated state -> Sign-In gate with error notice
+    await page.route('**/api/auth/me', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          auth_enabled: true,
+          authenticated: false,
+          user: null,
+        }),
+      })
+    })
+
+    await page.goto('/?auth_error=Access%20denied%3A%20not%20authorized')
+    await expect(page.getByTestId('login-card')).toBeVisible()
+    await expect(page.getByTestId('login-error-alert')).toContainText('Access denied')
+    await expect(page.getByTestId('google-signin-btn')).toHaveAttribute('href', '/auth/login')
+    await page.getByTestId('login-theme-switcher').click()
+    await page.getByRole('listitem').filter({ hasText: 'Dark' }).click()
+    await page.waitForTimeout(250)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-08-login-dark.png'),
+      fullPage: true,
+    })
+
+    await page.getByTestId('login-theme-switcher').click()
+    await page.getByRole('listitem').filter({ hasText: 'Light' }).click()
+    await page.waitForTimeout(250)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-09-login-light.png'),
+      fullPage: true,
+    })
+
+    // 2. Authenticated state -> Top-bar user avatar menu shows name, email, and Sign out
+    await page.unroute('**/api/auth/me')
+    await page.route('**/api/auth/me', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          auth_enabled: true,
+          authenticated: true,
+          user: {
+            sub: 'sub-alice',
+            email: 'alice@example.com',
+            name: 'Alice Example',
+            picture: null,
+          },
+        }),
+      })
+    })
+
+    await page.goto('/')
+    await expect(page.getByTestId('user-menu-btn')).toBeVisible()
+    await page.getByTestId('theme-switcher').click()
+    await page.getByTestId('theme-option-dark').click()
+    await page.getByTestId('user-menu-btn').click()
+    await expect(page.getByTestId('user-menu-card')).toBeVisible()
+    await expect(page.getByTestId('user-menu-name')).toContainText('Alice Example')
+    await expect(page.getByTestId('user-menu-email')).toContainText('alice@example.com')
+    await expect(page.getByTestId('sign-out-btn')).toBeVisible()
+    await page.waitForTimeout(250)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-10-user-menu-dark.png'),
+      fullPage: true,
+    })
+  })
 })

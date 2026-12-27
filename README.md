@@ -108,7 +108,7 @@ cp .env.example .env
 docker compose up -d
 ```
 
-> **Access control note:** PhotoUnbox has no built-in login screen—protect it behind your reverse proxy's forward-auth middleware (e.g., Traefik `local-only,traefik-forward-auth`) or keep it on your private LAN/tailnet.
+> **Built-in Google OIDC Login (optional):** Set `AUTH_ALLOWED_EMAILS=alice@example.com,bob@example.com` to protect the Web UI and `/api/*` endpoints with native **Sign in with Google** authentication (displaying your Google profile photo, name, and Sign Out menu in the top bar). It reuses your existing `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `<BASE_URL>/oauth/callback` redirect URI — no extra Google Cloud Console setup or external forward-auth middleware needed. Leave `AUTH_ALLOWED_EMAILS` unset if you prefer open access on a private LAN or external proxy auth.
 
 ---
 
@@ -192,6 +192,9 @@ docker run --rm -v "$(pwd)/tests:/app/tests:ro" --entrypoint sh photounbox:test 
 | `GOOGLE_CLIENT_SECRET` | *(empty)* | Google Cloud OAuth 2.0 Web Application Client Secret. |
 | `BASE_URL` | `http://localhost:8080` | Public HTTPS URL of PhotoUnbox (builds `<BASE_URL>/oauth/callback`). |
 | `GOOGLE_DRIVE_SCOPE` | `https://www.googleapis.com/auth/drive` | OAuth scope (`drive` for optional Drive cleanup, or `drive.readonly`). |
+| `AUTH_ALLOWED_EMAILS` | *(empty)* | Comma-separated Google emails allowed to sign in to the Web UI via Google OIDC (reuses `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` and `/oauth/callback`). Empty disables built-in login. |
+| `AUTH_SESSION_TTL_HOURS` | `168` | Signed `HttpOnly` OIDC session cookie lifetime in hours (default 7 days). |
+| `AUTH_SESSION_SECRET` | *(auto-generated)* | Optional HMAC secret for signing session cookies. When unset, a random key is auto-generated and persisted at `/data/.session_secret`. |
 | `WEB_HOST` / `WEB_PORT` | `0.0.0.0` / `8080` | Built-in Web UI bind address and port. |
 | `SCHEDULE_CRON` | `0 3 * * *` | 5-field cron schedule (in container `TZ`). |
 | `RUN_ON_STARTUP` | `false` | Run an immediate sync pass when starting in `daemon` mode. |

@@ -19,6 +19,10 @@ export default defineConfig({
         target: apiTarget,
         changeOrigin: true,
       },
+      '/auth': {
+        target: apiTarget,
+        changeOrigin: true,
+      },
       '/oauth': {
         target: apiTarget,
         changeOrigin: true,

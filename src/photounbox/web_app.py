@@ -15,13 +15,14 @@ from typing import Any, Iterable, Optional
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-from fastapi import Body, FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
+from fastapi import Body, FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
 from . import __version__
+from .auth_session import SESSION_COOKIE_NAME, SessionManager, SessionUser, sanitize_next_path
 from .config import AppConfig
 from .coordinator import SyncAlreadyRunningError, SyncCoordinator
 from .dedupe_db import DedupeDB, MediaRecord
@@ -146,6 +147,32 @@ def create_web_app(
     """Create the FastAPI application backing the homelab Web UI."""
     app = FastAPI(title="PhotoUnbox", version=__version__)
     oauth = oauth_manager or GoogleOAuthManager(config)
+    sessions = SessionManager.from_config(config) if config.auth_enabled else None
+    cookie_secure = config.base_url.lower().startswith("https://")
+
+    def _get_authenticated_user(request: Request) -> Optional[SessionUser]:
+        if sessions is None:
+            return None
+        token = request.cookies.get(SESSION_COOKIE_NAME)
+        user = sessions.verify_token(token)
+        if user is None or not config.is_email_allowed(user.email):
+            return None
+        return user
+
+    @app.middleware("http")
+    async def enforce_oidc_auth(request: Request, call_next):
+        if not config.auth_enabled:
+            return await call_next(request)
+        path = request.url.path
+        if (path == "/api" or path.startswith("/api/")) and path != "/api/auth/me":
+            user = _get_authenticated_user(request)
+            if user is None:
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Authentication required"},
+                )
+            request.state.user = user
+        return await call_next(request)
 
     # Ensure DB exists and mark any orphaned 'running' runs from prior container restarts
     config.data_dir.mkdir(parents=True, exist_ok=True)
@@ -156,6 +183,69 @@ def create_web_app(
     @app.get("/healthz")
     def healthz() -> dict[str, Any]:
         return {"ok": True, "version": __version__}
+
+    # ------------------------------------------------------------------
+    # Optional Google OIDC Web UI Authentication
+    # ------------------------------------------------------------------
+
+    @app.get("/api/auth/me")
+    def auth_me(request: Request) -> dict[str, Any]:
+        if not config.auth_enabled:
+            return {
+                "auth_enabled": False,
+                "authenticated": True,
+                "user": None,
+            }
+        user = _get_authenticated_user(request)
+        return {
+            "auth_enabled": True,
+            "authenticated": user is not None,
+            "user": user.to_dict() if user is not None else None,
+        }
+
+    @app.get("/auth/login")
+    def auth_login(
+        request: Request,
+        next: Optional[str] = Query(default="/"),
+    ) -> RedirectResponse:
+        clean_next = sanitize_next_path(next)
+        if not config.auth_enabled:
+            return RedirectResponse(url=clean_next, status_code=302)
+        if _get_authenticated_user(request) is not None:
+            return RedirectResponse(url=clean_next, status_code=302)
+        try:
+            auth_url, _state = oauth.start_oidc_login(next_path=clean_next)
+        except OAuthFlowError as exc:
+            logger.error("Failed to start Google OIDC sign-in: %s", exc)
+            return RedirectResponse(
+                url=f"/?auth_error={quote(str(exc))}",
+                status_code=302,
+            )
+        return RedirectResponse(url=auth_url, status_code=302)
+
+    @app.get("/auth/logout")
+    def auth_logout_get() -> RedirectResponse:
+        resp = RedirectResponse(url="/", status_code=302)
+        resp.delete_cookie(
+            key=SESSION_COOKIE_NAME,
+            path="/",
+            httponly=True,
+            samesite="lax",
+            secure=cookie_secure,
+        )
+        return resp
+
+    @app.post("/auth/logout")
+    def auth_logout_post() -> JSONResponse:
+        resp = JSONResponse({"signed_out": True})
+        resp.delete_cookie(
+            key=SESSION_COOKIE_NAME,
+            path="/",
+            httponly=True,
+            samesite="lax",
+            secure=cookie_secure,
+        )
+        return resp
 
     frontend_dist = _resolve_frontend_dist()
     if frontend_dist is not None and (frontend_dist / "assets").is_dir():
@@ -204,6 +294,7 @@ def create_web_app(
             "config": {
                 "oauth_configured": config.oauth_configured,
                 "oauth_redirect_uri": config.oauth_redirect_uri,
+                "auth_enabled": config.auth_enabled,
                 "base_url": config.base_url,
                 "google_drive_scope": config.google_drive_scope,
                 "schedule_cron": config.schedule_cron,
@@ -243,18 +334,89 @@ def create_web_app(
 
     @app.get("/oauth/callback")
     def oauth_callback(
+        request: Request,
         code: Optional[str] = None,
         state: Optional[str] = None,
         error: Optional[str] = None,
     ) -> RedirectResponse:
+        is_oidc = bool(state and oauth.is_oidc_state(state))
+
         if error:
+            if is_oidc and state:
+                try:
+                    oauth.consume_oidc_state(state)
+                except OAuthFlowError:
+                    pass
+                return RedirectResponse(
+                    url=f"/?auth_error={quote(f'Google sign-in cancelled or failed: {error}')}",
+                    status_code=302,
+                )
             return RedirectResponse(
                 url=f"/?error={quote(f'Google OAuth cancelled or failed: {error}')}",
                 status_code=302,
             )
         if not code or not state:
+            err_param = "auth_error" if (config.auth_enabled and _get_authenticated_user(request) is None) else "error"
             return RedirectResponse(
-                url=f"/?error={quote('Missing OAuth code or state parameter.')}",
+                url=f"/?{err_param}={quote('Missing OAuth code or state parameter.')}",
+                status_code=302,
+            )
+
+        if is_oidc:
+            try:
+                pending_oidc = oauth.consume_oidc_state(state)
+                claims = oauth.exchange_oidc_code(
+                    code=code,
+                    code_verifier=pending_oidc.code_verifier,
+                    expected_nonce=pending_oidc.nonce,
+                )
+                if not claims.email_verified:
+                    logger.warning("Rejected OIDC sign-in for unverified email %s", claims.email)
+                    return RedirectResponse(
+                        url=f"/?auth_error={quote('Your Google account email is not verified.')}",
+                        status_code=302,
+                    )
+                if not config.is_email_allowed(claims.email):
+                    logger.warning("Rejected OIDC sign-in for unauthorized email %s", claims.email)
+                    return RedirectResponse(
+                        url=f"/?auth_error={quote(f'Access denied: {claims.email} is not authorized to access PhotoUnbox.')}",
+                        status_code=302,
+                    )
+                if sessions is None:
+                    return RedirectResponse(url=pending_oidc.next_path, status_code=302)
+
+                session_user = SessionUser(
+                    sub=claims.sub,
+                    email=claims.email,
+                    name=claims.name,
+                    picture=claims.picture,
+                )
+                token = sessions.create_token(session_user)
+                resp = RedirectResponse(url=pending_oidc.next_path, status_code=302)
+                resp.set_cookie(
+                    key=SESSION_COOKIE_NAME,
+                    value=token,
+                    max_age=sessions.ttl_seconds,
+                    httponly=True,
+                    samesite="lax",
+                    secure=cookie_secure,
+                    path="/",
+                )
+                logger.info("Signed in Web UI user %s via Google OIDC", claims.email)
+                return resp
+            except OAuthFlowError as exc:
+                logger.error("OIDC callback error: %s", exc)
+                return RedirectResponse(url=f"/?auth_error={quote(str(exc))}", status_code=302)
+            except Exception as exc:
+                logger.exception("Unexpected error in OIDC callback: %s", exc)
+                return RedirectResponse(
+                    url=f"/?auth_error={quote(f'Unexpected sign-in error: {exc}')}",
+                    status_code=302,
+                )
+
+        if config.auth_enabled and _get_authenticated_user(request) is None:
+            return RedirectResponse(
+                url=f"/?auth_error={quote('Please sign in before connecting a Google Drive account.')}",
                 status_code=302,
             )
 
@@ -802,10 +964,10 @@ def create_web_app(
             },
         }
 
-    # SPA history-mode catch-all (must be registered LAST after all /api and /oauth routes)
+    # SPA history-mode catch-all (must be registered LAST after all /api, /auth, and /oauth routes)
     @app.get("/{full_path:path}")
     def spa_fallback(full_path: str) -> Response:
-        if full_path.startswith(("api/", "oauth/")) or full_path in {"api", "oauth"}:
+        if full_path.startswith(("api/", "auth/", "oauth/")) or full_path in {"api", "auth", "oauth"}:
             raise HTTPException(status_code=404, detail="Not found")
         if frontend_dist is not None:
             candidate = (frontend_dist / full_path).resolve()

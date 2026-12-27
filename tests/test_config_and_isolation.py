@@ -81,6 +81,29 @@ def test_load_app_config_env_parsing() -> None:
     assert cfg.puid == 1001
     assert cfg.pgid == 1002
     assert cfg.tz == "America/New_York"
+    assert cfg.auth_enabled is False
+    assert cfg.auth_allowed_emails == ()
+
+
+def test_load_app_config_oidc_auth_settings() -> None:
+    cfg = load_app_config(
+        {
+            "GOOGLE_CLIENT_ID": "cid-123",
+            "GOOGLE_CLIENT_SECRET": "sec-456",
+            "AUTH_ALLOWED_EMAILS": " Alice@Example.com , bob@example.com, alice@example.com ",
+            "AUTH_SESSION_TTL_HOURS": "72",
+            "AUTH_SESSION_SECRET": "custom-secret-value",
+        }
+    )
+    assert cfg.auth_enabled is True
+    assert cfg.auth_allowed_emails == ("alice@example.com", "bob@example.com")
+    assert cfg.is_email_allowed("ALICE@example.com") is True
+    assert cfg.is_email_allowed("eve@example.com") is False
+    assert cfg.auth_session_ttl_hours == 72
+    assert cfg.auth_session_secret == "custom-secret-value"
+
+    with pytest.raises(ConfigError, match="AUTH_ALLOWED_EMAILS requires GOOGLE_CLIENT_ID"):
+        load_app_config({"AUTH_ALLOWED_EMAILS": "alice@example.com"})
 
 
 def test_parse_takeout_zip_name_formats() -> None:

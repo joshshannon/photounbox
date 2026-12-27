@@ -15,6 +15,10 @@ services:
       BASE_URL: "${BASE_URL:-https://photounbox.example.com}"
       GOOGLE_DRIVE_SCOPE: "${GOOGLE_DRIVE_SCOPE:-https://www.googleapis.com/auth/drive}"
 
+      # Optional built-in Google OIDC Web UI login (comma-separated allowed emails; empty disables login)
+      # AUTH_ALLOWED_EMAILS: "${AUTH_ALLOWED_EMAILS:-}"
+      # AUTH_SESSION_TTL_HOURS: "${AUTH_SESSION_TTL_HOURS:-168}"
+
       # Sync schedule & safety guardrails
       SCHEDULE_CRON: "${SCHEDULE_CRON:-0 3 * * *}"
       RUN_ON_STARTUP: "${RUN_ON_STARTUP:-false}"

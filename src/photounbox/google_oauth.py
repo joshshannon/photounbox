@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import hmac
 import logging
 import os
 import secrets
@@ -11,9 +12,12 @@ import threading
 import time
 from typing import Optional
 
+from google.auth.transport import requests as google_requests
+from google.oauth2 import id_token as google_id_token
 from google_auth_oauthlib.flow import Flow
 from googleapiclient.discovery import build
 
+from .auth_session import sanitize_next_path
 from .config import AppConfig, ConfigError, validate_account_name
 
 logger = logging.getLogger(__name__)
@@ -22,16 +26,28 @@ logger = logging.getLogger(__name__)
 os.environ.setdefault("OAUTHLIB_RELAX_TOKEN_SCOPE", "1")
 
 OAUTH_STATE_TTL_SECONDS = 900  # 15 minutes
+OIDC_LOGIN_SCOPES = ["openid", "email", "profile"]
 
 
 @dataclass
 class PendingOAuthState:
-    """In-memory CSRF + PKCE state for an in-flight Google OAuth authorization."""
+    """In-memory CSRF + PKCE state for an in-flight Google Drive account OAuth flow."""
 
     state: str
     account_name: str
     drive_folder: str
     reconnect_account_id: Optional[int]
+    code_verifier: Optional[str]
+    created_monotonic: float
+
+
+@dataclass
+class PendingOidcState:
+    """In-memory CSRF + PKCE + nonce state for an in-flight Google OIDC Web UI sign-in."""
+
+    state: str
+    nonce: str
+    next_path: str
     code_verifier: Optional[str]
     created_monotonic: float
 
@@ -46,6 +62,17 @@ class OAuthTokenBundle:
     token_expiry: Optional[str]
     scopes: list[str]
     email: Optional[str]
+
+
+@dataclass(frozen=True)
+class OidcUserClaims:
+    """Verified identity claims returned by Google OIDC ID token validation."""
+
+    sub: str
+    email: str
+    email_verified: bool
+    name: str
+    picture: Optional[str] = None
 
 
 class OAuthFlowError(RuntimeError):
@@ -75,6 +102,7 @@ class GoogleOAuthManager:
         self.config = config
         self._lock = threading.Lock()
         self._pending: dict[str, PendingOAuthState] = {}
+        self._pending_oidc: dict[str, PendingOidcState] = {}
 
     def _prune_expired(self) -> None:
         now = time.monotonic()
@@ -85,6 +113,131 @@ class GoogleOAuthManager:
         ]
         for k in expired:
             self._pending.pop(k, None)
+
+        expired_oidc = [
+            k
+            for k, v in self._pending_oidc.items()
+            if (now - v.created_monotonic) > OAUTH_STATE_TTL_SECONDS
+        ]
+        for k in expired_oidc:
+            self._pending_oidc.pop(k, None)
+
+    def is_oidc_state(self, state: str) -> bool:
+        """Return True if the given callback state belongs to an in-flight OIDC sign-in."""
+        with self._lock:
+            self._prune_expired()
+            return state in self._pending_oidc
+
+    def start_oidc_login(self, *, next_path: str = "/") -> tuple[str, str]:
+        """Generate a Google OIDC sign-in URL reusing the configured OAuth web client."""
+        client_config = _build_client_config(self.config)
+        state = secrets.token_urlsafe(32)
+        nonce = secrets.token_urlsafe(24)
+        clean_next = sanitize_next_path(next_path)
+
+        flow = Flow.from_client_config(
+            client_config,
+            scopes=OIDC_LOGIN_SCOPES,
+            redirect_uri=self.config.oauth_redirect_uri,
+        )
+        auth_url, _ = flow.authorization_url(
+            access_type="online",
+            prompt="select_account",
+            state=state,
+            nonce=nonce,
+        )
+        code_verifier = getattr(flow, "code_verifier", None)
+
+        with self._lock:
+            self._prune_expired()
+            self._pending_oidc[state] = PendingOidcState(
+                state=state,
+                nonce=nonce,
+                next_path=clean_next,
+                code_verifier=code_verifier,
+                created_monotonic=time.monotonic(),
+            )
+
+        return auth_url, state
+
+    def consume_oidc_state(self, state: str) -> PendingOidcState:
+        """Pop and validate an in-flight OIDC login state token."""
+        with self._lock:
+            self._prune_expired()
+            pending = self._pending_oidc.pop(state, None)
+        if pending is None:
+            raise OAuthFlowError("Invalid or expired sign-in state. Please try signing in again.")
+        return pending
+
+    def exchange_oidc_code(
+        self,
+        *,
+        code: str,
+        code_verifier: Optional[str],
+        expected_nonce: str,
+    ) -> OidcUserClaims:
+        """Exchange an OIDC authorization code and cryptographically verify Google's ID token."""
+        client_config = _build_client_config(self.config)
+        flow = Flow.from_client_config(
+            client_config,
+            scopes=OIDC_LOGIN_SCOPES,
+            redirect_uri=self.config.oauth_redirect_uri,
+        )
+        if code_verifier:
+            flow.code_verifier = code_verifier
+
+        try:
+            token_response = flow.fetch_token(code=code)
+        except Exception as exc:
+            raise OAuthFlowError(f"Failed to exchange Google sign-in code: {exc}") from exc
+
+        raw_id_token: Optional[str] = None
+        if isinstance(token_response, dict):
+            raw_id_token = token_response.get("id_token")
+        if not raw_id_token:
+            raw_id_token = getattr(flow.credentials, "id_token", None)
+        if not raw_id_token or not isinstance(raw_id_token, str):
+            raise OAuthFlowError("Google did not return an OIDC ID token.")
+
+        try:
+            claims = google_id_token.verify_oauth2_token(
+                raw_id_token,
+                google_requests.Request(),
+                audience=self.config.google_client_id,
+                clock_skew_in_seconds=10,
+            )
+        except Exception as exc:
+            raise OAuthFlowError(f"Invalid Google ID token: {exc}") from exc
+
+        token_nonce = claims.get("nonce")
+        if not isinstance(token_nonce, str) or not hmac.compare_digest(token_nonce, expected_nonce):
+            raise OAuthFlowError("OIDC nonce verification failed. Please try signing in again.")
+
+        email = str(claims.get("email") or "").strip().lower()
+        sub = str(claims.get("sub") or "").strip()
+        email_verified = bool(claims.get("email_verified"))
+        if not email or not sub:
+            raise OAuthFlowError("Google ID token is missing required email or subject claims.")
+
+        raw_name = claims.get("name")
+        name = (
+            str(raw_name).strip()
+            if isinstance(raw_name, str) and raw_name.strip()
+            else email.split("@")[0]
+        )
+        raw_picture = claims.get("picture")
+        picture = (
+            str(raw_picture).strip()
+            if isinstance(raw_picture, str) and raw_picture.strip()
+            else None
+        )
+        return OidcUserClaims(
+            sub=sub,
+            email=email,
+            email_verified=email_verified,
+            name=name,
+            picture=picture,
+        )
 
     def start_flow(
         self,
