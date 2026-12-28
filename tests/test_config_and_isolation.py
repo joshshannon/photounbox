@@ -90,6 +90,13 @@ def test_load_app_config_env_parsing() -> None:
     cfg_30 = load_app_config({"RUN_LOG_RETENTION_DAYS": "30"})
     assert cfg_30.run_log_retention_days == 30
 
+    # EDIT_POLICY defaults to prefer_skip and validates allowed values
+    assert cfg.edit_policy == "prefer_skip"
+    assert load_app_config({"EDIT_POLICY": "PREFER_QUARANTINE"}).edit_policy == "prefer_quarantine"
+    assert load_app_config({"EDIT_POLICY": "keep_both"}).edit_policy == "keep_both"
+    with pytest.raises(ConfigError, match="Invalid EDIT_POLICY"):
+        load_app_config({"EDIT_POLICY": "delete_everything"})
+
 
 def test_load_app_config_oidc_auth_settings() -> None:
     cfg = load_app_config(

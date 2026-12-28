@@ -19,6 +19,17 @@
           </v-btn>
           <v-btn
             variant="tonal"
+            color="primary"
+            prepend-icon="mdi-auto-fix"
+            :loading="reconcilingPreview"
+            :disabled="purging || reconciling || Boolean(status?.running)"
+            data-testid="reconcile-edits-btn"
+            @click="openReconcileEdits"
+          >
+            Clean Up Edits
+          </v-btn>
+          <v-btn
+            variant="tonal"
             color="error"
             prepend-icon="mdi-delete-variant"
             :disabled="dupes.length === 0 || purging"
@@ -55,7 +66,7 @@
       <!-- Filter & Sort Toolbar -->
       <v-card class="md3-card pa-4 mb-5" data-testid="dupes-toolbar">
         <v-row density="comfortable" align="center">
-          <v-col cols="12" sm="4">
+          <v-col cols="12" sm="6" md="3">
             <div class="d-flex align-center ga-2">
               <v-select
                 :model-value="dupesSort"
@@ -91,7 +102,7 @@
               </v-btn>
             </div>
           </v-col>
-          <v-col cols="12" sm="4">
+          <v-col cols="12" sm="6" md="3">
             <v-select
               v-model="dupesAccountFilter"
               :items="accountFilterOptions"
@@ -105,7 +116,21 @@
               data-testid="dupes-account-select"
             />
           </v-col>
-          <v-col cols="12" sm="4">
+          <v-col cols="12" sm="6" md="3">
+            <v-select
+              v-model="dupesMatchReason"
+              :items="matchReasonOptions"
+              item-title="title"
+              item-value="value"
+              label="Match Type"
+              variant="outlined"
+              density="compact"
+              hide-details
+              prepend-inner-icon="mdi-auto-fix"
+              data-testid="dupes-reason-select"
+            />
+          </v-col>
+          <v-col cols="12" sm="6" md="3">
             <v-select
               v-model="dupesMaxDistance"
               :items="distanceOptions"
@@ -389,14 +414,34 @@
             <v-divider />
 
             <v-card-actions class="px-4 px-sm-5 py-3 d-flex flex-wrap align-center justify-space-between ga-3">
-              <div class="d-flex align-center flex-wrap ga-3 text-caption text-medium-emphasis">
+              <div class="d-flex align-center flex-wrap ga-2 text-caption text-medium-emphasis">
                 <v-chip
+                  v-if="dupes[vRow.index].match_reason === 'google_edit'"
+                  size="small"
+                  color="primary"
+                  variant="tonal"
+                  prepend-icon="mdi-auto-fix"
+                  data-testid="dupe-google-edit-chip"
+                >
+                  Google Photos Edit
+                </v-chip>
+                <v-chip
+                  v-if="dupes[vRow.index].hamming_distance !== null && dupes[vRow.index].hamming_distance !== undefined"
                   size="small"
                   color="warning"
                   variant="tonal"
                   prepend-icon="mdi-fingerprint"
                 >
-                  Hamming Distance: {{ dupes[vRow.index].hamming_distance ?? '—' }} / 64
+                  Hamming Distance: {{ dupes[vRow.index].hamming_distance }} / 64
+                </v-chip>
+                <v-chip
+                  v-else-if="dupes[vRow.index].match_reason !== 'google_edit'"
+                  size="small"
+                  color="warning"
+                  variant="tonal"
+                  prepend-icon="mdi-fingerprint"
+                >
+                  Hamming Distance: — / 64
                 </v-chip>
                 <span>Captured: {{ formatDateTime(dupes[vRow.index].loser.capture_date) }}</span>
               </div>
@@ -877,6 +922,165 @@
         </v-card-actions>
       </v-card>
     </v-dialog>
+
+    <!-- Retroactive Google Photos Edit Cleanup Preview & Confirm Dialog -->
+    <v-dialog v-model="reconcileDialogOpen" max-width="580">
+      <v-card class="pa-2" data-testid="reconcile-edits-dialog">
+        <v-card-title class="d-flex align-center justify-space-between ga-2 text-h6">
+          <span>Clean Up Google Photos Edits</span>
+          <v-chip
+            v-if="reconcilePreview"
+            size="x-small"
+            color="primary"
+            variant="tonal"
+            class="mono-code"
+          >
+            EDIT_POLICY={{ reconcilePreview.edit_policy }}
+          </v-chip>
+        </v-card-title>
+
+        <v-card-text v-if="reconcilePreview" class="text-body-2 text-medium-emphasis">
+          <template v-if="reconcilePreview.edit_policy === 'keep_both'">
+            <v-alert type="info" variant="tonal" rounded="lg">
+              Your container is configured with <code class="mono-code">EDIT_POLICY=keep_both</code>,
+              so originals and edited variants are kept side-by-side. Set
+              <code class="mono-code">EDIT_POLICY=prefer_skip</code> (default) or
+              <code class="mono-code">prefer_quarantine</code> to clean up superseded originals.
+            </v-alert>
+          </template>
+
+          <template v-else-if="reconcilePreview.total_actions === 0">
+            <div class="d-flex align-center ga-3 py-2">
+              <v-icon icon="mdi-check-circle-outline" color="success" size="28" />
+              <div>
+                <div class="text-body-1 font-weight-medium text-high-emphasis">
+                  Your library is already clean!
+                </div>
+                <div class="text-caption text-medium-emphasis">
+                  No same-account Google Photos edits or Pixel Portrait pairs need cleanup.
+                </div>
+              </div>
+            </div>
+          </template>
+
+          <template v-else>
+            <p class="mb-3">
+              Dry-run scan found <strong>{{ reconcilePreview.groups_matched.toLocaleString() }}</strong>
+              same-account edit {{ reconcilePreview.groups_matched === 1 ? 'pair' : 'pairs' }}
+              ready to clean up:
+            </p>
+            <v-list density="compact" rounded="lg" class="bg-transparent pa-0 mb-3">
+              <v-list-item
+                v-if="reconcilePreview.edits_promoted_from_quarantine > 0"
+                prepend-icon="mdi-arrow-up-bold-circle-outline"
+                class="px-2"
+              >
+                <v-list-item-title class="text-body-2">
+                  Promote <strong>{{ reconcilePreview.edits_promoted_from_quarantine }}</strong>
+                  edit(s) from <code class="mono-code">/dupes_review/</code> into
+                  <code class="mono-code">/photos/</code>
+                </v-list-item-title>
+              </v-list-item>
+              <v-list-item
+                v-if="reconcilePreview.photos_originals_removed > 0"
+                prepend-icon="mdi-delete-outline"
+                class="px-2"
+              >
+                <v-list-item-title class="text-body-2">
+                  Remove <strong>{{ reconcilePreview.photos_originals_removed }}</strong>
+                  superseded original(s) from <code class="mono-code">/photos/</code>
+                </v-list-item-title>
+              </v-list-item>
+              <v-list-item
+                v-if="reconcilePreview.photos_originals_quarantined > 0"
+                prepend-icon="mdi-folder-move-outline"
+                class="px-2"
+              >
+                <v-list-item-title class="text-body-2">
+                  Move <strong>{{ reconcilePreview.photos_originals_quarantined }}</strong>
+                  superseded original(s) from <code class="mono-code">/photos/</code> to
+                  <code class="mono-code">/dupes_review/</code>
+                </v-list-item-title>
+              </v-list-item>
+              <v-list-item
+                v-if="reconcilePreview.dupes_originals_cleared > 0"
+                prepend-icon="mdi-broom"
+                class="px-2"
+              >
+                <v-list-item-title class="text-body-2">
+                  Clear <strong>{{ reconcilePreview.dupes_originals_cleared }}</strong>
+                  superseded original(s) from <code class="mono-code">/dupes_review/</code>
+                </v-list-item-title>
+              </v-list-item>
+              <v-list-item
+                v-if="reconcilePreview.dupes_tagged_as_edit > 0"
+                prepend-icon="mdi-tag-outline"
+                class="px-2"
+              >
+                <v-list-item-title class="text-body-2">
+                  Tag <strong>{{ reconcilePreview.dupes_tagged_as_edit }}</strong>
+                  quarantined pair(s) as Google Photos Edits
+                </v-list-item-title>
+              </v-list-item>
+              <v-list-item
+                v-if="reconcilePreview.metadata_rescued > 0"
+                prepend-icon="mdi-map-marker-check-outline"
+                class="px-2"
+              >
+                <v-list-item-title class="text-body-2">
+                  Rescue missing GPS/captions into <strong>{{ reconcilePreview.metadata_rescued }}</strong>
+                  winning edit(s)
+                </v-list-item-title>
+              </v-list-item>
+            </v-list>
+
+            <div v-if="reconcilePreview.sample_actions.length" class="mt-2">
+              <div class="text-caption font-weight-medium text-high-emphasis mb-1">
+                Sample changes ({{ reconcilePreview.sample_actions.length }} shown):
+              </div>
+              <div
+                class="rounded-lg border pa-2 mono-code text-caption overflow-y-auto"
+                style="max-height: 180px"
+              >
+                <div
+                  v-for="(sample, idx) in reconcilePreview.sample_actions"
+                  :key="idx"
+                  class="py-1 text-truncate"
+                >
+                  <span class="text-success">Keep {{ sample.winner_filename }}</span>
+                  <span class="mx-1 text-medium-emphasis">←</span>
+                  <span class="text-warning">{{ sample.loser_filename }}</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="text-caption mt-3">
+              Superseded originals keep their <code class="mono-code">raw_sha256</code> in
+              <code class="mono-code">/data/sync.db</code> so future full Takeout exports continue
+              skipping them automatically.
+            </div>
+          </template>
+        </v-card-text>
+
+        <v-card-actions>
+          <v-spacer />
+          <v-btn variant="text" @click="reconcileDialogOpen = false">
+            {{ reconcilePreview && reconcilePreview.total_actions > 0 ? 'Cancel' : 'Close' }}
+          </v-btn>
+          <v-btn
+            v-if="reconcilePreview && reconcilePreview.total_actions > 0"
+            variant="flat"
+            color="primary"
+            prepend-icon="mdi-auto-fix"
+            :loading="reconciling"
+            data-testid="confirm-reconcile-edits-btn"
+            @click="confirmReconcileEdits"
+          >
+            Run Cleanup
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
   </div>
 </template>
 
@@ -888,8 +1092,10 @@ import {
   api,
   formatBytes,
   formatDateTime,
+  type DupeMatchReasonFilter,
   type DupePairItem,
   type DupeSortOption,
+  type EditReconcileSummary,
   type MediaSummaryItem,
 } from '../api/client'
 import { useAppState } from '../composables/useAppState'
@@ -905,6 +1111,7 @@ const {
   dupesOrder,
   dupesAccountFilter,
   dupesMaxDistance,
+  dupesMatchReason,
   dupesLoading,
   dupesLoadingMore,
   loadStatus,
@@ -950,6 +1157,10 @@ const pendingActionPair = ref<DupePairItem | null>(null)
 const purgeLoadedDialogOpen = ref(false)
 const purgeAllDialogOpen = ref(false)
 const purging = ref(false)
+const reconcileDialogOpen = ref(false)
+const reconcilingPreview = ref(false)
+const reconciling = ref(false)
+const reconcilePreview = ref<EditReconcileSummary | null>(null)
 
 const sortOptions: { title: string; value: DupeSortOption }[] = [
   { title: 'Match closeness', value: 'closest' },
@@ -986,6 +1197,12 @@ function toggleSortOrder(): void {
   loadDupes()
 }
 
+const matchReasonOptions: { title: string; value: DupeMatchReasonFilter }[] = [
+  { title: 'All match types', value: null },
+  { title: 'Google Photos Edits', value: 'google_edit' },
+  { title: 'Perceptual Dupes', value: 'phash' },
+]
+
 const distanceOptions: { title: string; value: number | null }[] = [
   { title: 'Any distance', value: null },
   { title: 'Exact match (0)', value: 0 },
@@ -1017,7 +1234,10 @@ const totalQuarantined = computed(
 )
 
 const hasActiveFilters = computed(
-  () => dupesAccountFilter.value !== null || dupesMaxDistance.value !== null,
+  () =>
+    dupesAccountFilter.value !== null ||
+    dupesMaxDistance.value !== null ||
+    dupesMatchReason.value !== null,
 )
 
 const purgeBulkTargetCount = computed(() =>
@@ -1028,6 +1248,11 @@ const activeFilterSummary = computed(() => {
   const parts: string[] = []
   if (dupesAccountFilter.value !== null) {
     parts.push(`Account = ${dupesAccountFilter.value}`)
+  }
+  if (dupesMatchReason.value === 'google_edit') {
+    parts.push('Match Type = Google Photos Edits')
+  } else if (dupesMatchReason.value === 'phash') {
+    parts.push('Match Type = Perceptual Dupes')
   }
   if (dupesMaxDistance.value !== null) {
     parts.push(
@@ -1072,6 +1297,37 @@ function handleWindowResize(): void {
 function resetFilters(): void {
   dupesAccountFilter.value = null
   dupesMaxDistance.value = null
+  dupesMatchReason.value = null
+}
+
+async function openReconcileEdits(): Promise<void> {
+  reconcilingPreview.value = true
+  try {
+    reconcilePreview.value = await api.reconcileEdits(true)
+    reconcileDialogOpen.value = true
+  } catch (err) {
+    notify(err instanceof Error ? err.message : 'Failed to preview edit cleanup', 'error')
+  } finally {
+    reconcilingPreview.value = false
+  }
+}
+
+async function confirmReconcileEdits(): Promise<void> {
+  reconciling.value = true
+  try {
+    const res = await api.reconcileEdits(false)
+    reconcileDialogOpen.value = false
+    reconcilePreview.value = null
+    notify(
+      `Cleaned up ${res.groups_matched.toLocaleString()} Google Photos edit pair(s) (${res.total_actions.toLocaleString()} action(s))`,
+      'success',
+    )
+    await refreshDupes()
+  } catch (err) {
+    notify(err instanceof Error ? err.message : 'Failed to clean up Google Photos edits', 'error')
+  } finally {
+    reconciling.value = false
+  }
 }
 
 async function refreshDupes(): Promise<void> {
@@ -1222,6 +1478,7 @@ async function confirmPurgeAll(): Promise<void> {
         ? {
             account: dupesAccountFilter.value,
             max_distance: dupesMaxDistance.value,
+            match_reason: dupesMatchReason.value,
           }
         : undefined,
     )
@@ -1280,7 +1537,7 @@ watch(sentinelEl, (el) => {
   setupIntersectionObserver(el)
 })
 
-watch([dupesAccountFilter, dupesMaxDistance], () => {
+watch([dupesAccountFilter, dupesMaxDistance, dupesMatchReason], () => {
   window.scrollTo({ top: 0 })
   loadDupes()
 })

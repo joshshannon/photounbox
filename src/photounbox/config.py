@@ -17,6 +17,19 @@ class SyncCancelledError(RuntimeError):
     """Raised when an active sync run is cooperatively cancelled by the user."""
 
 
+VALID_EDIT_POLICIES: frozenset[str] = frozenset({"prefer_skip", "prefer_quarantine", "keep_both"})
+
+
+def _parse_edit_policy(value: Optional[str], default: str = "prefer_skip") -> str:
+    if value is None or value.strip() == "":
+        return default
+    normalized = value.strip().lower()
+    if normalized in VALID_EDIT_POLICIES:
+        return normalized
+    valid_str = ", ".join(sorted(VALID_EDIT_POLICIES))
+    raise ConfigError(f"Invalid EDIT_POLICY value: {value!r} (must be one of: {valid_str})")
+
+
 def _parse_bool(value: Optional[str], default: bool) -> bool:
     if value is None or value.strip() == "":
         return default
@@ -105,6 +118,7 @@ class AppConfig:
     enable_phash_dedupe: bool = True
     phash_threshold: int = 4
     phash_window_hours: int = 24
+    edit_policy: str = "prefer_skip"  # prefer_skip | prefer_quarantine | keep_both
 
     rename_pattern: str = "{YYYY}-{MM}-{DD}_{HH}-{mm}-{ss}_{original_stem}"
     drive_settle_seconds: int = 300
@@ -201,6 +215,7 @@ def load_app_config(env: Optional[Mapping[str, str]] = None) -> AppConfig:
         enable_phash_dedupe=_parse_bool(source.get("ENABLE_PHASH_DEDUPE"), True),
         phash_threshold=_parse_int(source.get("PHASH_THRESHOLD"), 4, minimum=0),
         phash_window_hours=_parse_int(source.get("PHASH_WINDOW_HOURS"), 24, minimum=0),
+        edit_policy=_parse_edit_policy(source.get("EDIT_POLICY"), "prefer_skip"),
         rename_pattern=source.get(
             "RENAME_PATTERN", "{YYYY}-{MM}-{DD}_{HH}-{mm}-{ss}_{original_stem}"
         ).strip()

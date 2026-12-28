@@ -274,14 +274,23 @@ def discover_media_files(extract_dir: Path) -> list[DiscoveredMedia]:
             )
         )
 
-    # Sort: canonical year folders first, then images before videos (for Live Photo pairing),
-    # then deterministic path order.
+    # Sort: canonical year folders first, then directory, then normalized base_stem,
+    # then images before videos (for Live Photo pairing), then HIGHER edit_rank first
+    # so edits land cleanly ahead of superseded originals, then deterministic path order.
+    from .takeout_matcher import parse_edit_lineage
+
+    lineage_cache: dict[Path, tuple[str, int]] = {}
+    for d in discovered:
+        lin = parse_edit_lineage(d.path.name)
+        lineage_cache[d.path] = (lin.base_stem, lin.edit_rank)
+
     discovered.sort(
         key=lambda d: (
             0 if d.is_canonical_year_folder else 1,
             str(d.path.parent).lower(),
-            d.path.stem.lower(),
+            lineage_cache[d.path][0],
             0 if d.media_type == "image" else 1,
+            -lineage_cache[d.path][1],
             d.path.name.lower(),
         )
     )

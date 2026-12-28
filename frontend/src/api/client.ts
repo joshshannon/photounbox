@@ -24,9 +24,12 @@ export interface ActiveRunInfo {
 export interface LibraryStats {
   active: number
   quarantined: number
+  superseded?: number
   purged: number
   total: number
 }
+
+export type EditPolicy = 'prefer_skip' | 'prefer_quarantine' | 'keep_both'
 
 export interface AppConfigSummary {
   oauth_configured: boolean
@@ -42,6 +45,7 @@ export interface AppConfigSummary {
   enable_phash_dedupe: boolean
   phash_threshold: number
   phash_window_hours: number
+  edit_policy?: EditPolicy | string
   run_log_retention_days?: number
   tz: string
 }
@@ -83,6 +87,8 @@ export interface RunSummaryMetrics {
   exact_dupes_skipped_cross_account?: number
   phash_dupes_quarantined?: number
   phash_upgrades_replaced?: number
+  edits_superseded_skipped?: number
+  edits_upgraded_replaced?: number
   errors?: number
   unmatched_json?: number
 }
@@ -127,13 +133,44 @@ export interface MediaSummaryItem {
   processed_at: string
   status: string
   hamming_distance: number | null
+  is_edited?: boolean
+  edit_rank?: number
+  base_stem?: string | null
+  match_reason?: string | null
   thumb_url: string | null
 }
+
+export type DupeMatchReasonFilter = 'phash' | 'google_edit' | null
 
 export interface DupePairItem {
   loser: MediaSummaryItem
   winner: MediaSummaryItem | null
   hamming_distance: number | null
+  match_reason?: 'phash' | 'google_edit' | string
+}
+
+export interface ReconcileEditSampleAction {
+  action: string
+  account: string
+  winner_filename: string
+  loser_filename: string
+  loser_status: string
+}
+
+export interface EditReconcileSummary {
+  dry_run: boolean
+  edit_policy: EditPolicy | string
+  groups_matched: number
+  lineage_backfilled: number
+  edits_promoted_from_quarantine: number
+  photos_originals_removed: number
+  photos_originals_quarantined: number
+  dupes_originals_cleared: number
+  dupes_tagged_as_edit: number
+  metadata_rescued: number
+  errors: number
+  total_actions: number
+  sample_actions: ReconcileEditSampleAction[]
 }
 
 export type DupeSortOption = 'closest' | 'captured' | 'size'
@@ -145,6 +182,7 @@ export interface DupesQueryParams {
   offset?: number
   account?: string | null
   max_distance?: number | null
+  match_reason?: DupeMatchReasonFilter
   sort?: DupeSortOption
   order?: DupeSortOrder
 }
@@ -277,6 +315,7 @@ export const api = {
     if (params?.max_distance !== undefined && params?.max_distance !== null) {
       qs.set('max_distance', String(params.max_distance))
     }
+    if (params?.match_reason) qs.set('match_reason', params.match_reason)
     if (params?.sort) qs.set('sort', params.sort)
     if (params?.order) qs.set('order', params.order)
     const query = qs.toString()
@@ -332,13 +371,22 @@ export const api = {
   purgeAllDupes(filters?: {
     account?: string | null
     max_distance?: number | null
+    match_reason?: DupeMatchReasonFilter
   }): Promise<{ purged_count: number; filtered?: boolean }> {
     return request<{ purged_count: number; filtered?: boolean }>('/api/dupes/purge-all', {
       method: 'POST',
       body: JSON.stringify({
         account: filters?.account ?? null,
         max_distance: filters?.max_distance ?? null,
+        match_reason: filters?.match_reason ?? null,
       }),
+    })
+  },
+
+  reconcileEdits(dryRun: boolean): Promise<EditReconcileSummary> {
+    return request<EditReconcileSummary>('/api/library/reconcile-edits', {
+      method: 'POST',
+      body: JSON.stringify({ dry_run: dryRun }),
     })
   },
 }
@@ -409,9 +457,13 @@ export function formatVisualDupesSummary(
 ): string {
   const review = summary?.phash_dupes_quarantined ?? 0
   const upgraded = summary?.phash_upgrades_replaced ?? 0
-  if (review === 0 && upgraded === 0) return '0 visual'
+  const editsSkipped = summary?.edits_superseded_skipped ?? 0
+  const editsUpgraded = summary?.edits_upgraded_replaced ?? 0
+  const totalEdits = editsSkipped + editsUpgraded
+  if (review === 0 && upgraded === 0 && totalEdits === 0) return '0 visual'
   const parts: string[] = []
   if (review > 0) parts.push(`${review} review`)
   if (upgraded > 0) parts.push(`${upgraded} upgraded`)
+  if (totalEdits > 0) parts.push(`${totalEdits} edit${totalEdits === 1 ? '' : 's'}`)
   return parts.join(' · ')
 }

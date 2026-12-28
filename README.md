@@ -53,12 +53,13 @@ A self-hosted, multi-account, viewer-agnostic Docker container that automaticall
    - Updates filesystem `mtime` to match capture time.
 3. **Two-Stage Cross-Account Deduplication (`/data/sync.db` + `imagehash`)**
    - **Stage 1 (Exact `raw_sha256`):** Hashed *before* `exiftool` modifies the file so identical shared photos across accounts or yearly full re-exports are skipped even if each account's JSON differs.
-   - **Stage 2 (Perceptual `pHash`, still images incl. HEIC/HEIF):**
-     - Scoped to active, non-`-edited` photos within `±PHASH_WINDOW_HOURS` (default `24h`) and Hamming distance `<= PHASH_THRESHOLD` (default `4`).
-     - `-edited` variants are always skipped so crops/edits are never merged into originals.
-     - **Winner selection:** Higher resolution (`width × height`) → larger `file_size` → incumbent.
-     - **Metadata rescue:** If the losing copy has GPS or description that the winner lacks, those tags are merged into the winner via `exiftool` before quarantining the loser.
-     - **Quarantine, never blind-delete:** Losing copies (including lower-res existing files replaced by a higher-res upgrade) are moved to `/dupes_review/` and shown side-by-side with the winning photo in the **Dupes Review** page.
+   - **Stage 2 (Google Photos Edit Lineage + Perceptual `pHash`, still images incl. HEIC/HEIF):**
+     - **Same-account Edit & Pixel Portrait Lineage (`EDIT_POLICY`, default `prefer_skip`):** Automatically recognizes Google Photos cloud edits (`-edited`, `-EDIT`), Android/Pixel "Save copy" revisions (`~2`, `~3`, …), and Pixel Portrait pairs (`.PORTRAIT` / `.PORTRAIT-01.COVER` over `.PORTRAIT.ORIGINAL` / `.PORTRAIT-02.ORIGINAL`, plus legacy `00100*PORTRAIT_...` over `00000IMG_...`), while leaving camera RAW negatives (`.dng`, etc.) untouched. Higher-rank edits win over originals within the same account even when cropped or smaller in file size, rescuing missing GPS/captions first. With `prefer_skip`, superseded originals are skipped/replaced and recorded in SQLite so future full exports skip them; with `prefer_quarantine`, originals move to `/dupes_review/` tagged as `Google Photos Edit`; with `keep_both`, both are preserved.
+     - **Perceptual `pHash`:** Scoped to active photos within `±PHASH_WINDOW_HOURS` (default `24h`) and Hamming distance `<= PHASH_THRESHOLD` (default `4`).
+     - **Winner selection:** Same-account edit rank (when `EDIT_POLICY != keep_both`) → higher resolution (`width × height`) → larger `file_size` → incumbent.
+     - **Metadata rescue:** If the losing copy has GPS or description that the winner lacks, those tags are merged into the winner via `exiftool` before superseding or quarantining the loser.
+     - **Quarantine, never blind-delete (pHash):** Losing perceptual duplicates are moved to `/dupes_review/` and shown side-by-side with the winning photo in the **Dupes Review** page.
+     - **Retroactive edit cleanup:** Use **Clean Up Edits** in Dupes Review (dry-run preview + live confirm) or `photounbox reconcile-edits [--dry-run]` to clean up existing edit/original pairs already in `/photos` and `/dupes_review`.
 4. **Chronological Output (`/photos/YYYY/MM/`)**
    - Formats filenames with `RENAME_PATTERN` (default `{YYYY}-{MM}-{DD}_{HH}-{mm}-{ss}_{original_stem}`).
    - Keeps Live Photo / Motion Photo pairs (`.HEIC`/`.JPG` + `.MOV`) in the same `YYYY/MM/` folder with matching renamed stems.
@@ -156,6 +157,8 @@ Drop Takeout `.zip` archives directly into `/staging/` (imported as `local`) or 
 docker exec -it photounbox photounbox run --dry-run
 docker exec -it photounbox photounbox run --account alice --dry-run
 docker exec -it photounbox photounbox run --local-only
+docker exec -it photounbox photounbox reconcile-edits --dry-run
+docker exec -it photounbox photounbox reconcile-edits
 ```
 
 ---
@@ -205,6 +208,7 @@ docker run --rm -v "$(pwd)/tests:/app/tests:ro" --entrypoint sh photounbox:test 
 | `ENABLE_PHASH_DEDUPE` | `true` | Enable Stage 2 perceptual hashing for still images (JPEG/PNG/HEIC/WebP/etc.). |
 | `PHASH_THRESHOLD` | `4` | Maximum Hamming distance (out of 64 bits) to consider two images perceptual duplicates. |
 | `PHASH_WINDOW_HOURS` | `24` | Only compare pHash candidates within `±N` hours of capture time. |
+| `EDIT_POLICY` | `prefer_skip` | How to handle same-account Google Photos edits (`-edited`, `-EDIT`, `~2`/`~3`) and Pixel Portraits vs. originals: `prefer_skip` (keep edit, skip/remove original cleanly), `prefer_quarantine` (keep edit, move original to `/dupes_review/`), or `keep_both` (keep both in `/photos/`). |
 | `RENAME_PATTERN` | `{YYYY}-{MM}-{DD}_{HH}-{mm}-{ss}_{original_stem}` | Output filename pattern (also accepts `YYYY-MM-DD_HH-MM-SS_<original_stem>`). |
 | `DRIVE_SETTLE_SECONDS` | `300` | Wait until remote Drive zips are at least N seconds old before downloading. |
 | `DISK_SPACE_MULTIPLIER` | `2.5` | Minimum free staging space factor relative to compressed archive size. |

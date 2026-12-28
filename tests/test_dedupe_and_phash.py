@@ -208,9 +208,10 @@ def test_phash_tie_breaker_file_size_date_window_and_edited_skip(
     """Verify:
     1. Same resolution -> larger file_size wins (less compression).
     2. Outside ±24h date window -> NOT merged.
-    3. `-edited` file -> skipped from pHash dedupe and kept alongside original.
+    3. Under EDIT_POLICY=keep_both, `-edited` file is skipped from pHash dedupe and kept alongside original.
     4. Videos -> never pHash deduped.
     """
+    app_config.edit_policy = "keep_both"
     ts = int(datetime(2024, 11, 10, 15, 0, 0, tzinfo=timezone.utc).timestamp())
     same_res_compressed = save_image(tmp_path / "q60.jpg", width=640, height=480, seed=31, quality=50).read_bytes()
     same_res_large = save_image(tmp_path / "q98.jpg", width=640, height=480, seed=31, quality=98).read_bytes()
@@ -272,3 +273,196 @@ def test_phash_tie_breaker_file_size_date_window_and_edited_skip(
     assert any("IMG_A-edited" in n for n in photo_names)
     assert any("IMG_FAR" in n for n in photo_names)
     assert any("IMG_A_HQ" in n for n in photo_names)
+
+
+def test_edit_policy_prefer_skip_cropped_tilde_edit_rescues_metadata_and_skips_original(
+    app_config: AppConfig, tmp_path: Path
+) -> None:
+    """Default EDIT_POLICY=prefer_skip: cropped/smaller ~2 edit beats original,
+    rescues GPS/caption from original, records original as superseded, and stays out of /dupes_review/."""
+    assert app_config.edit_policy == "prefer_skip"
+    ts = int(datetime(2022, 5, 13, 23, 21, 28, tzinfo=timezone.utc).timestamp())
+
+    # Full-resolution original with GPS + caption
+    orig_bytes = save_image(tmp_path / "orig.jpg", width=1200, height=900, seed=71, quality=96).read_bytes()
+    # Cropped, visually different & smaller ~2 edit WITHOUT GPS/caption
+    edited_bytes = save_image(tmp_path / "edit.jpg", width=640, height=480, seed=199, quality=72).read_bytes()
+    assert len(edited_bytes) < len(orig_bytes)
+
+    write_zip(
+        app_config.staging_dir / "alice" / "takeout-20260101T000000Z-001.zip",
+        {
+            "Takeout/Google Photos/Photos from 2022/PXL_20220513_232128071.jpg": orig_bytes,
+            "Takeout/Google Photos/Photos from 2022/PXL_20220513_232128071.jpg.json": make_takeout_json(
+                title="PXL_20220513_232128071.jpg",
+                taken_ts=ts,
+                geo=(34.0195, -118.4912, 8.0),
+                description="Rainbow over the ocean",
+            ),
+            "Takeout/Google Photos/Photos from 2022/PXL_20220513_232128071~2.jpg": edited_bytes,
+            "Takeout/Google Photos/Photos from 2022/PXL_20220513_232128071~2.jpg.json": make_takeout_json(
+                title="PXL_20220513_232128071~2.jpg",
+                taken_ts=ts,
+            ),
+        },
+    )
+
+    summary = SyncPipeline(app_config).run(local_only=True)
+    acc = summary.accounts["alice"]
+    assert acc.errors == 0
+    assert acc.new_imported == 1
+    assert acc.edits_superseded_skipped == 1
+    assert acc.phash_dupes_quarantined == 0
+
+    photos = list((app_config.photos_dir / "2022" / "05").glob("*.jpg"))
+    assert len(photos) == 1
+    assert "~2.jpg" in photos[0].name
+    assert list(app_config.dupes_review_dir.glob("*")) == []
+
+    # Verify GPS + caption were rescued from superseded original into the ~2 edit
+    meta = ExifToolWrapper().read_metadata(photos[0], ZoneInfo("America/New_York"))
+    assert meta.has_gps is True
+    assert pytest.approx(meta.gps.latitude, abs=1e-3) == 34.0195
+    assert meta.description == "Rainbow over the ocean"
+
+    with DedupeDB(app_config.db_path) as db:
+        stats = db.get_library_stats()
+        assert stats["active"] == 1
+        assert stats["superseded"] == 1
+        assert stats["quarantined"] == 0
+
+    # Future full re-export skips both files at Stage 1 exact hash
+    write_zip(
+        app_config.staging_dir / "alice" / "takeout-20270101T000000Z-001.zip",
+        {
+            "Takeout/Google Photos/Photos from 2022/PXL_20220513_232128071.jpg": orig_bytes,
+            "Takeout/Google Photos/Photos from 2022/PXL_20220513_232128071.jpg.json": make_takeout_json(
+                title="PXL_20220513_232128071.jpg", taken_ts=ts
+            ),
+            "Takeout/Google Photos/Photos from 2022/PXL_20220513_232128071~2.jpg": edited_bytes,
+            "Takeout/Google Photos/Photos from 2022/PXL_20220513_232128071~2.jpg.json": make_takeout_json(
+                title="PXL_20220513_232128071~2.jpg", taken_ts=ts
+            ),
+        },
+    )
+    summary2 = SyncPipeline(app_config).run(local_only=True)
+    assert summary2.accounts["alice"].new_imported == 0
+    assert summary2.accounts["alice"].exact_dupes_skipped_same_account == 2
+
+
+def test_edit_cross_batch_upgrade_portrait_and_same_account_boundary(
+    app_config: AppConfig, tmp_path: Path
+) -> None:
+    """Verify:
+    1. Cross-batch: later cropped -edited replaces earlier original in /photos/ (prefer_skip).
+    2. Pixel Portrait (.PORTRAIT.jpg) beats larger .PORTRAIT.ORIGINAL.jpg.
+    3. Cross-account isolation: bob's cropped ~2 edit does NOT supersede alice's original.
+    """
+    ts = int(datetime(2024, 7, 4, 18, 0, 0, tzinfo=timezone.utc).timestamp())
+    orig_a = save_image(tmp_path / "a_orig.jpg", width=1000, height=750, seed=101, quality=95).read_bytes()
+    edit_a = save_image(tmp_path / "a_edit.jpg", width=600, height=450, seed=202, quality=70).read_bytes()
+    port_orig = save_image(tmp_path / "p_orig.jpg", width=1000, height=750, seed=103, quality=95).read_bytes()
+    port_ren = save_image(tmp_path / "p_ren.jpg", width=1000, height=750, seed=204, quality=70).read_bytes()
+    cross_edit_b = save_image(tmp_path / "b_edit.jpg", width=500, height=375, seed=250, quality=70).read_bytes()
+
+    # Batch 1: alice imports original + both Portrait files
+    write_zip(
+        app_config.staging_dir / "alice" / "takeout-20260101T000000Z-001.zip",
+        {
+            "Takeout/Google Photos/Photos from 2024/IMG_FIREWORKS.jpg": orig_a,
+            "Takeout/Google Photos/Photos from 2024/IMG_FIREWORKS.jpg.json": make_takeout_json(
+                title="IMG_FIREWORKS.jpg",
+                taken_ts=ts,
+                geo=(42.3601, -71.0589, 5.0),
+                description="Boston fireworks",
+            ),
+            "Takeout/Google Photos/Photos from 2024/PXL_20240704_180000000.PORTRAIT.ORIGINAL.jpg": port_orig,
+            "Takeout/Google Photos/Photos from 2024/PXL_20240704_180000000.PORTRAIT.ORIGINAL.jpg.json": make_takeout_json(
+                title="PXL_20240704_180000000.PORTRAIT.ORIGINAL.jpg",
+                taken_ts=ts + 60,
+            ),
+            "Takeout/Google Photos/Photos from 2024/PXL_20240704_180000000.PORTRAIT.jpg": port_ren,
+            "Takeout/Google Photos/Photos from 2024/PXL_20240704_180000000.PORTRAIT.jpg.json": make_takeout_json(
+                title="PXL_20240704_180000000.PORTRAIT.jpg",
+                taken_ts=ts + 60,
+            ),
+        },
+    )
+    s1 = SyncPipeline(app_config).run(local_only=True)
+    assert s1.accounts["alice"].new_imported == 2
+    assert s1.accounts["alice"].edits_superseded_skipped == 1
+
+    # Batch 2: alice edits IMG_FIREWORKS later + bob imports a cropped IMG_FIREWORKS~2 (different account!)
+    write_zip(
+        app_config.staging_dir / "alice" / "takeout-20260201T000000Z-001.zip",
+        {
+            "Takeout/Google Photos/Photos from 2024/IMG_FIREWORKS-edited.jpg": edit_a,
+            "Takeout/Google Photos/Photos from 2024/IMG_FIREWORKS.jpg.json": make_takeout_json(
+                title="IMG_FIREWORKS.jpg", taken_ts=ts
+            ),
+        },
+    )
+    write_zip(
+        app_config.staging_dir / "bob" / "takeout-20260201T000000Z-001.zip",
+        {
+            "Takeout/Google Photos/Photos from 2024/IMG_FIREWORKS~2.jpg": cross_edit_b,
+            "Takeout/Google Photos/Photos from 2024/IMG_FIREWORKS~2.jpg.json": make_takeout_json(
+                title="IMG_FIREWORKS~2.jpg", taken_ts=ts
+            ),
+        },
+    )
+    s2 = SyncPipeline(app_config).run(local_only=True)
+    assert s2.accounts["alice"].edits_upgraded_replaced == 1
+    assert s2.accounts["bob"].new_imported == 1  # Cross-account edit did NOT replace alice's photo
+
+    photo_names = sorted(p.name for p in (app_config.photos_dir / "2024" / "07").glob("*.jpg"))
+    assert len(photo_names) == 3
+    assert any("IMG_FIREWORKS-edited.jpg" in n for n in photo_names)
+    assert any("IMG_FIREWORKS~2.jpg" in n for n in photo_names)
+    assert any("PORTRAIT.jpg" in n and "ORIGINAL" not in n for n in photo_names)
+    assert not any(n.endswith("IMG_FIREWORKS.jpg") for n in photo_names)
+
+    # Verify GPS + caption rescued into upgraded IMG_FIREWORKS-edited.jpg
+    upgraded_file = next(
+        p for p in (app_config.photos_dir / "2024" / "07").glob("*.jpg") if "IMG_FIREWORKS-edited" in p.name
+    )
+    meta = ExifToolWrapper().read_metadata(upgraded_file, ZoneInfo("America/New_York"))
+    assert meta.has_gps is True
+    assert meta.description == "Boston fireworks"
+
+
+def test_edit_policy_prefer_quarantine_tags_google_edit(
+    app_config: AppConfig, tmp_path: Path
+) -> None:
+    """Under EDIT_POLICY=prefer_quarantine, edit wins in /photos/ and original moves to /dupes_review/ tagged google_edit."""
+    app_config.edit_policy = "prefer_quarantine"
+    ts = int(datetime(2024, 8, 1, 15, 0, 0, tzinfo=timezone.utc).timestamp())
+    orig_bytes = save_image(tmp_path / "q_orig.jpg", width=900, height=600, seed=301, quality=95).read_bytes()
+    edit_bytes = save_image(tmp_path / "q_edit.jpg", width=500, height=400, seed=402, quality=70).read_bytes()
+
+    write_zip(
+        app_config.staging_dir / "alice" / "takeout-20260101T000000Z-001.zip",
+        {
+            "Takeout/Google Photos/Photos from 2024/PXL_QTEST.jpg": orig_bytes,
+            "Takeout/Google Photos/Photos from 2024/PXL_QTEST.jpg.json": make_takeout_json(
+                title="PXL_QTEST.jpg", taken_ts=ts
+            ),
+            "Takeout/Google Photos/Photos from 2024/PXL_QTEST~2.jpg": edit_bytes,
+            "Takeout/Google Photos/Photos from 2024/PXL_QTEST~2.jpg.json": make_takeout_json(
+                title="PXL_QTEST~2.jpg", taken_ts=ts
+            ),
+        },
+    )
+
+    summary = SyncPipeline(app_config).run(local_only=True)
+    assert summary.accounts["alice"].new_imported == 1
+    assert summary.accounts["alice"].phash_dupes_quarantined == 1
+    assert summary.accounts["alice"].edits_superseded_skipped == 0
+
+    with DedupeDB(app_config.db_path) as db:
+        pairs = db.list_quarantined_pairs()
+        assert len(pairs) == 1
+        loser, winner = pairs[0]
+        assert loser.original_filename == "PXL_QTEST.jpg"
+        assert loser.match_reason == "google_edit"
+        assert winner is not None and winner.original_filename == "PXL_QTEST~2.jpg"

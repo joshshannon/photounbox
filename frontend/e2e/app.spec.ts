@@ -344,6 +344,15 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await page.getByTestId('close-lightbox-btn').click()
     await expect(page.getByTestId('close-lightbox-btn')).toBeHidden()
 
+    // Verify Match Type filter and Clean Up Edits dry-run preview dialog
+    await expect(page.getByTestId('dupes-reason-select')).toBeVisible()
+    await page.getByTestId('reconcile-edits-btn').click()
+    const reconcileDialog = page.getByTestId('reconcile-edits-dialog')
+    await expect(reconcileDialog).toBeVisible()
+    await expect(reconcileDialog).toContainText('EDIT_POLICY=prefer_skip')
+    await reconcileDialog.getByRole('button', { name: /^(Close|Cancel)$/ }).click()
+    await expect(reconcileDialog).toBeHidden()
+
     // Filter by Max pHash Distance <= 1 and confirm button switches to Purge Filtered (1)
     await page.getByTestId('dupes-distance-select').click()
     await page.getByRole('option', { name: 'Very close (≤ 1)' }).click()

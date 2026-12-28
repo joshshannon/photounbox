@@ -2,6 +2,7 @@ import { ref } from 'vue'
 import {
   api,
   type AccountItem,
+  type DupeMatchReasonFilter,
   type DupePairItem,
   type DupeSortOption,
   type DupeSortOrder,
@@ -22,6 +23,7 @@ const dupesSort = ref<DupeSortOption>('closest')
 const dupesOrder = ref<DupeSortOrder>('asc')
 const dupesAccountFilter = ref<string | null>(null)
 const dupesMaxDistance = ref<number | null>(null)
+const dupesMatchReason = ref<DupeMatchReasonFilter>(null)
 const loading = ref(false)
 const dupesLoading = ref(false)
 const dupesLoadingMore = ref(false)
@@ -56,6 +58,7 @@ export function useAppState() {
         page_size: DUPES_BATCH_SIZE,
         account: dupesAccountFilter.value,
         max_distance: dupesMaxDistance.value,
+        match_reason: dupesMatchReason.value,
         sort: dupesSort.value,
         order: dupesOrder.value,
       })
@@ -83,6 +86,7 @@ export function useAppState() {
         page_size: DUPES_BATCH_SIZE,
         account: dupesAccountFilter.value,
         max_distance: dupesMaxDistance.value,
+        match_reason: dupesMatchReason.value,
         sort: dupesSort.value,
         order: dupesOrder.value,
       })
@@ -202,6 +206,7 @@ export function useAppState() {
     dupesOrder,
     dupesAccountFilter,
     dupesMaxDistance,
+    dupesMatchReason,
     loading,
     dupesLoading,
     dupesLoadingMore,

@@ -11,6 +11,7 @@ from typing import Callable, Optional
 from .config import AppConfig
 from .dedupe_db import DedupeDB
 from .drive_fetcher import GoogleDriveFetcher
+from .edit_reconciler import EditReconcileSummary, reconcile_existing_edits
 from .exif_writer import ExifToolWrapper
 from .logging_utils import RunFileLogHandler, RunSummary, prune_old_run_logs, run_log_path
 from .pipeline import SyncCancelledError, SyncPipeline
@@ -276,6 +277,19 @@ class SyncCoordinator:
                 pass
             self._cancel_event.clear()
             self._active_run = None
+            self._lock.release()
+
+    def run_reconcile_edits(self, *, dry_run: bool = False) -> EditReconcileSummary:
+        """Acquire the sync lock and run retroactive Google Photos edit reconciliation."""
+        if not self._lock.acquire(blocking=False):
+            raise SyncAlreadyRunningError("Cannot reconcile edits while a sync run is in progress.")
+        try:
+            return reconcile_existing_edits(
+                self.config,
+                dry_run=dry_run,
+                exiftool=self._exiftool,
+            )
+        finally:
             self._lock.release()
 
     def run_blocking(

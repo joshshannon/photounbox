@@ -96,12 +96,24 @@ def incoming_wins_over_existing(
     incoming_height: int,
     incoming_file_size: int,
     existing: MediaRecord,
+    incoming_edit_rank: int = 0,
+    prefer_same_account_edit: bool = False,
+    incoming_account: Optional[str] = None,
 ) -> bool:
     """Winner selection between perceptual duplicates:
+    0. When prefer_same_account_edit is enabled and accounts match with different edit_rank,
+       the higher edit_rank (Google Photos edit / Pixel Portrait) always wins.
     1. Higher resolution (width * height)
     2. Larger file_size (less compression) when resolutions tie
     3. Incumbent (existing) wins on full tie to avoid churn
     """
+    if (
+        prefer_same_account_edit
+        and incoming_account is not None
+        and incoming_account == existing.source_account
+        and incoming_edit_rank != existing.edit_rank
+    ):
+        return incoming_edit_rank > existing.edit_rank
     incoming_res = incoming_width * incoming_height
     existing_res = existing.resolution
     if incoming_res != existing_res:

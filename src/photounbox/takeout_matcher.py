@@ -15,12 +15,48 @@ logger = logging.getLogger(__name__)
 
 # Matches trailing duplicate counter like IMG_1234(1)
 COUNTER_RE = re.compile(r"^(.*?)(\(\d+\))$")
-# Matches -edited or -edited(1) (case-insensitive)
-EDITED_RE = re.compile(r"^(.*?)-edited(\(\d+\))?$", re.IGNORECASE)
+# Matches -edited, -EDIT, or -edited(1) (case-insensitive)
+EDITED_RE = re.compile(r"^(.*?)-(?:edited|edit)(\(\d+\))?$", re.IGNORECASE)
+# Matches Android/Pixel Google Photos "Save copy" revision suffix like PXL_...~2 or ~3 (N >= 2)
+SAVE_COPY_RE = re.compile(r"^(.*?)~([2-9]|\d{2,})$")
+# Modern Pixel Portrait variants:
+#   PXL_...PORTRAIT.ORIGINAL / PXL_...PORTRAIT-02.ORIGINAL  -> original (rank 0)
+#   PXL_...PORTRAIT / PXL_...PORTRAIT-01.COVER              -> portrait render (rank +1)
+PIXEL_PORTRAIT_ORIGINAL_RE = re.compile(
+    r"^(.*?\.portrait)(?:-\d+)?\.original$", re.IGNORECASE
+)
+PIXEL_PORTRAIT_COVER_RE = re.compile(
+    r"^(.*?\.portrait)(?:-\d+\.cover)?$", re.IGNORECASE
+)
+# Legacy Pixel 2/3/4 burst Portrait pairs:
+#   00000IMG_00000_BURST<id>_COVER       -> original (rank 0)
+#   00100dPORTRAIT_00100_BURST<id>_COVER -> portrait render (rank +1)
+LEGACY_PORTRAIT_ORIGINAL_RE = re.compile(
+    r"^00000IMG_00000_(BURST\d+)_COVER$", re.IGNORECASE
+)
+LEGACY_PORTRAIT_RENDER_RE = re.compile(
+    r"^00100[a-z]?PORTRAIT_00100_(BURST\d+)_COVER$", re.IGNORECASE
+)
+# Camera RAW extensions never participate in Portrait/ORIGINAL lineage replacement
+RAW_IMAGE_EXTENSIONS: frozenset[str] = frozenset(
+    {".dng", ".cr2", ".cr3", ".nef", ".arw", ".orf", ".rw2", ".pef", ".raf", ".srw"}
+)
 # Google Takeout truncates sidecar base names around 46 characters before `.json`
 GOOGLE_TRUNCATE_LIMIT = 46
 # Folder names Google Photos Takeout uses for items currently in Trash / Bin
 TRASH_FOLDER_NAMES: frozenset[str] = frozenset({"trash", "bin"})
+
+
+@dataclass(frozen=True)
+class EditLineage:
+    """Normalized Google Photos edit / Pixel Portrait lineage parsed from a filename."""
+
+    base_stem: str  # Lowercased canonical stem shared by original + edited variants
+    edit_rank: int  # 0 = original, 1 = portrait render, +2 = -edited/-EDIT, +10*N = ~N copy
+    is_edited: bool  # True when edit_rank > 0
+    edit_kind: Optional[str] = None  # None | edited | save_copy | save_copy_edited | portrait | portrait_edited | portrait_save_copy | portrait_save_copy_edited
+    unedited_stem: str = ""  # Stem stripped of -edited / ~N (retaining any (N) counter) for JSON fallback
+    has_edit_suffix: bool = False  # True for -edited/-EDIT or ~N (excludes pure unedited Portrait)
 
 
 @dataclass(frozen=True)
@@ -59,21 +95,119 @@ def is_trashed_takeout_path(media_path: Path, extract_root: Path) -> bool:
     return any(part.strip().lower() in TRASH_FOLDER_NAMES for part in rel_parts)
 
 
+def parse_edit_lineage(filename: str) -> EditLineage:
+    """Parse Google Photos edit suffixes (-edited, -EDIT, ~2/~3) and Pixel Portrait pairs.
+
+    Returns an EditLineage with a normalized lowercase `base_stem` and monotonic `edit_rank`:
+        original / .PORTRAIT.ORIGINAL / 00000IMG_00000_BURST..._COVER -> 0
+        .PORTRAIT / .PORTRAIT-01.COVER / 00100*PORTRAIT_..._COVER     -> 1
+        -edited / -EDIT                                               -> +2
+        ~N (N >= 2, Android/Pixel "Save copy")                        -> +10 * N
+
+    Camera RAW files (e.g. .dng) never receive Portrait/ORIGINAL lineage treatment so
+    RAW negatives are never superseded by JPEG renders.
+    """
+    path_obj = Path(filename)
+    raw_stem = path_obj.stem
+    ext_lower = path_obj.suffix.lower()
+    is_raw = ext_lower in RAW_IMAGE_EXTENSIONS
+
+    # 1. Strip trailing duplicate counter `(N)` first (e.g. IMG_1234-edited(1) or PXL_123~2(1))
+    stem_no_counter, counter = split_duplicate_counter(raw_stem)
+    working = stem_no_counter
+
+    has_edited_suffix = False
+    save_copy_rev = 0
+
+    # 2. Strip trailing `-edited` / `-EDIT` (and loop once in case of `~2-edited`)
+    edited_match = EDITED_RE.match(working)
+    if edited_match and edited_match.group(1):
+        has_edited_suffix = True
+        working = edited_match.group(1)
+
+    # 3. Strip trailing `~2`, `~3`, ... ("Save copy")
+    save_copy_match = SAVE_COPY_RE.match(working)
+    if save_copy_match and save_copy_match.group(1):
+        save_copy_rev = int(save_copy_match.group(2))
+        working = save_copy_match.group(1)
+        # Handle rare `-edited~2` ordering as well
+        edited_before_tilde = EDITED_RE.match(working)
+        if edited_before_tilde and edited_before_tilde.group(1):
+            has_edited_suffix = True
+            working = edited_before_tilde.group(1)
+
+    unedited_stem = f"{working}{counter or ''}"
+    has_edit_suffix = has_edited_suffix or save_copy_rev >= 2
+
+    # 4. Detect Pixel Portrait pairs (skip for RAW negatives)
+    portrait_rank = 0
+    canonical_stem = working
+
+    if not is_raw:
+        m_port_orig = PIXEL_PORTRAIT_ORIGINAL_RE.match(working)
+        if m_port_orig:
+            canonical_stem = m_port_orig.group(1)
+            portrait_rank = 0
+        else:
+            m_port_cov = PIXEL_PORTRAIT_COVER_RE.match(working)
+            if m_port_cov:
+                canonical_stem = m_port_cov.group(1)
+                portrait_rank = 1
+            else:
+                m_leg_orig = LEGACY_PORTRAIT_ORIGINAL_RE.match(working)
+                if m_leg_orig:
+                    canonical_stem = m_leg_orig.group(1)
+                    portrait_rank = 0
+                else:
+                    m_leg_ren = LEGACY_PORTRAIT_RENDER_RE.match(working)
+                    if m_leg_ren:
+                        canonical_stem = m_leg_ren.group(1)
+                        portrait_rank = 1
+
+    edit_rank = portrait_rank + (2 if has_edited_suffix else 0) + (10 * save_copy_rev)
+    is_edited = edit_rank > 0
+
+    # Determine human-readable edit_kind label
+    edit_kind: Optional[str] = None
+    if portrait_rank > 0:
+        if save_copy_rev >= 2 and has_edited_suffix:
+            edit_kind = "portrait_save_copy_edited"
+        elif save_copy_rev >= 2:
+            edit_kind = "portrait_save_copy"
+        elif has_edited_suffix:
+            edit_kind = "portrait_edited"
+        else:
+            edit_kind = "portrait"
+    elif save_copy_rev >= 2 and has_edited_suffix:
+        edit_kind = "save_copy_edited"
+    elif save_copy_rev >= 2:
+        edit_kind = "save_copy"
+    elif has_edited_suffix:
+        edit_kind = "edited"
+
+    return EditLineage(
+        base_stem=canonical_stem.lower(),
+        edit_rank=edit_rank,
+        is_edited=is_edited,
+        edit_kind=edit_kind,
+        unedited_stem=unedited_stem,
+        has_edit_suffix=has_edit_suffix,
+    )
+
+
 def detect_edited(filename: str) -> tuple[bool, str]:
-    """Return (is_edited, unedited_stem) for a media filename.
+    """Return (has_edit_suffix, unedited_stem) for a media filename.
 
     Examples:
         IMG_1234-edited.jpg    -> (True, "IMG_1234")
         IMG_1234-edited(1).jpg -> (True, "IMG_1234(1)")
+        PXL_1234~2.jpg         -> (True, "PXL_1234")
         IMG_1234.jpg           -> (False, "IMG_1234")
     """
-    stem = Path(filename).stem
-    match = EDITED_RE.match(stem)
-    if match:
-        base = match.group(1)
-        counter = match.group(2) or ""
-        return True, f"{base}{counter}"
-    return False, stem
+    lineage = parse_edit_lineage(filename)
+    if lineage.has_edit_suffix:
+        return True, lineage.unedited_stem
+    return False, Path(filename).stem
 
 
 def split_duplicate_counter(stem: str) -> tuple[str, Optional[str]]:
@@ -345,9 +479,10 @@ def find_sidecar_json(
     if found is not None:
         return found
 
-    # 2. If `-edited` variant lacks its own JSON, fall back to original unedited file's JSON
-    is_edited, unedited_stem = detect_edited(media_path.name)
-    if is_edited:
+    # 2. If `-edited`, `-EDIT`, or `~N` variant lacks its own JSON, fall back to original unedited file's JSON
+    lineage = parse_edit_lineage(media_path.name)
+    if lineage.has_edit_suffix:
+        unedited_stem = lineage.unedited_stem
         ext = media_path.suffix
         found = _lookup_filename(index, f"{unedited_stem}{ext}")
         if found is not None:
@@ -370,6 +505,27 @@ def find_sidecar_json(
         # Also try dropping counter on unedited stem if e.g. IMG_1234-edited(1).jpg -> IMG_1234.jpg
         if counter:
             found = _lookup_filename(index, f"{base_unedited}{ext}")
+            if found is not None:
+                return found
+
+    # 2b. Pixel Portrait render fallback to sibling .ORIGINAL JSON if its own JSON is missing
+    if lineage.edit_kind and lineage.edit_kind.startswith("portrait"):
+        ext = media_path.suffix
+        stem_no_counter, _ = split_duplicate_counter(lineage.unedited_stem)
+        m_port = PIXEL_PORTRAIT_COVER_RE.match(stem_no_counter)
+        if m_port:
+            port_prefix = m_port.group(1)
+            for orig_cand in (
+                f"{port_prefix}.ORIGINAL{ext}",
+                f"{port_prefix}-02.ORIGINAL{ext}",
+            ):
+                found = _lookup_filename(index, orig_cand)
+                if found is not None:
+                    return found
+        m_leg = LEGACY_PORTRAIT_RENDER_RE.match(stem_no_counter)
+        if m_leg:
+            burst_id = m_leg.group(1)
+            found = _lookup_filename(index, f"00000IMG_00000_{burst_id}_COVER{ext}")
             if found is not None:
                 return found
 

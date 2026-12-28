@@ -73,6 +73,9 @@
           </div>
           <div class="text-caption text-medium-emphasis mt-1">
             Active unique files in /photos
+            <span v-if="status?.config.edit_policy">
+              · Edits: <span class="mono-code">{{ status.config.edit_policy }}</span>
+            </span>
           </div>
         </v-card>
       </v-col>
@@ -113,6 +116,9 @@
           </div>
           <div class="text-caption text-medium-emphasis mt-1">
             Purged historically: {{ status?.library.purged ?? 0 }}
+            <span v-if="(status?.library.superseded ?? 0) > 0">
+              · Superseded edits: {{ status?.library.superseded }}
+            </span>
           </div>
         </v-card>
       </v-col>

@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 import shutil
 import threading
-from typing import Optional
+from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
 from .config import AppConfig, SyncCancelledError
@@ -43,14 +43,15 @@ from .organizer import (
 from .phash_matcher import (
     compute_image_metrics,
     find_best_phash_match,
+    hamming_distance,
     incoming_wins_over_existing,
 )
 from .takeout_matcher import (
     DirectoryJsonIndex,
     TakeoutMetadata,
-    detect_edited,
     find_sidecar_json,
     is_trashed_takeout_path,
+    parse_edit_lineage,
     parse_takeout_json,
 )
 
@@ -486,7 +487,10 @@ class SyncPipeline:
         # Track in-run hash (prevents intra-batch / dry-run double imports)
         seen_hashes_in_run[raw_sha256] = batch.account
 
-        is_edited, _ = detect_edited(media_path.name)
+        lineage = parse_edit_lineage(media_path.name)
+        is_edited = lineage.is_edited
+        base_stem = lineage.base_stem
+        edit_rank = lineage.edit_rank
 
         if json_path is None:
             batch_summary.unmatched_json += 1
@@ -569,24 +573,134 @@ class SyncPipeline:
                 width = metrics.width
                 height = metrics.height
 
-        # Stage 2: Perceptual image deduplication (still images only, skips -edited, date-windowed)
+        prefer_edits = self.config.edit_policy != "keep_both"
+        window_sec = self.config.phash_window_hours * 3600
+
+        # Stage 2A: Same-account Google Photos edit / Pixel Portrait lineage matching
+        # Catches cropped, rotated, re-encoded, and cross-extension (.HEIC -> .jpg) edits
+        # even when pHash distance exceeds threshold or resolution drops.
+        if (
+            prefer_edits
+            and is_phash_eligible_image(media_path)
+            and base_stem
+        ):
+            lineage_candidates: list[MediaRecord] = []
+            if db is not None:
+                lineage_candidates.extend(
+                    db.find_lineage_candidates(
+                        source_account=batch.account,
+                        base_stem=base_stem,
+                        capture_epoch=capture_epoch,
+                        window_seconds=window_sec,
+                    )
+                )
+            if self.config.dry_run:
+                lineage_candidates.extend(
+                    r
+                    for r in dry_run_phash_records
+                    if r.status == "active"
+                    and r.source_account == batch.account
+                    and r.base_stem == base_stem
+                    and (
+                        capture_epoch is None
+                        or r.capture_epoch is None
+                        or abs(r.capture_epoch - capture_epoch) <= window_sec
+                    )
+                )
+
+            best_lineage: Optional[tuple[MediaRecord, Optional[int]]] = None
+            for cand in lineage_candidates:
+                if cand.edit_rank == edit_rank:
+                    continue
+                cand_dist: Optional[int] = None
+                if phash_hex and cand.phash:
+                    try:
+                        cand_dist = hamming_distance(phash_hex, cand.phash)
+                    except ValueError:
+                        cand_dist = None
+                # When timestamps are missing on either side, require pHash confirmation
+                if capture_epoch is None or cand.capture_epoch is None:
+                    if cand_dist is None or cand_dist > self.config.phash_threshold:
+                        continue
+                if best_lineage is None:
+                    best_lineage = (cand, cand_dist)
+                else:
+                    prev_cand, _ = best_lineage
+                    cand_tdiff = (
+                        abs(cand.capture_epoch - capture_epoch)
+                        if capture_epoch is not None and cand.capture_epoch is not None
+                        else window_sec + 1
+                    )
+                    prev_tdiff = (
+                        abs(prev_cand.capture_epoch - capture_epoch)
+                        if capture_epoch is not None and prev_cand.capture_epoch is not None
+                        else window_sec + 1
+                    )
+                    if (-cand.edit_rank, cand_tdiff, -cand.resolution, -cand.file_size) < (
+                        -prev_cand.edit_rank,
+                        prev_tdiff,
+                        -prev_cand.resolution,
+                        -prev_cand.file_size,
+                    ):
+                        best_lineage = (cand, cand_dist)
+
+            if best_lineage is not None:
+                existing_rec, dist = best_lineage
+                incoming_wins = edit_rank > existing_rec.edit_rank
+                self._resolve_duplicate_match(
+                    incoming_wins=incoming_wins,
+                    existing_rec=existing_rec,
+                    dist=dist,
+                    match_reason="google_edit",
+                    supersede_loser=(self.config.edit_policy == "prefer_skip"),
+                    item=item,
+                    media_path=media_path,
+                    batch=batch,
+                    batch_summary=batch_summary,
+                    db=db,
+                    raw_sha256=raw_sha256,
+                    final_sha256=final_sha256,
+                    phash_hex=phash_hex,
+                    width=width,
+                    height=height,
+                    file_size=file_size,
+                    is_edited=is_edited,
+                    base_stem=base_stem,
+                    edit_rank=edit_rank,
+                    write_res=write_res,
+                    capture_date_iso=capture_date_iso,
+                    capture_epoch=capture_epoch,
+                    dt_local=dt_local,
+                    resolved_dt_utc=resolved_dt_utc,
+                    pair_extensions=pair_extensions,
+                    live_placements=live_placements,
+                    dry_run_phash_records=dry_run_phash_records,
+                    reserved_photo_paths=reserved_photo_paths,
+                    reserved_quarantine_paths=reserved_quarantine_paths,
+                )
+                return
+
+        # Stage 2B: Perceptual image deduplication (still images only, date-windowed)
         if (
             self.config.enable_phash_dedupe
             and is_phash_eligible_image(media_path)
-            and not is_edited
+            and (prefer_edits or not is_edited)
             and phash_hex is not None
             and capture_epoch is not None
         ):
-            window_sec = self.config.phash_window_hours * 3600
             candidates: list[MediaRecord] = []
             if db is not None:
-                candidates.extend(db.find_phash_candidates(capture_epoch, window_sec))
+                candidates.extend(
+                    db.find_phash_candidates(
+                        capture_epoch, window_sec, include_edited=prefer_edits
+                    )
+                )
             if self.config.dry_run:
                 candidates.extend(
                     r
                     for r in dry_run_phash_records
                     if r.status == "active"
-                    and not r.is_edited
+                    and (prefer_edits or not r.is_edited)
                     and r.phash is not None
                     and r.capture_epoch is not None
                     and abs(r.capture_epoch - capture_epoch) <= window_sec
@@ -601,226 +715,54 @@ class SyncPipeline:
                 existing_rec, dist = match
                 inc_w = width or 0
                 inc_h = height or 0
+                is_same_account_edit_pair = (
+                    prefer_edits
+                    and batch.account == existing_rec.source_account
+                    and edit_rank != existing_rec.edit_rank
+                )
                 incoming_wins = incoming_wins_over_existing(
                     incoming_width=inc_w,
                     incoming_height=inc_h,
                     incoming_file_size=file_size,
                     existing=existing_rec,
+                    incoming_edit_rank=edit_rank,
+                    prefer_same_account_edit=prefer_edits,
+                    incoming_account=batch.account,
                 )
-
-                if not incoming_wins:
-                    # Existing copy wins -> rescue metadata if needed, quarantine incoming copy
-                    rescue_gps = write_res.has_gps and not existing_rec.has_gps
-                    rescue_desc = write_res.has_description and not existing_rec.has_description
-                    if (rescue_gps or rescue_desc) and not self.config.dry_run:
-                        existing_file = Path(existing_rec.dest_path)
-                        if existing_file.exists():
-                            gps_ok, desc_ok = self.exiftool.rescue_metadata(
-                                media_path,
-                                existing_file,
-                                rescue_gps=rescue_gps,
-                                rescue_description=rescue_desc,
-                                tz=self.tz,
-                            )
-                            if (gps_ok or desc_ok) and db is not None and existing_rec.id is not None:
-                                db.update_metadata_after_rescue(
-                                    existing_rec.id,
-                                    final_sha256=compute_sha256(existing_file),
-                                    file_size=existing_file.stat().st_size,
-                                    has_gps=existing_rec.has_gps or gps_ok,
-                                    has_description=existing_rec.has_description or desc_ok,
-                                )
-                                logger.info(
-                                    "Rescued metadata (gps=%s, desc=%s) from loser %s into winner %s",
-                                    gps_ok,
-                                    desc_ok,
-                                    media_path.name,
-                                    existing_file.name,
-                                )
-
-                    quarantine_path = resolve_quarantine_path(
-                        self.config.dupes_review_dir,
-                        batch.account,
-                        batch.batch_id,
-                        media_path.name,
-                        reserved_paths=reserved_quarantine_paths,
-                    )
-                    if self.config.dry_run:
-                        logger.info(
-                            "[DRY-RUN] Would quarantine pHash dupe (dist=%d) %s -> %s (winner=%s)",
-                            dist,
-                            media_path.name,
-                            quarantine_path,
-                            existing_rec.dest_path,
-                        )
-                    else:
-                        atomic_move_file(
-                            media_path,
-                            quarantine_path,
-                            root_dir=self.config.dupes_review_dir,
-                            puid=self.config.puid,
-                            pgid=self.config.pgid,
-                        )
-                        if db is not None:
-                            db.insert_media(
-                                MediaRecord(
-                                    raw_sha256=raw_sha256,
-                                    final_sha256=final_sha256,
-                                    phash=phash_hex,
-                                    width=width,
-                                    height=height,
-                                    file_size=file_size,
-                                    is_edited=is_edited,
-                                    has_gps=write_res.has_gps,
-                                    has_description=write_res.has_description,
-                                    original_filename=media_path.name,
-                                    dest_path=str(quarantine_path),
-                                    capture_date=capture_date_iso,
-                                    capture_epoch=capture_epoch,
-                                    source_account=batch.account,
-                                    export_batch_id=batch.batch_id,
-                                    processed_at=datetime.now(timezone.utc).isoformat(),
-                                    status="quarantined",
-                                    duplicate_of_id=existing_rec.id,
-                                    hamming_distance=dist,
-                                )
-                            )
-                    batch_summary.phash_dupes_quarantined += 1
-                    return
-
-                else:
-                    # Incoming copy is higher resolution / less compressed -> UPGRADE!
-                    existing_file = Path(existing_rec.dest_path)
-                    rescue_gps = existing_rec.has_gps and not write_res.has_gps
-                    rescue_desc = existing_rec.has_description and not write_res.has_description
-                    final_has_gps = write_res.has_gps
-                    final_has_desc = write_res.has_description
-
-                    if (rescue_gps or rescue_desc) and existing_file.exists():
-                        gps_ok, desc_ok = self.exiftool.rescue_metadata(
-                            existing_file,
-                            media_path,
-                            rescue_gps=rescue_gps,
-                            rescue_description=rescue_desc,
-                            tz=self.tz,
-                        )
-                        if gps_ok or desc_ok:
-                            final_has_gps = final_has_gps or gps_ok
-                            final_has_desc = final_has_desc or desc_ok
-                            final_sha256 = compute_sha256(media_path)
-                            file_size = media_path.stat().st_size
-                            logger.info(
-                                "Rescued metadata (gps=%s, desc=%s) from replaced %s into upgraded %s",
-                                gps_ok,
-                                desc_ok,
-                                existing_file.name,
-                                media_path.name,
-                            )
-
-                    old_quarantine_path = resolve_quarantine_path(
-                        self.config.dupes_review_dir,
-                        existing_rec.source_account,
-                        existing_rec.export_batch_id,
-                        existing_rec.original_filename,
-                        reserved_paths=reserved_quarantine_paths,
-                    )
-
-                    companion_exts = (
-                        pair_extensions.get(item.live_photo_pair_key)
-                        if item.live_photo_pair_key
-                        else None
-                    )
-
-                    if self.config.dry_run:
-                        reserved_photo_paths.discard(existing_file)
-                        new_dest_path = resolve_destination_path(
-                            self.config.photos_dir,
-                            dt_local,
-                            media_path.name,
-                            rename_pattern=self.config.rename_pattern,
-                            is_edited=is_edited,
-                            reserved_paths=reserved_photo_paths,
-                            companion_exts=companion_exts,
-                            account=batch.account,
-                        )
-                        logger.info(
-                            "[DRY-RUN] Would upgrade pHash match (dist=%d): move old %s -> %s, place new %s -> %s",
-                            dist,
-                            existing_rec.dest_path,
-                            old_quarantine_path,
-                            media_path.name,
-                            new_dest_path,
-                        )
-                        existing_rec.status = "quarantined"
-                    else:
-                        if existing_file.exists():
-                            old_parent = existing_file.parent
-                            atomic_move_file(
-                                existing_file,
-                                old_quarantine_path,
-                                root_dir=self.config.dupes_review_dir,
-                                puid=self.config.puid,
-                                pgid=self.config.pgid,
-                            )
-                            cleanup_empty_dirs(old_parent, self.config.photos_dir)
-                        reserved_photo_paths.discard(existing_file)
-
-                        new_dest_path = resolve_destination_path(
-                            self.config.photos_dir,
-                            dt_local,
-                            media_path.name,
-                            rename_pattern=self.config.rename_pattern,
-                            is_edited=is_edited,
-                            reserved_paths=reserved_photo_paths,
-                            companion_exts=companion_exts,
-                            account=batch.account,
-                        )
-
-                        atomic_move_file(
-                            media_path,
-                            new_dest_path,
-                            root_dir=self.config.photos_dir,
-                            puid=self.config.puid,
-                            pgid=self.config.pgid,
-                        )
-                        if db is not None:
-                            new_rec = MediaRecord(
-                                raw_sha256=raw_sha256,
-                                final_sha256=final_sha256,
-                                phash=phash_hex,
-                                width=width,
-                                height=height,
-                                file_size=file_size,
-                                is_edited=is_edited,
-                                has_gps=final_has_gps,
-                                has_description=final_has_desc,
-                                original_filename=media_path.name,
-                                dest_path=str(new_dest_path),
-                                capture_date=capture_date_iso,
-                                capture_epoch=capture_epoch,
-                                source_account=batch.account,
-                                export_batch_id=batch.batch_id,
-                                processed_at=datetime.now(timezone.utc).isoformat(),
-                                status="active",
-                            )
-                            new_id = db.insert_media(new_rec)
-                            if existing_rec.id is not None:
-                                db.mark_quarantined(
-                                    existing_rec.id,
-                                    str(old_quarantine_path),
-                                    duplicate_of_id=new_id,
-                                    hamming_distance=dist,
-                                )
-
-                    if item.live_photo_pair_key and item.media_type == "image":
-                        live_placements[item.live_photo_pair_key] = _LivePairPlacement(
-                            dest_dir=new_dest_path.parent,
-                            stem=new_dest_path.stem,
-                            resolved_dt_utc=resolved_dt_utc,
-                        )
-
-                    batch_summary.phash_upgrades_replaced += 1
-                    return
+                self._resolve_duplicate_match(
+                    incoming_wins=incoming_wins,
+                    existing_rec=existing_rec,
+                    dist=dist,
+                    match_reason="google_edit" if is_same_account_edit_pair else "phash",
+                    supersede_loser=(
+                        is_same_account_edit_pair and self.config.edit_policy == "prefer_skip"
+                    ),
+                    item=item,
+                    media_path=media_path,
+                    batch=batch,
+                    batch_summary=batch_summary,
+                    db=db,
+                    raw_sha256=raw_sha256,
+                    final_sha256=final_sha256,
+                    phash_hex=phash_hex,
+                    width=width,
+                    height=height,
+                    file_size=file_size,
+                    is_edited=is_edited,
+                    base_stem=base_stem,
+                    edit_rank=edit_rank,
+                    write_res=write_res,
+                    capture_date_iso=capture_date_iso,
+                    capture_epoch=capture_epoch,
+                    dt_local=dt_local,
+                    resolved_dt_utc=resolved_dt_utc,
+                    pair_extensions=pair_extensions,
+                    live_placements=live_placements,
+                    dry_run_phash_records=dry_run_phash_records,
+                    reserved_photo_paths=reserved_photo_paths,
+                    reserved_quarantine_paths=reserved_quarantine_paths,
+                )
+                return
 
         # Place unique media into /photos/YYYY/MM/ (keeping Live Photo pairs aligned)
         if (
@@ -880,11 +822,13 @@ class SyncPipeline:
             export_batch_id=batch.batch_id,
             processed_at=datetime.now(timezone.utc).isoformat(),
             status="active",
+            base_stem=base_stem,
+            edit_rank=edit_rank,
         )
 
         if self.config.dry_run:
             logger.info("[DRY-RUN] Would import %s -> %s", media_path.name, dest_path)
-            if phash_hex is not None and not is_edited:
+            if is_phash_eligible_image(media_path) and (prefer_edits or not is_edited):
                 dry_run_phash_records.append(new_record)
         else:
             atomic_move_file(
@@ -898,6 +842,458 @@ class SyncPipeline:
                 db.insert_media(new_record)
 
         batch_summary.new_imported += 1
+
+    def _resolve_duplicate_match(
+        self,
+        *,
+        incoming_wins: bool,
+        existing_rec: MediaRecord,
+        dist: Optional[int],
+        match_reason: str,
+        supersede_loser: bool,
+        item: DiscoveredMedia,
+        media_path: Path,
+        batch: ExportBatch,
+        batch_summary: BatchSummary,
+        db: Optional[DedupeDB],
+        raw_sha256: str,
+        final_sha256: str,
+        phash_hex: Optional[str],
+        width: Optional[int],
+        height: Optional[int],
+        file_size: int,
+        is_edited: bool,
+        base_stem: str,
+        edit_rank: int,
+        write_res: Any,
+        capture_date_iso: Optional[str],
+        capture_epoch: Optional[int],
+        dt_local: Optional[datetime],
+        resolved_dt_utc: Optional[datetime],
+        pair_extensions: dict[str, list[str]],
+        live_placements: dict[str, _LivePairPlacement],
+        dry_run_phash_records: list[MediaRecord],
+        reserved_photo_paths: set[Path],
+        reserved_quarantine_paths: set[Path],
+    ) -> None:
+        """Handle winner/loser resolution, metadata rescue, quarantine vs supersede for Stage 2A/2B."""
+        if not incoming_wins:
+            # Existing copy wins -> rescue missing metadata from incoming loser into existing winner
+            rescue_gps = write_res.has_gps and not existing_rec.has_gps
+            rescue_desc = write_res.has_description and not existing_rec.has_description
+            if (rescue_gps or rescue_desc) and not self.config.dry_run:
+                existing_file = Path(existing_rec.dest_path)
+                if existing_file.exists():
+                    gps_ok, desc_ok = self.exiftool.rescue_metadata(
+                        media_path,
+                        existing_file,
+                        rescue_gps=rescue_gps,
+                        rescue_description=rescue_desc,
+                        tz=self.tz,
+                    )
+                    if (gps_ok or desc_ok) and db is not None and existing_rec.id is not None:
+                        db.update_metadata_after_rescue(
+                            existing_rec.id,
+                            final_sha256=compute_sha256(existing_file),
+                            file_size=existing_file.stat().st_size,
+                            has_gps=existing_rec.has_gps or gps_ok,
+                            has_description=existing_rec.has_description or desc_ok,
+                        )
+                        logger.info(
+                            "Rescued metadata (gps=%s, desc=%s) from loser %s into winner %s",
+                            gps_ok,
+                            desc_ok,
+                            media_path.name,
+                            existing_file.name,
+                        )
+
+            if supersede_loser:
+                if self.config.dry_run:
+                    logger.info(
+                        "[DRY-RUN] Would skip superseded original %s (kept edit=%s)",
+                        media_path.name,
+                        existing_rec.dest_path,
+                    )
+                else:
+                    if db is not None:
+                        db.insert_media(
+                            MediaRecord(
+                                raw_sha256=raw_sha256,
+                                final_sha256=final_sha256,
+                                phash=phash_hex,
+                                width=width,
+                                height=height,
+                                file_size=file_size,
+                                is_edited=is_edited,
+                                has_gps=write_res.has_gps,
+                                has_description=write_res.has_description,
+                                original_filename=media_path.name,
+                                dest_path="",
+                                capture_date=capture_date_iso,
+                                capture_epoch=capture_epoch,
+                                source_account=batch.account,
+                                export_batch_id=batch.batch_id,
+                                processed_at=datetime.now(timezone.utc).isoformat(),
+                                status="superseded",
+                                duplicate_of_id=existing_rec.id,
+                                hamming_distance=dist,
+                                base_stem=base_stem,
+                                edit_rank=edit_rank,
+                                match_reason=match_reason,
+                            )
+                        )
+                    logger.info(
+                        "Skipped superseded original %s (kept edit=%s)",
+                        media_path.name,
+                        existing_rec.original_filename,
+                    )
+                batch_summary.edits_superseded_skipped += 1
+                return
+
+            quarantine_path = resolve_quarantine_path(
+                self.config.dupes_review_dir,
+                batch.account,
+                batch.batch_id,
+                media_path.name,
+                reserved_paths=reserved_quarantine_paths,
+            )
+            if self.config.dry_run:
+                logger.info(
+                    "[DRY-RUN] Would quarantine %s dupe (dist=%s) %s -> %s (winner=%s)",
+                    match_reason,
+                    dist,
+                    media_path.name,
+                    quarantine_path,
+                    existing_rec.dest_path,
+                )
+            else:
+                atomic_move_file(
+                    media_path,
+                    quarantine_path,
+                    root_dir=self.config.dupes_review_dir,
+                    puid=self.config.puid,
+                    pgid=self.config.pgid,
+                )
+                if db is not None:
+                    db.insert_media(
+                        MediaRecord(
+                            raw_sha256=raw_sha256,
+                            final_sha256=final_sha256,
+                            phash=phash_hex,
+                            width=width,
+                            height=height,
+                            file_size=file_size,
+                            is_edited=is_edited,
+                            has_gps=write_res.has_gps,
+                            has_description=write_res.has_description,
+                            original_filename=media_path.name,
+                            dest_path=str(quarantine_path),
+                            capture_date=capture_date_iso,
+                            capture_epoch=capture_epoch,
+                            source_account=batch.account,
+                            export_batch_id=batch.batch_id,
+                            processed_at=datetime.now(timezone.utc).isoformat(),
+                            status="quarantined",
+                            duplicate_of_id=existing_rec.id,
+                            hamming_distance=dist,
+                            base_stem=base_stem,
+                            edit_rank=edit_rank,
+                            match_reason=match_reason,
+                        )
+                    )
+            batch_summary.phash_dupes_quarantined += 1
+            return
+
+        # Incoming copy wins -> UPGRADE!
+        existing_file = Path(existing_rec.dest_path) if existing_rec.dest_path else None
+        rescue_gps = existing_rec.has_gps and not write_res.has_gps
+        rescue_desc = existing_rec.has_description and not write_res.has_description
+        final_has_gps = write_res.has_gps
+        final_has_desc = write_res.has_description
+
+        if (rescue_gps or rescue_desc) and existing_file is not None and existing_file.exists():
+            gps_ok, desc_ok = self.exiftool.rescue_metadata(
+                existing_file,
+                media_path,
+                rescue_gps=rescue_gps,
+                rescue_description=rescue_desc,
+                tz=self.tz,
+            )
+            if gps_ok or desc_ok:
+                final_has_gps = final_has_gps or gps_ok
+                final_has_desc = final_has_desc or desc_ok
+                final_sha256 = compute_sha256(media_path)
+                file_size = media_path.stat().st_size
+                logger.info(
+                    "Rescued metadata (gps=%s, desc=%s) from replaced %s into upgraded %s",
+                    gps_ok,
+                    desc_ok,
+                    existing_file.name,
+                    media_path.name,
+                )
+
+        companion_exts = (
+            pair_extensions.get(item.live_photo_pair_key)
+            if item.live_photo_pair_key
+            else None
+        )
+
+        if supersede_loser:
+            if self.config.dry_run:
+                if existing_file is not None:
+                    reserved_photo_paths.discard(existing_file)
+                new_dest_path = resolve_destination_path(
+                    self.config.photos_dir,
+                    dt_local,
+                    media_path.name,
+                    rename_pattern=self.config.rename_pattern,
+                    is_edited=is_edited,
+                    reserved_paths=reserved_photo_paths,
+                    companion_exts=companion_exts,
+                    account=batch.account,
+                )
+                logger.info(
+                    "[DRY-RUN] Would replace superseded original %s with edit %s -> %s",
+                    existing_rec.dest_path,
+                    media_path.name,
+                    new_dest_path,
+                )
+                existing_rec.status = "superseded"
+                dry_run_phash_records.append(
+                    MediaRecord(
+                        raw_sha256=raw_sha256,
+                        final_sha256=final_sha256,
+                        phash=phash_hex,
+                        width=width,
+                        height=height,
+                        file_size=file_size,
+                        is_edited=is_edited,
+                        has_gps=final_has_gps,
+                        has_description=final_has_desc,
+                        original_filename=media_path.name,
+                        dest_path=str(new_dest_path),
+                        capture_date=capture_date_iso,
+                        capture_epoch=capture_epoch,
+                        source_account=batch.account,
+                        export_batch_id=batch.batch_id,
+                        processed_at=datetime.now(timezone.utc).isoformat(),
+                        status="active",
+                        base_stem=base_stem,
+                        edit_rank=edit_rank,
+                    )
+                )
+            else:
+                new_dest_path = resolve_destination_path(
+                    self.config.photos_dir,
+                    dt_local,
+                    media_path.name,
+                    rename_pattern=self.config.rename_pattern,
+                    is_edited=is_edited,
+                    reserved_paths=reserved_photo_paths,
+                    companion_exts=companion_exts,
+                    account=batch.account,
+                )
+                # Place winning edit safely FIRST before deleting superseded original
+                atomic_move_file(
+                    media_path,
+                    new_dest_path,
+                    root_dir=self.config.photos_dir,
+                    puid=self.config.puid,
+                    pgid=self.config.pgid,
+                )
+                if existing_file is not None and existing_file.exists():
+                    try:
+                        existing_file.resolve().relative_to(self.config.photos_dir.resolve())
+                        if existing_file.resolve() != new_dest_path.resolve():
+                            old_parent = existing_file.parent
+                            existing_file.unlink()
+                            cleanup_empty_dirs(old_parent, self.config.photos_dir)
+                    except ValueError:
+                        logger.warning(
+                            "Refusing to delete superseded original outside /photos/: %s",
+                            existing_file,
+                        )
+                    reserved_photo_paths.discard(existing_file)
+
+                if existing_rec.id is not None:
+                    thumb_cache_dir = self.config.data_dir / ".thumb_cache"
+                    if thumb_cache_dir.is_dir():
+                        for cached in thumb_cache_dir.glob(f"{existing_rec.id}_*.jpg"):
+                            try:
+                                cached.unlink(missing_ok=True)
+                            except OSError:
+                                pass
+
+                if db is not None:
+                    new_rec = MediaRecord(
+                        raw_sha256=raw_sha256,
+                        final_sha256=final_sha256,
+                        phash=phash_hex,
+                        width=width,
+                        height=height,
+                        file_size=file_size,
+                        is_edited=is_edited,
+                        has_gps=final_has_gps,
+                        has_description=final_has_desc,
+                        original_filename=media_path.name,
+                        dest_path=str(new_dest_path),
+                        capture_date=capture_date_iso,
+                        capture_epoch=capture_epoch,
+                        source_account=batch.account,
+                        export_batch_id=batch.batch_id,
+                        processed_at=datetime.now(timezone.utc).isoformat(),
+                        status="active",
+                        base_stem=base_stem,
+                        edit_rank=edit_rank,
+                    )
+                    new_id = db.insert_media(new_rec)
+                    if existing_rec.id is not None:
+                        db.mark_superseded(
+                            existing_rec.id,
+                            duplicate_of_id=new_id,
+                            match_reason=match_reason,
+                            hamming_distance=dist,
+                        )
+
+            if item.live_photo_pair_key and item.media_type == "image":
+                live_placements[item.live_photo_pair_key] = _LivePairPlacement(
+                    dest_dir=new_dest_path.parent,
+                    stem=new_dest_path.stem,
+                    resolved_dt_utc=resolved_dt_utc,
+                )
+
+            batch_summary.edits_upgraded_replaced += 1
+            return
+
+        old_quarantine_path = resolve_quarantine_path(
+            self.config.dupes_review_dir,
+            existing_rec.source_account,
+            existing_rec.export_batch_id,
+            existing_rec.original_filename,
+            reserved_paths=reserved_quarantine_paths,
+        )
+
+        if self.config.dry_run:
+            if existing_file is not None:
+                reserved_photo_paths.discard(existing_file)
+            new_dest_path = resolve_destination_path(
+                self.config.photos_dir,
+                dt_local,
+                media_path.name,
+                rename_pattern=self.config.rename_pattern,
+                is_edited=is_edited,
+                reserved_paths=reserved_photo_paths,
+                companion_exts=companion_exts,
+                account=batch.account,
+            )
+            logger.info(
+                "[DRY-RUN] Would upgrade %s match (dist=%s): move old %s -> %s, place new %s -> %s",
+                match_reason,
+                dist,
+                existing_rec.dest_path,
+                old_quarantine_path,
+                media_path.name,
+                new_dest_path,
+            )
+            existing_rec.status = "quarantined"
+            dry_run_phash_records.append(
+                MediaRecord(
+                    raw_sha256=raw_sha256,
+                    final_sha256=final_sha256,
+                    phash=phash_hex,
+                    width=width,
+                    height=height,
+                    file_size=file_size,
+                    is_edited=is_edited,
+                    has_gps=final_has_gps,
+                    has_description=final_has_desc,
+                    original_filename=media_path.name,
+                    dest_path=str(new_dest_path),
+                    capture_date=capture_date_iso,
+                    capture_epoch=capture_epoch,
+                    source_account=batch.account,
+                    export_batch_id=batch.batch_id,
+                    processed_at=datetime.now(timezone.utc).isoformat(),
+                    status="active",
+                    base_stem=base_stem,
+                    edit_rank=edit_rank,
+                )
+            )
+        else:
+            if existing_file is not None and existing_file.exists():
+                old_parent = existing_file.parent
+                atomic_move_file(
+                    existing_file,
+                    old_quarantine_path,
+                    root_dir=self.config.dupes_review_dir,
+                    puid=self.config.puid,
+                    pgid=self.config.pgid,
+                )
+                cleanup_empty_dirs(old_parent, self.config.photos_dir)
+            if existing_file is not None:
+                reserved_photo_paths.discard(existing_file)
+
+            new_dest_path = resolve_destination_path(
+                self.config.photos_dir,
+                dt_local,
+                media_path.name,
+                rename_pattern=self.config.rename_pattern,
+                is_edited=is_edited,
+                reserved_paths=reserved_photo_paths,
+                companion_exts=companion_exts,
+                account=batch.account,
+            )
+
+            atomic_move_file(
+                media_path,
+                new_dest_path,
+                root_dir=self.config.photos_dir,
+                puid=self.config.puid,
+                pgid=self.config.pgid,
+            )
+            if db is not None:
+                new_rec = MediaRecord(
+                    raw_sha256=raw_sha256,
+                    final_sha256=final_sha256,
+                    phash=phash_hex,
+                    width=width,
+                    height=height,
+                    file_size=file_size,
+                    is_edited=is_edited,
+                    has_gps=final_has_gps,
+                    has_description=final_has_desc,
+                    original_filename=media_path.name,
+                    dest_path=str(new_dest_path),
+                    capture_date=capture_date_iso,
+                    capture_epoch=capture_epoch,
+                    source_account=batch.account,
+                    export_batch_id=batch.batch_id,
+                    processed_at=datetime.now(timezone.utc).isoformat(),
+                    status="active",
+                    base_stem=base_stem,
+                    edit_rank=edit_rank,
+                )
+                new_id = db.insert_media(new_rec)
+                if existing_rec.id is not None:
+                    db.mark_quarantined(
+                        existing_rec.id,
+                        str(old_quarantine_path),
+                        duplicate_of_id=new_id,
+                        hamming_distance=dist,
+                        match_reason=match_reason,
+                    )
+
+        if item.live_photo_pair_key and item.media_type == "image":
+            live_placements[item.live_photo_pair_key] = _LivePairPlacement(
+                dest_dir=new_dest_path.parent,
+                stem=new_dest_path.stem,
+                resolved_dt_utc=resolved_dt_utc,
+            )
+
+        if match_reason == "google_edit":
+            batch_summary.edits_upgraded_replaced += 1
+        else:
+            batch_summary.phash_upgrades_replaced += 1
 
     def _handle_trashed_media(
         self,

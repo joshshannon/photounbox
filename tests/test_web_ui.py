@@ -852,3 +852,159 @@ def test_per_run_log_capture_api_and_retention_pruning(app_config: AppConfig) ->
     assert big_log.exists()
     assert prune_old_run_logs(app_config.run_logs_dir, 90) == 1
     assert not big_log.exists()
+
+
+def test_web_ui_match_reason_filter_and_reconcile_edits_endpoint(
+    app_config: AppConfig,
+) -> None:
+    """Verify /api/dupes match_reason filter, purge-all with match_reason, and /api/library/reconcile-edits."""
+    app_config.edit_policy = "prefer_skip"
+    app_config.photos_dir.mkdir(parents=True, exist_ok=True)
+    app_config.dupes_review_dir.mkdir(parents=True, exist_ok=True)
+
+    ts = int(datetime(2024, 6, 15, 12, 0, 0, tzinfo=timezone.utc).timestamp())
+    iso = "2024-06-15T12:00:00+00:00"
+
+    edit_win = save_image(app_config.photos_dir / "2024" / "06" / "PXL_1~2.jpg", width=800, height=600, seed=51)
+    edit_lose = save_image(app_config.dupes_review_dir / "alice_b1_PXL_1.jpg", width=800, height=600, seed=52)
+    phash_win = save_image(app_config.photos_dir / "2024" / "06" / "IMG_2.jpg", width=800, height=600, seed=53)
+    phash_lose = save_image(app_config.dupes_review_dir / "alice_b1_IMG_2_small.jpg", width=400, height=300, seed=53)
+
+    with DedupeDB(app_config.db_path) as db:
+        ew_id = db.insert_media(
+            MediaRecord(
+                raw_sha256="ew_1",
+                final_sha256="ew_1f",
+                phash="0" * 16,
+                width=800,
+                height=600,
+                file_size=edit_win.stat().st_size,
+                is_edited=True,
+                has_gps=False,
+                has_description=False,
+                original_filename="PXL_1~2.jpg",
+                dest_path=str(edit_win),
+                capture_date=iso,
+                capture_epoch=ts,
+                source_account="alice",
+                export_batch_id="b1",
+                processed_at=iso,
+                status="active",
+                base_stem="pxl_1",
+                edit_rank=20,
+            )
+        )
+        db.insert_media(
+            MediaRecord(
+                raw_sha256="el_1",
+                final_sha256="el_1f",
+                phash="0" * 16,
+                width=800,
+                height=600,
+                file_size=edit_lose.stat().st_size,
+                is_edited=False,
+                has_gps=False,
+                has_description=False,
+                original_filename="PXL_1.jpg",
+                dest_path=str(edit_lose),
+                capture_date=iso,
+                capture_epoch=ts,
+                source_account="alice",
+                export_batch_id="b1",
+                processed_at=iso,
+                status="quarantined",
+                duplicate_of_id=ew_id,
+                hamming_distance=1,
+                base_stem="pxl_1",
+                edit_rank=0,
+                match_reason="google_edit",
+            )
+        )
+        pw_id = db.insert_media(
+            MediaRecord(
+                raw_sha256="pw_2",
+                final_sha256="pw_2f",
+                phash="1" * 16,
+                width=800,
+                height=600,
+                file_size=phash_win.stat().st_size,
+                is_edited=False,
+                has_gps=False,
+                has_description=False,
+                original_filename="IMG_2.jpg",
+                dest_path=str(phash_win),
+                capture_date=iso,
+                capture_epoch=ts + 60,
+                source_account="alice",
+                export_batch_id="b1",
+                processed_at=iso,
+                status="active",
+                base_stem="img_2",
+                edit_rank=0,
+            )
+        )
+        db.insert_media(
+            MediaRecord(
+                raw_sha256="pl_2",
+                final_sha256="pl_2f",
+                phash="1" * 16,
+                width=400,
+                height=300,
+                file_size=phash_lose.stat().st_size,
+                is_edited=False,
+                has_gps=False,
+                has_description=False,
+                original_filename="IMG_2_small.jpg",
+                dest_path=str(phash_lose),
+                capture_date=iso,
+                capture_epoch=ts + 60,
+                source_account="alice",
+                export_batch_id="b1",
+                processed_at=iso,
+                status="quarantined",
+                duplicate_of_id=pw_id,
+                hamming_distance=2,
+                base_stem="img_2_small",
+                edit_rank=0,
+                match_reason="phash",
+            )
+        )
+
+    coordinator = SyncCoordinator(app_config)
+    app = create_web_app(app_config, coordinator)
+    client = TestClient(app)
+
+    status_data = client.get("/api/status").json()
+    assert status_data["config"]["edit_policy"] == "prefer_skip"
+    assert status_data["library"]["superseded"] == 0
+
+    # Filter by match_reason
+    ge_only = client.get("/api/dupes?match_reason=google_edit").json()
+    assert ge_only["total"] == 1
+    assert ge_only["dupes"][0]["match_reason"] == "google_edit"
+    assert ge_only["dupes"][0]["loser"]["original_filename"] == "PXL_1.jpg"
+
+    phash_only = client.get("/api/dupes?match_reason=phash").json()
+    assert phash_only["total"] == 1
+    assert phash_only["dupes"][0]["match_reason"] == "phash"
+    assert phash_only["dupes"][0]["loser"]["original_filename"] == "IMG_2_small.jpg"
+
+    # Dry-run reconcile preview leaves files untouched
+    preview = client.post("/api/library/reconcile-edits", json={"dry_run": True})
+    assert preview.status_code == 200
+    preview_data = preview.json()
+    assert preview_data["dry_run"] is True
+    assert preview_data["groups_matched"] == 1
+    assert preview_data["dupes_originals_cleared"] == 1
+    assert edit_lose.exists()
+
+    # Live reconcile clears the superseded Google Edit original while leaving the pHash dupe untouched
+    live = client.post("/api/library/reconcile-edits", json={"dry_run": False})
+    assert live.status_code == 200
+    assert live.json()["dupes_originals_cleared"] == 1
+    assert not edit_lose.exists()
+    assert phash_lose.exists()
+
+    status_after = client.get("/api/status").json()
+    assert status_after["library"]["superseded"] == 1
+    assert status_after["library"]["quarantined"] == 1

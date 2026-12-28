@@ -84,6 +84,11 @@ class PurgeBatchRequest(BaseModel):
 class PurgeAllRequest(BaseModel):
     account: Optional[str] = None
     max_distance: Optional[int] = Field(default=None, ge=0, le=64)
+    match_reason: Optional[str] = None
+
+
+class ReconcileEditsRequest(BaseModel):
+    dry_run: bool = True
 
 
 def _is_within(path: Path, root: Path) -> bool:
@@ -134,6 +139,10 @@ def _serialize_media_summary(rec: Optional[MediaRecord]) -> Optional[dict[str, A
         "processed_at": rec.processed_at,
         "status": rec.status,
         "hamming_distance": rec.hamming_distance,
+        "is_edited": rec.is_edited,
+        "edit_rank": rec.edit_rank,
+        "base_stem": rec.base_stem,
+        "match_reason": rec.match_reason,
         "thumb_url": f"/api/media/thumb/{rec.id}" if rec.id is not None else None,
     }
 
@@ -306,6 +315,7 @@ def create_web_app(
                 "enable_phash_dedupe": config.enable_phash_dedupe,
                 "phash_threshold": config.phash_threshold,
                 "phash_window_hours": config.phash_window_hours,
+                "edit_policy": config.edit_policy,
                 "run_log_retention_days": config.run_log_retention_days,
                 "tz": config.tz,
             },
@@ -579,6 +589,7 @@ def create_web_app(
         offset: Optional[int] = Query(default=None, ge=0),
         account: Optional[str] = Query(default=None),
         max_distance: Optional[int] = Query(default=None, ge=0, le=64),
+        match_reason: Optional[str] = Query(default=None),
         sort: str = Query(default="closest"),
         order: Optional[str] = Query(default=None),
     ) -> dict[str, Any]:
@@ -593,6 +604,11 @@ def create_web_app(
         default_order = "asc" if clean_sort == "closest" else "desc"
         clean_order = order.lower() if order and order.lower() in {"asc", "desc"} else default_order
         clean_account = account.strip() if account and account.strip() else None
+        clean_reason = (
+            match_reason.strip().lower()
+            if match_reason and match_reason.strip().lower() in {"phash", "google_edit"}
+            else None
+        )
         with DedupeDB(config.db_path) as db:
             total, pairs = db.list_quarantined_pairs_paginated(
                 page=page,
@@ -600,6 +616,7 @@ def create_web_app(
                 offset=offset,
                 account=clean_account,
                 max_distance=max_distance,
+                match_reason=clean_reason,
                 sort=clean_sort,
                 order=clean_order,
             )
@@ -610,6 +627,7 @@ def create_web_app(
                 "loser": _serialize_media_summary(loser),
                 "winner": _serialize_media_summary(winner),
                 "hamming_distance": loser.hamming_distance,
+                "match_reason": loser.match_reason or "phash",
             }
             for loser, winner in pairs
         ]
@@ -759,11 +777,19 @@ def create_web_app(
             else None
         )
         max_distance = payload.max_distance if payload is not None else None
+        clean_reason = (
+            payload.match_reason.strip().lower()
+            if payload
+            and payload.match_reason
+            and payload.match_reason.strip().lower() in {"phash", "google_edit"}
+            else None
+        )
         purged_ids: list[int] = []
         with DedupeDB(config.db_path) as db:
             rows = db.list_all_quarantined_files(
                 account=clean_account,
                 max_distance=max_distance,
+                match_reason=clean_reason,
             )
             to_delete: list[tuple[int, Path]] = []
             for record_id, dest_path in rows:
@@ -785,8 +811,21 @@ def create_web_app(
         _evict_thumb_cache(purged_ids)
         return {
             "purged_count": len(purged_ids),
-            "filtered": bool(clean_account is not None or max_distance is not None),
+            "filtered": bool(
+                clean_account is not None or max_distance is not None or clean_reason is not None
+            ),
         }
+
+    @app.post("/api/library/reconcile-edits")
+    def api_reconcile_edits(
+        payload: Optional[ReconcileEditsRequest] = Body(default=None),
+    ) -> dict[str, Any]:
+        dry_run = True if payload is None else bool(payload.dry_run)
+        try:
+            summary = coordinator.run_reconcile_edits(dry_run=dry_run)
+        except SyncAlreadyRunningError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return summary.to_dict()
 
     @app.post("/api/dupes/{record_id}/purge")
     def purge_dupe(record_id: int) -> dict[str, Any]:

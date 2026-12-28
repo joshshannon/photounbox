@@ -26,10 +26,11 @@ services:
       DELETE_FROM_DRIVE: "${DELETE_FROM_DRIVE:-false}"
       DRIVE_SETTLE_SECONDS: "${DRIVE_SETTLE_SECONDS:-300}"
 
-      # Perceptual image deduplication
+      # Perceptual image deduplication & Google Photos edit handling
       ENABLE_PHASH_DEDUPE: "${ENABLE_PHASH_DEDUPE:-true}"
       PHASH_THRESHOLD: "${PHASH_THRESHOLD:-4}"
       PHASH_WINDOW_HOURS: "${PHASH_WINDOW_HOURS:-24}"
+      EDIT_POLICY: "${EDIT_POLICY:-prefer_skip}"
 
       # Output formatting & host environment
       RENAME_PATTERN: "${RENAME_PATTERN:-{YYYY}-{MM}-{DD}_{HH}-{mm}-{ss}_{original_stem}}"

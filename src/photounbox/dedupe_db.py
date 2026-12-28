@@ -7,9 +7,19 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sqlite3
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from .config import validate_account_name
+
+LATEST_SCHEMA_VERSION = 2
+
+MIGRATIONS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    applied_at TEXT NOT NULL
+);
+"""
 
 
 SCHEMA_SQL = """
@@ -51,7 +61,10 @@ CREATE TABLE IF NOT EXISTS media_files (
     processed_at TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'active',
     duplicate_of_id INTEGER REFERENCES media_files(id),
-    hamming_distance INTEGER
+    hamming_distance INTEGER,
+    base_stem TEXT,
+    edit_rank INTEGER NOT NULL DEFAULT 0,
+    match_reason TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_media_raw_sha256
@@ -150,10 +163,13 @@ class MediaRecord:
     source_account: str
     export_batch_id: str
     processed_at: str
-    status: str = "active"  # active | quarantined | purged
+    status: str = "active"  # active | quarantined | superseded | purged
     duplicate_of_id: Optional[int] = None
     hamming_distance: Optional[int] = None
     id: Optional[int] = None
+    base_stem: Optional[str] = None
+    edit_rank: int = 0
+    match_reason: Optional[str] = None
 
     @property
     def resolution(self) -> int:
@@ -241,6 +257,9 @@ def _row_to_record(row: sqlite3.Row) -> MediaRecord:
         status=row["status"],
         duplicate_of_id=row["duplicate_of_id"],
         hamming_distance=row["hamming_distance"],
+        base_stem=row["base_stem"] if "base_stem" in row.keys() else None,
+        edit_rank=int(row["edit_rank"]) if "edit_rank" in row.keys() and row["edit_rank"] is not None else 0,
+        match_reason=row["match_reason"] if "match_reason" in row.keys() else None,
     )
 
 
@@ -267,6 +286,45 @@ def _row_to_sync_run(row: sqlite3.Row) -> SyncRunRecord:
     )
 
 
+def _mig_001_initial_schema(conn: sqlite3.Connection) -> None:
+    """Create initial PhotoUnbox tables and base indexes (idempotent)."""
+    conn.executescript(SCHEMA_SQL)
+
+
+def _mig_002_add_edit_lineage(conn: sqlite3.Connection) -> None:
+    """Add Google Photos edit lineage columns and indexes to media_files (idempotent)."""
+    existing_cols = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(media_files)").fetchall()
+    }
+    if "base_stem" not in existing_cols:
+        conn.execute("ALTER TABLE media_files ADD COLUMN base_stem TEXT")
+    if "edit_rank" not in existing_cols:
+        conn.execute(
+            "ALTER TABLE media_files ADD COLUMN edit_rank INTEGER NOT NULL DEFAULT 0"
+        )
+    if "match_reason" not in existing_cols:
+        conn.execute("ALTER TABLE media_files ADD COLUMN match_reason TEXT")
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_media_lineage
+            ON media_files(source_account, base_stem, status, capture_epoch)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_media_match_reason
+            ON media_files(status, match_reason)
+        """
+    )
+
+
+SCHEMA_MIGRATIONS: tuple[tuple[int, str, Callable[[sqlite3.Connection], None]], ...] = (
+    (1, "initial_schema", _mig_001_initial_schema),
+    (2, "add_edit_lineage_columns", _mig_002_add_edit_lineage),
+)
+
+
 class DedupeDB:
     """Persistent cross-account SQLite store for accounts, deduplication, and run history."""
 
@@ -277,8 +335,50 @@ class DedupeDB:
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL;")
         self._conn.execute("PRAGMA foreign_keys=ON;")
-        self._conn.executescript(SCHEMA_SQL)
-        self._conn.commit()
+        self._run_migrations()
+
+    def _run_migrations(self) -> None:
+        """Apply ordered, versioned SQLite schema migrations tracked via PRAGMA user_version & schema_migrations."""
+        current_version = int(self._conn.execute("PRAGMA user_version").fetchone()[0])
+        if current_version >= LATEST_SCHEMA_VERSION:
+            return
+
+        self._conn.executescript(MIGRATIONS_TABLE_SQL)
+        applied_versions = {
+            int(row["version"])
+            for row in self._conn.execute("SELECT version FROM schema_migrations").fetchall()
+        }
+
+        for version, name, migrate_fn in SCHEMA_MIGRATIONS:
+            if version <= current_version and version in applied_versions:
+                continue
+            migrate_fn(self._conn)
+            now_iso = datetime.now(timezone.utc).isoformat()
+            self._conn.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations (version, name, applied_at)
+                VALUES (?, ?, ?)
+                """,
+                (version, name, now_iso),
+            )
+            self._conn.execute(f"PRAGMA user_version = {int(version)}")
+            self._conn.commit()
+
+    def get_schema_version(self) -> int:
+        return int(self._conn.execute("PRAGMA user_version").fetchone()[0])
+
+    def list_schema_migrations(self) -> list[dict[str, Any]]:
+        cur = self._conn.execute(
+            "SELECT version, name, applied_at FROM schema_migrations ORDER BY version ASC"
+        )
+        return [
+            {
+                "version": int(row["version"]),
+                "name": str(row["name"]),
+                "applied_at": str(row["applied_at"]),
+            }
+            for row in cur.fetchall()
+        ]
 
     def close(self) -> None:
         self._conn.close()
@@ -499,22 +599,63 @@ class DedupeDB:
         return _row_to_record(row) if row else None
 
     def find_phash_candidates(
-        self, capture_epoch: int, window_seconds: int
+        self,
+        capture_epoch: int,
+        window_seconds: int,
+        *,
+        include_edited: bool = False,
     ) -> list[MediaRecord]:
-        """Return active, non-edited image records within ±window_seconds of capture_epoch."""
+        """Return active image records within ±window_seconds of capture_epoch."""
         min_epoch = capture_epoch - window_seconds
         max_epoch = capture_epoch + window_seconds
+        edited_clause = "" if include_edited else "AND is_edited = 0"
         cur = self._conn.execute(
-            """
+            f"""
             SELECT * FROM media_files
             WHERE status = 'active'
-              AND is_edited = 0
+              {edited_clause}
               AND phash IS NOT NULL
               AND capture_epoch IS NOT NULL
               AND capture_epoch BETWEEN ? AND ?
             """,
             (min_epoch, max_epoch),
         )
+        return [_row_to_record(r) for r in cur.fetchall()]
+
+    def find_lineage_candidates(
+        self,
+        *,
+        source_account: str,
+        base_stem: str,
+        capture_epoch: Optional[int],
+        window_seconds: int,
+    ) -> list[MediaRecord]:
+        """Return active same-account records sharing normalized base_stem within capture window."""
+        if not base_stem:
+            return []
+        if capture_epoch is not None:
+            min_epoch = capture_epoch - window_seconds
+            max_epoch = capture_epoch + window_seconds
+            cur = self._conn.execute(
+                """
+                SELECT * FROM media_files
+                WHERE status = 'active'
+                  AND source_account = ?
+                  AND base_stem = ?
+                  AND (capture_epoch IS NULL OR capture_epoch BETWEEN ? AND ?)
+                """,
+                (source_account, base_stem, min_epoch, max_epoch),
+            )
+        else:
+            cur = self._conn.execute(
+                """
+                SELECT * FROM media_files
+                WHERE status = 'active'
+                  AND source_account = ?
+                  AND base_stem = ?
+                """,
+                (source_account, base_stem),
+            )
         return [_row_to_record(r) for r in cur.fetchall()]
 
     def insert_media(self, record: MediaRecord) -> int:
@@ -525,8 +666,8 @@ class DedupeDB:
                 is_edited, has_gps, has_description, original_filename,
                 dest_path, capture_date, capture_epoch, source_account,
                 export_batch_id, processed_at, status, duplicate_of_id,
-                hamming_distance
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                hamming_distance, base_stem, edit_rank, match_reason
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 record.raw_sha256,
@@ -548,6 +689,9 @@ class DedupeDB:
                 record.status,
                 record.duplicate_of_id,
                 record.hamming_distance,
+                record.base_stem,
+                int(record.edit_rank),
+                record.match_reason,
             ),
         )
         self._conn.commit()
@@ -559,7 +703,9 @@ class DedupeDB:
         record_id: int,
         quarantine_path: str,
         duplicate_of_id: int,
-        hamming_distance: int,
+        hamming_distance: Optional[int],
+        *,
+        match_reason: str = "phash",
     ) -> None:
         self._conn.execute(
             """
@@ -567,12 +713,145 @@ class DedupeDB:
             SET status = 'quarantined',
                 dest_path = ?,
                 duplicate_of_id = ?,
-                hamming_distance = ?
+                hamming_distance = ?,
+                match_reason = ?
             WHERE id = ?
             """,
-            (quarantine_path, duplicate_of_id, hamming_distance, record_id),
+            (quarantine_path, duplicate_of_id, hamming_distance, match_reason, record_id),
+        )
+        self._conn.execute(
+            """
+            UPDATE media_files
+            SET duplicate_of_id = ?
+            WHERE duplicate_of_id = ? AND id != ?
+            """,
+            (duplicate_of_id, record_id, duplicate_of_id),
         )
         self._conn.commit()
+
+    def mark_superseded(
+        self,
+        record_id: int,
+        *,
+        duplicate_of_id: int,
+        match_reason: str = "google_edit",
+        hamming_distance: Optional[int] = None,
+    ) -> bool:
+        """Mark an active or quarantined record as superseded by a higher-rank edit."""
+        cur = self._conn.execute(
+            """
+            UPDATE media_files
+            SET status = 'superseded',
+                duplicate_of_id = ?,
+                hamming_distance = COALESCE(?, hamming_distance),
+                match_reason = ?
+            WHERE id = ? AND status IN ('active', 'quarantined')
+            """,
+            (duplicate_of_id, hamming_distance, match_reason, record_id),
+        )
+        if cur.rowcount == 0:
+            self._conn.rollback()
+            return False
+        self._conn.execute(
+            """
+            UPDATE media_files
+            SET duplicate_of_id = ?
+            WHERE duplicate_of_id = ? AND id != ?
+            """,
+            (duplicate_of_id, record_id, duplicate_of_id),
+        )
+        self._conn.commit()
+        return True
+
+    def promote_quarantined_and_supersede_winner(
+        self,
+        *,
+        loser_id: int,
+        loser_new_dest: str,
+        winner_id: int,
+        match_reason: str = "google_edit",
+        hamming_distance: Optional[int] = None,
+    ) -> bool:
+        """Promote a quarantined edit to active in /photos/ and mark the old original superseded."""
+        cur1 = self._conn.execute(
+            """
+            UPDATE media_files
+            SET status = 'active',
+                dest_path = ?,
+                duplicate_of_id = NULL,
+                hamming_distance = NULL,
+                match_reason = NULL
+            WHERE id = ? AND status = 'quarantined'
+            """,
+            (loser_new_dest, loser_id),
+        )
+        if cur1.rowcount == 0:
+            self._conn.rollback()
+            return False
+
+        cur2 = self._conn.execute(
+            """
+            UPDATE media_files
+            SET status = 'superseded',
+                duplicate_of_id = ?,
+                hamming_distance = COALESCE(?, hamming_distance),
+                match_reason = ?
+            WHERE id = ? AND status = 'active'
+            """,
+            (loser_id, hamming_distance, match_reason, winner_id),
+        )
+        if cur2.rowcount == 0:
+            self._conn.rollback()
+            return False
+
+        self._conn.execute(
+            """
+            UPDATE media_files
+            SET duplicate_of_id = ?
+            WHERE duplicate_of_id = ? AND id != ?
+            """,
+            (loser_id, winner_id, loser_id),
+        )
+        self._conn.commit()
+        return True
+
+    def update_edit_lineage(
+        self,
+        record_id: int,
+        *,
+        base_stem: str,
+        edit_rank: int,
+        is_edited: bool,
+    ) -> None:
+        self._conn.execute(
+            """
+            UPDATE media_files
+            SET base_stem = ?,
+                edit_rank = ?,
+                is_edited = ?
+            WHERE id = ?
+            """,
+            (base_stem, int(edit_rank), int(is_edited), record_id),
+        )
+        self._conn.commit()
+
+    def update_match_reason(self, record_id: int, match_reason: str) -> None:
+        self._conn.execute(
+            "UPDATE media_files SET match_reason = ? WHERE id = ?",
+            (match_reason, record_id),
+        )
+        self._conn.commit()
+
+    def list_reconcile_candidates(self) -> list[MediaRecord]:
+        """Return all active and quarantined media rows for retroactive edit reconciliation."""
+        cur = self._conn.execute(
+            """
+            SELECT * FROM media_files
+            WHERE status IN ('active', 'quarantined')
+            ORDER BY source_account ASC, id ASC
+            """
+        )
+        return [_row_to_record(r) for r in cur.fetchall()]
 
     def mark_purged(self, record_id: int) -> bool:
         """Mark a quarantined duplicate as purged after deleting it from /dupes_review/.
@@ -651,7 +930,8 @@ class DedupeDB:
             SET status = 'active',
                 dest_path = ?,
                 duplicate_of_id = NULL,
-                hamming_distance = NULL
+                hamming_distance = NULL,
+                match_reason = NULL
             WHERE id = ? AND status = 'quarantined'
             """,
             (dest_path, record_id),
@@ -667,6 +947,7 @@ class DedupeDB:
         winner_id: int,
         winner_new_quarantine: str,
         hamming_distance: Optional[int],
+        match_reason: Optional[str] = None,
     ) -> bool:
         """Atomically promote a quarantined file to active winner and quarantine the old winner."""
         cur1 = self._conn.execute(
@@ -675,7 +956,8 @@ class DedupeDB:
             SET status = 'active',
                 dest_path = ?,
                 duplicate_of_id = NULL,
-                hamming_distance = NULL
+                hamming_distance = NULL,
+                match_reason = NULL
             WHERE id = ? AND status = 'quarantined'
             """,
             (loser_new_dest, loser_id),
@@ -690,10 +972,11 @@ class DedupeDB:
             SET status = 'quarantined',
                 dest_path = ?,
                 duplicate_of_id = ?,
-                hamming_distance = ?
+                hamming_distance = ?,
+                match_reason = COALESCE(?, match_reason)
             WHERE id = ? AND status = 'active'
             """,
-            (winner_new_quarantine, loser_id, hamming_distance, winner_id),
+            (winner_new_quarantine, loser_id, hamming_distance, match_reason, winner_id),
         )
         if cur2.rowcount == 0:
             self._conn.rollback()
@@ -733,6 +1016,7 @@ class DedupeDB:
         *,
         account: Optional[str] = None,
         max_distance: Optional[int] = None,
+        match_reason: Optional[str] = None,
     ) -> list[tuple[int, str]]:
         """Return lightweight (id, dest_path) tuples for quarantined rows matching optional filters."""
         where_clauses = ["status = 'quarantined'"]
@@ -743,6 +1027,10 @@ class DedupeDB:
         if max_distance is not None:
             where_clauses.append("hamming_distance IS NOT NULL AND hamming_distance <= ?")
             params.append(max_distance)
+        if match_reason == "google_edit":
+            where_clauses.append("match_reason = 'google_edit'")
+        elif match_reason == "phash":
+            where_clauses.append("(match_reason = 'phash' OR match_reason IS NULL)")
         where_sql = " AND ".join(where_clauses)
         cur = self._conn.execute(
             f"SELECT id, dest_path FROM media_files WHERE {where_sql}",
@@ -758,6 +1046,7 @@ class DedupeDB:
         offset: Optional[int] = None,
         account: Optional[str] = None,
         max_distance: Optional[int] = None,
+        match_reason: Optional[str] = None,
         sort: str = "closest",
         order: Optional[str] = None,
     ) -> tuple[int, list[tuple[MediaRecord, Optional[MediaRecord]]]]:
@@ -771,6 +1060,10 @@ class DedupeDB:
         if max_distance is not None:
             where_clauses.append("q.hamming_distance IS NOT NULL AND q.hamming_distance <= ?")
             params.append(max_distance)
+        if match_reason == "google_edit":
+            where_clauses.append("q.match_reason = 'google_edit'")
+        elif match_reason == "phash":
+            where_clauses.append("(q.match_reason = 'phash' OR q.match_reason IS NULL)")
 
         where_sql = " AND ".join(where_clauses)
 
@@ -836,6 +1129,9 @@ class DedupeDB:
             "status",
             "duplicate_of_id",
             "hamming_distance",
+            "base_stem",
+            "edit_rank",
+            "match_reason",
         )
         select_q = ", ".join(f"q.{c} AS q_{c}" for c in cols)
         select_w = ", ".join(f"w.{c} AS w_{c}" for c in cols)
@@ -876,6 +1172,9 @@ class DedupeDB:
                 status=row[f"{prefix}status"],
                 duplicate_of_id=row[f"{prefix}duplicate_of_id"],
                 hamming_distance=row[f"{prefix}hamming_distance"],
+                base_stem=row[f"{prefix}base_stem"],
+                edit_rank=int(row[f"{prefix}edit_rank"]) if row[f"{prefix}edit_rank"] is not None else 0,
+                match_reason=row[f"{prefix}match_reason"],
             )
 
         pairs = [(_extract(r, "q_"), _extract(r, "w_")) for r in cur.fetchall()]
@@ -920,6 +1219,7 @@ class DedupeDB:
         return {
             "active": counts.get("active", 0),
             "quarantined": counts.get("quarantined", 0),
+            "superseded": counts.get("superseded", 0),
             "purged": counts.get("purged", 0),
             "total": sum(counts.values()),
         }

@@ -174,6 +174,8 @@ class BatchSummary:
     exact_dupes_skipped_cross_account: int = 0
     phash_dupes_quarantined: int = 0
     phash_upgrades_replaced: int = 0
+    edits_superseded_skipped: int = 0
+    edits_upgraded_replaced: int = 0
     trashed_skipped: int = 0
     trashed_removed: int = 0
     errors: int = 0
@@ -201,6 +203,8 @@ class AccountSummary:
     exact_dupes_skipped_cross_account: int = 0
     phash_dupes_quarantined: int = 0
     phash_upgrades_replaced: int = 0
+    edits_superseded_skipped: int = 0
+    edits_upgraded_replaced: int = 0
     trashed_skipped: int = 0
     trashed_removed: int = 0
     errors: int = 0
@@ -218,6 +222,8 @@ class AccountSummary:
         self.exact_dupes_skipped_cross_account += batch.exact_dupes_skipped_cross_account
         self.phash_dupes_quarantined += batch.phash_dupes_quarantined
         self.phash_upgrades_replaced += batch.phash_upgrades_replaced
+        self.edits_superseded_skipped += batch.edits_superseded_skipped
+        self.edits_upgraded_replaced += batch.edits_upgraded_replaced
         self.trashed_skipped += batch.trashed_skipped
         self.trashed_removed += batch.trashed_removed
         self.errors += batch.errors
@@ -236,6 +242,8 @@ class AccountSummary:
             "exact_dupes_skipped_cross_account": self.exact_dupes_skipped_cross_account,
             "phash_dupes_quarantined": self.phash_dupes_quarantined,
             "phash_upgrades_replaced": self.phash_upgrades_replaced,
+            "edits_superseded_skipped": self.edits_superseded_skipped,
+            "edits_upgraded_replaced": self.edits_upgraded_replaced,
             "trashed_skipped": self.trashed_skipped,
             "trashed_removed": self.trashed_removed,
             "errors": self.errors,
@@ -284,6 +292,12 @@ class RunSummary:
             ),
             "phash_upgrades_replaced": sum(
                 a.phash_upgrades_replaced for a in self.accounts.values()
+            ),
+            "edits_superseded_skipped": sum(
+                a.edits_superseded_skipped for a in self.accounts.values()
+            ),
+            "edits_upgraded_replaced": sum(
+                a.edits_upgraded_replaced for a in self.accounts.values()
             ),
             "trashed_skipped": sum(a.trashed_skipped for a in self.accounts.values()),
             "trashed_removed": sum(a.trashed_removed for a in self.accounts.values()),

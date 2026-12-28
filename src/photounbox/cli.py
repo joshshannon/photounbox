@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import sys
 import threading
@@ -61,6 +62,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_common_flags(daemon_parser)
 
+    reconcile_parser = subparsers.add_parser(
+        "reconcile-edits",
+        help="Retroactively reconcile Google Photos edits & Pixel Portraits in the existing library.",
+    )
+    reconcile_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="Preview changes without modifying /photos, /dupes_review, or /data/sync.db.",
+    )
+
     _add_common_flags(parser)
     return parser
 
@@ -82,16 +94,22 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     command = args.command or "run"
     logger.info(
-        "PhotoUnbox v%s starting (mode=%s, dry_run=%s, delete_from_drive=%s, phash=%s, tz=%s)",
+        "PhotoUnbox v%s starting (mode=%s, dry_run=%s, delete_from_drive=%s, phash=%s, edit_policy=%s, tz=%s)",
         __version__,
         command,
         config.dry_run,
         config.delete_from_drive,
         config.enable_phash_dedupe,
+        config.edit_policy,
         config.tz,
     )
 
     coordinator = SyncCoordinator(config)
+
+    if command == "reconcile-edits":
+        summary = coordinator.run_reconcile_edits(dry_run=bool(args.dry_run))
+        print(json.dumps(summary.to_dict(), indent=2))
+        return 0 if summary.errors == 0 else 1
 
     if command == "run":
         summary = coordinator.run_blocking(

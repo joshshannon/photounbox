@@ -8,6 +8,7 @@ from pathlib import Path
 from photounbox.takeout_matcher import (
     detect_edited,
     find_sidecar_json,
+    parse_edit_lineage,
     parse_takeout_json,
 )
 
@@ -145,3 +146,70 @@ def test_geodata_fallback_and_zero_filtering(tmp_path: Path) -> None:
     m2 = parse_takeout_json(j2)
     assert m2.gps is None
     assert m2.description is None
+
+
+def test_parse_edit_lineage_save_copy_cloud_edits_and_pixel_portraits(tmp_path: Path) -> None:
+    orig = parse_edit_lineage("PXL_20220513_232128071.jpg")
+    cloud_ed = parse_edit_lineage("PXL_20220513_232128071-edited.jpg")
+    legacy_ed = parse_edit_lineage("PXL_20220513_232128071-EDIT.jpg")
+    copy2 = parse_edit_lineage("PXL_20220513_232128071~2.jpg")
+    copy2_ed = parse_edit_lineage("PXL_20220513_232128071~2-edited.jpg")
+    copy3 = parse_edit_lineage("PXL_20220513_232128071~3.jpg")
+
+    assert orig.base_stem == "pxl_20220513_232128071"
+    assert cloud_ed.base_stem == orig.base_stem
+    assert legacy_ed.base_stem == orig.base_stem
+    assert copy2.base_stem == orig.base_stem
+    assert copy2_ed.base_stem == orig.base_stem
+    assert copy3.base_stem == orig.base_stem
+    assert orig.edit_rank == 0
+    assert orig.edit_rank < cloud_ed.edit_rank < copy2.edit_rank < copy2_ed.edit_rank < copy3.edit_rank
+    assert legacy_ed.edit_rank == cloud_ed.edit_rank
+
+    # ~1 is NOT treated as a Google Photos save-copy revision (avoids short-name artifacts)
+    short_name = parse_edit_lineage("PROGRA~1.jpg")
+    assert short_name.edit_rank == 0
+    assert short_name.is_edited is False
+
+    # Modern Pixel Portrait lineage
+    p_orig = parse_edit_lineage("PXL_20240615_183022123.PORTRAIT.ORIGINAL.jpg")
+    p_orig2 = parse_edit_lineage("PXL_20240615_183022123.PORTRAIT-02.ORIGINAL.jpg")
+    p_ren = parse_edit_lineage("PXL_20240615_183022123.PORTRAIT.jpg")
+    p_cov = parse_edit_lineage("PXL_20240615_183022123.PORTRAIT-01.COVER.jpg")
+    p_ed = parse_edit_lineage("PXL_20240615_183022123.PORTRAIT-edited.jpg")
+    p_copy = parse_edit_lineage("PXL_20240615_183022123.PORTRAIT~2.jpg")
+    p_orig_copy = parse_edit_lineage("PXL_20240615_183022123.PORTRAIT.ORIGINAL~2.jpg")
+
+    assert len({p_orig.base_stem, p_orig2.base_stem, p_ren.base_stem, p_cov.base_stem, p_ed.base_stem, p_copy.base_stem, p_orig_copy.base_stem}) == 1
+    assert p_orig.edit_rank == 0 and p_orig2.edit_rank == 0
+    assert p_ren.edit_rank == 1 and p_cov.edit_rank == 1
+    assert p_orig.edit_rank < p_ren.edit_rank < p_ed.edit_rank < p_orig_copy.edit_rank < p_copy.edit_rank
+
+    # Legacy Pixel burst Portrait lineage
+    leg_orig = parse_edit_lineage("00000IMG_00000_BURST20190810153000123_COVER.jpg")
+    leg_ren = parse_edit_lineage("00100dPORTRAIT_00100_BURST20190810153000123_COVER.jpg")
+    leg_copy = parse_edit_lineage("00100dPORTRAIT_00100_BURST20190810153000123_COVER~2.jpg")
+    assert leg_orig.base_stem == leg_ren.base_stem == leg_copy.base_stem == "burst20190810153000123"
+    assert leg_orig.edit_rank == 0 < leg_ren.edit_rank < leg_copy.edit_rank
+
+    # Camera RAW negative never gets Portrait lineage treatment
+    raw_dng = parse_edit_lineage("PXL_20240615_183022123.RAW-02.ORIGINAL.dng")
+    assert raw_dng.edit_rank == 0
+    assert raw_dng.is_edited is False
+
+    # Sidecar fallback for ~2 and .PORTRAIT when their own JSON is absent
+    tilde_file = tmp_path / "PXL_20220513_232128071~2.jpg"
+    tilde_file.write_bytes(b"edited")
+    orig_json = _write_json(
+        tmp_path / "PXL_20220513_232128071.jpg.supplemental-metadata.json",
+        make_takeout_json(title="PXL_20220513_232128071.jpg", taken_ts=1652484088),
+    )
+    assert find_sidecar_json(tilde_file) == orig_json
+
+    port_file = tmp_path / "PXL_20240615_183022123.PORTRAIT.jpg"
+    port_file.write_bytes(b"portrait")
+    port_orig_json = _write_json(
+        tmp_path / "PXL_20240615_183022123.PORTRAIT.ORIGINAL.jpg.json",
+        make_takeout_json(title="PXL_20240615_183022123.PORTRAIT.ORIGINAL.jpg", taken_ts=1718476222),
+    )
+    assert find_sidecar_json(port_file) == port_orig_json
