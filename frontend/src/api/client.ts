@@ -11,6 +11,30 @@ export interface AuthMeResponse {
   user: AuthUser | null
 }
 
+export type ActiveRunPhase =
+  | 'starting'
+  | 'discovering'
+  | 'downloading'
+  | 'extracting'
+  | 'processing'
+  | 'cleaning_up'
+  | string
+
+export interface ActiveRunProgress {
+  phase: ActiveRunPhase
+  account: string | null
+  batch_id: string | null
+  batch_index: number
+  total_batches: number
+  current_item: string | null
+  items_done: number
+  items_total: number
+  bytes_done: number
+  bytes_total: number
+  percent: number | null
+  detail: string | null
+}
+
 export interface ActiveRunInfo {
   run_id: number | null
   trigger: string
@@ -19,6 +43,8 @@ export interface ActiveRunInfo {
   local_only: boolean
   started_at: string
   cancelling?: boolean
+  progress?: ActiveRunProgress | null
+  summary?: RunSummaryMetrics | null
 }
 
 export interface LibraryStats {
@@ -106,6 +132,7 @@ export interface SyncRunItem {
   error_message: string | null
   has_log?: boolean
   log_size_bytes?: number | null
+  progress?: ActiveRunProgress | null
 }
 
 export interface RunLogsResponse {

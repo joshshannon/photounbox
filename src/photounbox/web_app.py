@@ -294,6 +294,8 @@ def create_web_app(
                     "local_only": active.local_only,
                     "started_at": active.started_at,
                     "cancelling": active.cancelling,
+                    "progress": active.progress.snapshot(),
+                    "summary": active.progress.snapshot_summary(),
                 }
                 if active
                 else None
@@ -523,10 +525,14 @@ def create_web_app(
 
     @app.get("/api/runs")
     def list_runs(limit: int = Query(default=25, ge=1, le=100)) -> dict[str, Any]:
+        active = coordinator.active_run
         with DedupeDB(config.db_path) as db:
             runs = []
             for r in db.list_recent_runs(limit=limit):
                 item = r.to_dict()
+                if active is not None and active.run_id == r.id and item.get("status") == "running":
+                    item["summary"] = active.progress.snapshot_summary()
+                    item["progress"] = active.progress.snapshot()
                 log_file = run_log_path(config.run_logs_dir, r.id)
                 if log_file.is_file():
                     item["has_log"] = True

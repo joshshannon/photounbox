@@ -308,3 +308,182 @@ class RunSummary:
     def log(self, logger: logging.Logger, *, dry_run: bool = False) -> None:
         prefix = "[DRY-RUN] " if dry_run else ""
         logger.info("%sCOMBINED_SUMMARY %s", prefix, json.dumps(self.to_dict(), sort_keys=False))
+
+
+class RunProgressTracker:
+    """Thread-safe live progress and running-totals tracker for an active sync run."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._phase: str = "starting"
+        self._account: Optional[str] = None
+        self._batch_id: Optional[str] = None
+        self._batch_index: int = 0
+        self._total_batches: int = 0
+        self._current_item: Optional[str] = None
+        self._items_done: int = 0
+        self._items_total: int = 0
+        self._bytes_done: int = 0
+        self._bytes_total: int = 0
+        self._percent: Optional[float] = None
+        self._detail: Optional[str] = "Starting sync run..."
+        self._run_summary: Optional[RunSummary] = None
+        self._active_batch_summary: Optional[BatchSummary] = None
+
+    def bind_run_summary(self, run_summary: RunSummary) -> None:
+        with self._lock:
+            self._run_summary = run_summary
+
+    def set_active_batch(
+        self,
+        batch_summary: Optional[BatchSummary],
+        *,
+        account: Optional[str] = None,
+        batch_id: Optional[str] = None,
+        batch_index: Optional[int] = None,
+        total_batches: Optional[int] = None,
+    ) -> None:
+        with self._lock:
+            self._active_batch_summary = batch_summary
+            if account is not None:
+                self._account = account
+            if batch_id is not None:
+                self._batch_id = batch_id
+            if batch_index is not None:
+                self._batch_index = batch_index
+            if total_batches is not None:
+                self._total_batches = total_batches
+
+    def commit_active_batch(self, acc_summary: AccountSummary, batch_summary: BatchSummary) -> None:
+        """Atomically fold `batch_summary` into `acc_summary` and clear the in-flight slot."""
+        with self._lock:
+            acc_summary.add_batch(batch_summary)
+            if self._active_batch_summary is batch_summary:
+                self._active_batch_summary = None
+
+    def set_phase(
+        self,
+        phase: str,
+        *,
+        account: Optional[str] = None,
+        batch_id: Optional[str] = None,
+        batch_index: Optional[int] = None,
+        total_batches: Optional[int] = None,
+        current_item: Optional[str] = None,
+        items_done: int = 0,
+        items_total: int = 0,
+        bytes_done: int = 0,
+        bytes_total: int = 0,
+        percent: Optional[float] = None,
+        detail: Optional[str] = None,
+    ) -> None:
+        with self._lock:
+            self._phase = phase
+            if account is not None:
+                self._account = account
+            if batch_id is not None:
+                self._batch_id = batch_id
+            if batch_index is not None:
+                self._batch_index = batch_index
+            if total_batches is not None:
+                self._total_batches = total_batches
+            self._current_item = current_item
+            self._items_done = max(0, items_done)
+            self._items_total = max(0, items_total)
+            self._bytes_done = max(0, bytes_done)
+            self._bytes_total = max(0, bytes_total)
+            self._percent = None if percent is None else round(max(0.0, min(100.0, percent)), 1)
+            self._detail = detail
+
+    def update_transfer(
+        self,
+        *,
+        phase: str,
+        current_item: Optional[str],
+        items_done: int,
+        items_total: int,
+        bytes_done: int,
+        bytes_total: int,
+        percent: Optional[float] = None,
+        detail: Optional[str] = None,
+    ) -> None:
+        if percent is None:
+            if bytes_total > 0:
+                percent = (bytes_done / bytes_total) * 100.0
+            elif items_total > 0:
+                percent = (items_done / items_total) * 100.0
+        with self._lock:
+            self._phase = phase
+            self._current_item = current_item
+            self._items_done = max(0, items_done)
+            self._items_total = max(0, items_total)
+            self._bytes_done = max(0, bytes_done)
+            self._bytes_total = max(0, bytes_total)
+            self._percent = None if percent is None else round(max(0.0, min(100.0, percent)), 1)
+            if detail is not None:
+                self._detail = detail
+
+    def update_processing(
+        self,
+        *,
+        current_item: Optional[str],
+        items_done: int,
+        items_total: int,
+    ) -> None:
+        percent = (items_done / items_total) * 100.0 if items_total > 0 else 100.0
+        with self._lock:
+            self._phase = "processing"
+            self._current_item = current_item
+            self._items_done = max(0, items_done)
+            self._items_total = max(0, items_total)
+            self._bytes_done = 0
+            self._bytes_total = 0
+            self._percent = round(max(0.0, min(100.0, percent)), 1)
+            self._detail = None
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "phase": self._phase,
+                "account": self._account,
+                "batch_id": self._batch_id,
+                "batch_index": self._batch_index,
+                "total_batches": self._total_batches,
+                "current_item": self._current_item,
+                "items_done": self._items_done,
+                "items_total": self._items_total,
+                "bytes_done": self._bytes_done,
+                "bytes_total": self._bytes_total,
+                "percent": self._percent,
+                "detail": self._detail,
+            }
+
+    def snapshot_summary(self) -> dict[str, Any]:
+        """Return live cumulative RunSummary counts (completed batches + current in-flight batch)."""
+        with self._lock:
+            base = (
+                self._run_summary.to_dict()
+                if self._run_summary is not None
+                else RunSummary().to_dict()
+            )
+            active = self._active_batch_summary
+            if active is not None:
+                base["batches_processed"] = base.get("batches_processed", 0) + 1
+                for key in (
+                    "total_files",
+                    "new_imported",
+                    "metadata_merged",
+                    "gps_written",
+                    "exact_dupes_skipped_same_account",
+                    "exact_dupes_skipped_cross_account",
+                    "phash_dupes_quarantined",
+                    "phash_upgrades_replaced",
+                    "edits_superseded_skipped",
+                    "edits_upgraded_replaced",
+                    "trashed_skipped",
+                    "trashed_removed",
+                    "errors",
+                    "unmatched_json",
+                ):
+                    base[key] = base.get(key, 0) + getattr(active, key, 0)
+            return base

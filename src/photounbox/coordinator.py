@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import logging
 import threading
@@ -13,7 +13,13 @@ from .dedupe_db import DedupeDB
 from .drive_fetcher import GoogleDriveFetcher
 from .edit_reconciler import EditReconcileSummary, reconcile_existing_edits
 from .exif_writer import ExifToolWrapper
-from .logging_utils import RunFileLogHandler, RunSummary, prune_old_run_logs, run_log_path
+from .logging_utils import (
+    RunFileLogHandler,
+    RunProgressTracker,
+    RunSummary,
+    prune_old_run_logs,
+    run_log_path,
+)
 from .pipeline import SyncCancelledError, SyncPipeline
 
 logger = logging.getLogger(__name__)
@@ -32,6 +38,7 @@ class ActiveRunInfo:
     local_only: bool
     started_at: str
     cancelling: bool = False
+    progress: RunProgressTracker = field(default_factory=RunProgressTracker)
 
 
 class SyncCoordinator:
@@ -181,11 +188,13 @@ class SyncCoordinator:
             if self._drive_fetcher_factory is not None
             else GoogleDriveFetcher(run_cfg)
         )
+        progress_tracker = self._active_run.progress if self._active_run else RunProgressTracker()
         pipeline = SyncPipeline(
             run_cfg,
             drive_fetcher=fetcher,
             exiftool=self._exiftool,
             cancel_event=self._cancel_event,
+            progress=progress_tracker,
         )
 
         root_logger = logging.getLogger()
@@ -233,7 +242,7 @@ class SyncCoordinator:
                         db.finish_sync_run(
                             run_id,
                             status="cancelled",
-                            summary={},
+                            summary=progress_tracker.snapshot_summary(),
                             error_message="Cancelled by user",
                         )
                 except Exception:
@@ -247,7 +256,7 @@ class SyncCoordinator:
                         db.finish_sync_run(
                             run_id,
                             status="failed",
-                            summary={},
+                            summary=progress_tracker.snapshot_summary(),
                             error_message=str(exc),
                         )
                 except Exception:

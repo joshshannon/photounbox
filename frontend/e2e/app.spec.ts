@@ -390,8 +390,30 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
         dry_run: false,
         local_only: false,
         account_filter: null,
-        started_at: new Date().toISOString(),
+        started_at: new Date(Date.now() - 83_000).toISOString(),
         cancelling: false,
+        progress: {
+          phase: 'downloading',
+          account: 'alice',
+          batch_id: 'takeout-20260807T030000Z',
+          batch_index: 1,
+          total_batches: 2,
+          current_item: 'takeout-20260807T030000Z-002.zip',
+          items_done: 2,
+          items_total: 4,
+          bytes_done: 1_520_000_000,
+          bytes_total: 2_147_483_648,
+          percent: 70.8,
+          detail: null,
+        },
+        summary: {
+          new_imported: 142,
+          exact_dupes_skipped_same_account: 38,
+          exact_dupes_skipped_cross_account: 13,
+          phash_dupes_quarantined: 4,
+          phash_upgrades_replaced: 1,
+          errors: 0,
+        },
       }
       await route.fulfill({ response, json })
     })
@@ -401,6 +423,11 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await expect(page.getByTestId('header-stop-run-btn')).toHaveCount(0)
     await expect(page.getByTestId('theme-switcher')).toBeVisible()
     await expect(page.getByTestId('user-menu-btn')).toBeVisible()
+    await expect(page.getByTestId('active-run-progress-card')).toBeVisible()
+    await expect(page.getByTestId('active-run-phase-chip')).toContainText('Downloading')
+    await expect(page.getByTestId('active-run-percent')).toContainText('71%')
+    await expect(page.getByTestId('active-run-imported')).toContainText('142')
+    await expect(page.getByTestId('active-run-exact-dupes')).toContainText('51')
     await page.waitForTimeout(200)
 
     const runningHeaderMetrics = await page.evaluate(() => {
@@ -430,6 +457,109 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await page.screenshot({
       path: path.join(SCREENSHOT_DIR, 'vuetify-19-running-topbar-mobile-dark.png'),
     })
+
+    // Also verify desktop Active Run Progress Card on Dashboard & Runs & Logs with live table row counts
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.waitForTimeout(250)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-21-active-run-dashboard-desktop-dark.png'),
+    })
+
+    await page.route('**/api/runs?*', async (route) => {
+      const response = await route.fetch()
+      const json = await response.json()
+      json.runs = [
+        {
+          id: 99,
+          trigger: 'manual',
+          dry_run: false,
+          account_filter: null,
+          local_only: false,
+          status: 'running',
+          started_at: new Date(Date.now() - 83_000).toISOString(),
+          finished_at: null,
+          summary: {
+            new_imported: 142,
+            exact_dupes_skipped_same_account: 38,
+            exact_dupes_skipped_cross_account: 13,
+            phash_dupes_quarantined: 4,
+            phash_upgrades_replaced: 1,
+            errors: 0,
+          },
+          progress: {
+            phase: 'processing',
+            account: 'alice',
+            batch_id: 'takeout-20260807T030000Z',
+            batch_index: 1,
+            total_batches: 2,
+            current_item: 'IMG_4821.HEIC',
+            items_done: 3412,
+            items_total: 8920,
+            bytes_done: 0,
+            bytes_total: 0,
+            percent: 38.3,
+            detail: null,
+          },
+          error_message: null,
+          has_log: true,
+          log_size_bytes: 12400,
+        },
+        ...(json.runs || []),
+      ]
+      await route.fulfill({ response, json })
+    })
+    await page.unroute('**/api/status*')
+    await page.route('**/api/status*', async (route) => {
+      const response = await route.fetch()
+      const json = await response.json()
+      json.running = true
+      json.active_run = {
+        run_id: 99,
+        trigger: 'manual',
+        dry_run: false,
+        local_only: false,
+        account_filter: null,
+        started_at: new Date(Date.now() - 83_000).toISOString(),
+        cancelling: false,
+        progress: {
+          phase: 'processing',
+          account: 'alice',
+          batch_id: 'takeout-20260807T030000Z',
+          batch_index: 1,
+          total_batches: 2,
+          current_item: 'IMG_4821.HEIC',
+          items_done: 3412,
+          items_total: 8920,
+          bytes_done: 0,
+          bytes_total: 0,
+          percent: 38.3,
+          detail: null,
+        },
+        summary: {
+          new_imported: 142,
+          exact_dupes_skipped_same_account: 38,
+          exact_dupes_skipped_cross_account: 13,
+          phash_dupes_quarantined: 4,
+          phash_upgrades_replaced: 1,
+          errors: 0,
+        },
+      }
+      await route.fulfill({ response, json })
+    })
+
+    await page.goto('/runs')
+    await expect(page.getByTestId('active-run-progress-card')).toBeVisible()
+    await expect(page.getByTestId('active-run-phase-chip')).toContainText('Processing')
+    await expect(page.getByTestId('active-run-percent')).toContainText('38%')
+    await expect(page.getByTestId('runs-table')).toContainText('Processing 38%')
+    await expect(page.getByTestId('runs-table')).toContainText('142')
+    await expect(page.getByTestId('runs-table')).toContainText('51 exact')
+    await page.waitForTimeout(250)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-22-active-run-runs-desktop-dark.png'),
+    })
+
+    await page.unroute('**/api/runs?*')
     await page.unroute('**/api/status*')
     await page.unroute('**/api/auth/me')
   })

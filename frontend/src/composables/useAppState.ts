@@ -172,25 +172,32 @@ export function useAppState() {
     }
   }
 
-  function startPolling(intervalMs = 5000): void {
+  function startPolling(idleIntervalMs = 5000, activeIntervalMs = 2000): void {
     if (pollTimer !== null) return
-    pollTimer = window.setInterval(async () => {
-      if (document.hidden) return
-      const wasRunning = Boolean(status.value?.running)
-      try {
-        await loadStatus()
-        if (wasRunning && !status.value?.running) {
-          await loadRuns()
+    const scheduleNext = () => {
+      const delay = status.value?.running ? activeIntervalMs : idleIntervalMs
+      pollTimer = window.setTimeout(async () => {
+        pollTimer = null
+        if (!document.hidden) {
+          const wasRunning = Boolean(status.value?.running)
+          try {
+            await loadStatus()
+            if (status.value?.running || wasRunning) {
+              await loadRuns()
+            }
+          } catch {
+            // ignore transient poll errors
+          }
         }
-      } catch {
-        // ignore transient poll errors
-      }
-    }, intervalMs)
+        scheduleNext()
+      }, delay)
+    }
+    scheduleNext()
   }
 
   function stopPolling(): void {
     if (pollTimer !== null) {
-      window.clearInterval(pollTimer)
+      window.clearTimeout(pollTimer)
       pollTimer = null
     }
   }

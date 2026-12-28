@@ -50,6 +50,12 @@
       </div>
     </div>
 
+    <!-- Live Active Run Progress -->
+    <ActiveRunProgressCard
+      v-if="status?.running && status.active_run"
+      :active-run="status.active_run"
+    />
+
     <!-- Run History -->
     <v-card class="md3-card mb-6">
       <v-card-item class="py-4 px-5">
@@ -121,11 +127,14 @@
               </v-btn>
             </div>
             <div
-              class="text-caption text-medium-emphasis d-flex align-center ga-1 mt-1"
+              class="text-caption text-medium-emphasis d-flex align-center flex-wrap ga-1 mt-1"
               :data-testid="`run-duration-${item.id}`"
             >
               <v-icon icon="mdi-timer-outline" size="13" />
               <span>{{ runDurationLabel(item) }}</span>
+              <span v-if="item.status === 'running' && runProgressInlineLabel(item)">
+                · {{ runProgressInlineLabel(item) }}
+              </span>
             </div>
           </div>
         </template>
@@ -366,6 +375,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useDisplay } from 'vuetify'
+import ActiveRunProgressCard from '../components/ActiveRunProgressCard.vue'
 import AppDialog from '../components/AppDialog.vue'
 import {
   api,
@@ -455,6 +465,21 @@ function runDurationLabel(run: SyncRunItem): string {
     run.finished_at,
     run.status === 'running' ? nowTick.value : undefined,
   )
+}
+
+function runProgressInlineLabel(run: SyncRunItem): string {
+  const p = run.progress ?? (status.value?.active_run?.run_id === run.id ? status.value.active_run.progress : null)
+  if (!p) return ''
+  const phaseNames: Record<string, string> = {
+    downloading: 'Downloading',
+    extracting: 'Extracting',
+    processing: 'Processing',
+    discovering: 'Discovering',
+    cleaning_up: 'Finalizing',
+    starting: 'Starting',
+  }
+  const label = phaseNames[p.phase] || p.phase
+  return p.percent != null ? `${label} ${Math.round(p.percent)}%` : label
 }
 
 const logText = computed(() => {

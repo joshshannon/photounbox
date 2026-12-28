@@ -12,6 +12,7 @@ from typing import Optional
 import zipfile
 
 from .config import SyncCancelledError
+from .logging_utils import RunProgressTracker
 
 logger = logging.getLogger(__name__)
 
@@ -175,16 +176,49 @@ def extract_batch_zips(
     *,
     disk_space_multiplier: float = 2.5,
     cancel_event: Optional[threading.Event] = None,
+    progress: Optional[RunProgressTracker] = None,
 ) -> Path:
     """Extract all zip parts of a Takeout batch into one unified working directory."""
     extract_dir.mkdir(parents=True, exist_ok=True)
     check_staging_disk_space(zip_paths, extract_dir, multiplier=disk_space_multiplier)
 
+    total_zips = len(zip_paths)
+    total_uncompressed = 0
+    if progress is not None:
+        for zpath in zip_paths:
+            try:
+                with zipfile.ZipFile(zpath, "r") as zf:
+                    for info in zf.infolist():
+                        total_uncompressed += max(0, info.file_size)
+            except zipfile.BadZipFile:
+                pass
+        progress.update_transfer(
+            phase="extracting",
+            current_item=zip_paths[0].name if zip_paths else None,
+            items_done=0,
+            items_total=total_zips,
+            bytes_done=0,
+            bytes_total=total_uncompressed,
+            percent=0.0 if (total_uncompressed > 0 or total_zips > 0) else 100.0,
+            detail=f"Extracting {total_zips} archive(s)...",
+        )
+
+    extracted_bytes = 0
+    last_reported_bytes = 0
     resolved_root = extract_dir.resolve()
-    for zpath in zip_paths:
+    for zip_idx, zpath in enumerate(zip_paths, 1):
         if cancel_event is not None and cancel_event.is_set():
             raise SyncCancelledError("Sync run cancelled by user during zip extraction.")
         logger.info("Extracting %s -> %s", zpath.name, extract_dir)
+        if progress is not None:
+            progress.update_transfer(
+                phase="extracting",
+                current_item=zpath.name,
+                items_done=zip_idx,
+                items_total=total_zips,
+                bytes_done=extracted_bytes,
+                bytes_total=total_uncompressed,
+            )
         try:
             with zipfile.ZipFile(zpath, "r") as zf:
                 for member in zf.infolist():
@@ -216,6 +250,33 @@ def extract_batch_zips(
                             if not chunk:
                                 break
                             dst.write(chunk)
+                            extracted_bytes += len(chunk)
+                            if progress is not None and (
+                                extracted_bytes - last_reported_bytes >= 2 * 1024 * 1024
+                            ):
+                                last_reported_bytes = extracted_bytes
+                                progress.update_transfer(
+                                    phase="extracting",
+                                    current_item=zpath.name,
+                                    items_done=zip_idx,
+                                    items_total=total_zips,
+                                    bytes_done=min(total_uncompressed, extracted_bytes)
+                                    if total_uncompressed > 0
+                                    else extracted_bytes,
+                                    bytes_total=total_uncompressed,
+                                )
+            if progress is not None:
+                last_reported_bytes = extracted_bytes
+                progress.update_transfer(
+                    phase="extracting",
+                    current_item=zpath.name,
+                    items_done=zip_idx,
+                    items_total=total_zips,
+                    bytes_done=min(total_uncompressed, extracted_bytes)
+                    if total_uncompressed > 0
+                    else extracted_bytes,
+                    bytes_total=total_uncompressed,
+                )
         except zipfile.BadZipFile as exc:
             raise ExtractionError(f"Failed to extract {zpath}: {exc}") from exc
 

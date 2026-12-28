@@ -1008,3 +1008,96 @@ def test_web_ui_match_reason_filter_and_reconcile_edits_endpoint(
     status_after = client.get("/api/status").json()
     assert status_after["library"]["superseded"] == 1
     assert status_after["library"]["quarantined"] == 1
+
+
+def test_web_ui_live_run_progress_and_summary_overlay(app_config: AppConfig) -> None:
+    """Verify RunProgressTracker live totals and /api/status + /api/runs overlay while running."""
+    from photounbox.coordinator import ActiveRunInfo
+    from photounbox.logging_utils import BatchSummary, RunProgressTracker, RunSummary
+
+    coordinator = SyncCoordinator(app_config)
+    app = create_web_app(app_config, coordinator)
+    client = TestClient(app)
+
+    with DedupeDB(app_config.db_path) as db:
+        run_id = db.start_sync_run(trigger="manual", dry_run=False, local_only=False)
+
+    tracker = RunProgressTracker()
+    run_summary = RunSummary()
+    acc_summary = run_summary.get_or_create_account("alice")
+    tracker.bind_run_summary(run_summary)
+
+    # First batch in flight: processing 3 of 10 files
+    b1 = BatchSummary(
+        account="alice",
+        batch_id="takeout-20260807T030000Z",
+        total_files=10,
+        new_imported=7,
+        exact_dupes_skipped_same_account=2,
+        phash_dupes_quarantined=1,
+        errors=0,
+    )
+    tracker.set_active_batch(
+        b1,
+        account="alice",
+        batch_id="takeout-20260807T030000Z",
+        batch_index=1,
+        total_batches=2,
+    )
+    tracker.update_processing(current_item="IMG_0003.HEIC", items_done=3, items_total=10)
+
+    coordinator._active_run = ActiveRunInfo(
+        run_id=run_id,
+        trigger="manual",
+        dry_run=False,
+        account_filter=None,
+        local_only=False,
+        started_at="2026-08-07T03:00:00+00:00",
+        cancelling=False,
+        progress=tracker,
+    )
+
+    try:
+        status_payload = client.get("/api/status").json()
+        assert status_payload["running"] is True
+        active_run = status_payload["active_run"]
+        assert active_run["progress"]["phase"] == "processing"
+        assert active_run["progress"]["percent"] == 30.0
+        assert active_run["progress"]["items_done"] == 3
+        assert active_run["progress"]["items_total"] == 10
+        assert active_run["progress"]["current_item"] == "IMG_0003.HEIC"
+        assert active_run["summary"]["new_imported"] == 7
+        assert active_run["summary"]["exact_dupes_skipped_same_account"] == 2
+        assert active_run["summary"]["phash_dupes_quarantined"] == 1
+
+        # /api/runs overlays live summary + progress onto the running row
+        runs_payload = client.get("/api/runs").json()["runs"]
+        running_row = next(r for r in runs_payload if r["id"] == run_id)
+        assert running_row["summary"]["new_imported"] == 7
+        assert running_row["progress"]["phase"] == "processing"
+        assert running_row["progress"]["percent"] == 30.0
+
+        # Committing b1 and starting b2 must never double-count b1
+        tracker.commit_active_batch(acc_summary, b1)
+        b2 = BatchSummary(account="alice", batch_id="takeout-20260808T030000Z", new_imported=4)
+        tracker.set_active_batch(
+            b2,
+            account="alice",
+            batch_id="takeout-20260808T030000Z",
+            batch_index=2,
+            total_batches=2,
+        )
+        tracker.update_transfer(
+            phase="downloading",
+            current_item="takeout-20260808T030000Z-001.zip",
+            items_done=1,
+            items_total=2,
+            bytes_done=512 * 1024 * 1024,
+            bytes_total=1024 * 1024 * 1024,
+        )
+        snap = tracker.snapshot()
+        assert snap["phase"] == "downloading"
+        assert snap["percent"] == 50.0
+        assert tracker.snapshot_summary()["new_imported"] == 11
+    finally:
+        coordinator._active_run = None

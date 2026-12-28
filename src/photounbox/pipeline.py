@@ -31,7 +31,7 @@ from .extractor import (
     extract_batch_zips,
     is_phash_eligible_image,
 )
-from .logging_utils import BatchSummary, RunSummary
+from .logging_utils import BatchSummary, RunProgressTracker, RunSummary
 from .organizer import (
     apply_ownership,
     atomic_move_file,
@@ -87,11 +87,13 @@ class SyncPipeline:
         drive_fetcher: Optional[GoogleDriveFetcher] = None,
         exiftool: Optional[ExifToolWrapper] = None,
         cancel_event: Optional[threading.Event] = None,
+        progress: Optional[RunProgressTracker] = None,
     ) -> None:
         self.config = config
         self.drive_fetcher = drive_fetcher or GoogleDriveFetcher(config)
         self.exiftool = exiftool or ExifToolWrapper()
         self.cancel_event = cancel_event
+        self.progress = progress
         self.tz: ZoneInfo = config.get_zoneinfo()
 
     def _check_cancelled(self) -> None:
@@ -106,6 +108,9 @@ class SyncPipeline:
     ) -> RunSummary:
         """Run one complete sync pass across all enabled accounts + local staging inbox."""
         summary = RunSummary()
+        if self.progress is not None:
+            self.progress.bind_run_summary(summary)
+            self.progress.set_phase("discovering", detail="Checking configured accounts...")
 
         if not self.config.dry_run:
             self.config.data_dir.mkdir(parents=True, exist_ok=True)
@@ -134,6 +139,12 @@ class SyncPipeline:
                 for account in accounts:
                     self._check_cancelled()
                     acc_summary = summary.get_or_create_account(account.name)
+                    if self.progress is not None:
+                        self.progress.set_phase(
+                            "discovering",
+                            account=account.name,
+                            detail=f"Checking Google Drive exports for {account.name}...",
+                        )
                     try:
                         batches = self.drive_fetcher.list_batches(account, db=db)
                     except DriveAuthError as exc:
@@ -168,8 +179,8 @@ class SyncPipeline:
                     if not batches:
                         logger.info("No ready Drive export batches for account %s", account.name)
 
+                    pending_batches = []
                     for batch in batches:
-                        self._check_cancelled()
                         processed_drive_keys.add((batch.account, batch.batch_id))
                         if db.is_batch_completed(batch.account, batch.batch_id):
                             logger.info(
@@ -178,6 +189,10 @@ class SyncPipeline:
                                 batch.batch_id,
                             )
                             continue
+                        pending_batches.append(batch)
+
+                    for batch_idx, batch in enumerate(pending_batches, 1):
+                        self._check_cancelled()
                         batch_summary = self._process_batch(
                             batch,
                             db=db,
@@ -185,8 +200,13 @@ class SyncPipeline:
                             dry_run_phash_records=dry_run_phash_records,
                             reserved_photo_paths=reserved_photo_paths,
                             reserved_quarantine_paths=reserved_quarantine_paths,
+                            batch_index=batch_idx,
+                            total_batches=len(pending_batches),
                         )
-                        acc_summary.add_batch(batch_summary)
+                        if self.progress is not None:
+                            self.progress.commit_active_batch(acc_summary, batch_summary)
+                        else:
+                            acc_summary.add_batch(batch_summary)
 
                     if account.id is not None:
                         sync_now = datetime.now(timezone.utc).isoformat()
@@ -208,13 +228,15 @@ class SyncPipeline:
                     acc_summary.log(logger, dry_run=self.config.dry_run)
 
             # 2. Local-inbox fallback mode: process manually dropped zips in /staging
+            if self.progress is not None:
+                self.progress.set_phase("discovering", detail="Scanning local staging inbox...")
             local_batches = discover_local_inbox_batches(
                 self.config.staging_dir,
                 account_filter=account_filter,
                 exclude_keys=processed_drive_keys,
             )
             local_accounts_touched: set[str] = set()
-            for batch in local_batches:
+            for batch_idx, batch in enumerate(local_batches, 1):
                 self._check_cancelled()
                 acc_summary = summary.get_or_create_account(batch.account)
                 local_accounts_touched.add(batch.account)
@@ -225,8 +247,13 @@ class SyncPipeline:
                     dry_run_phash_records=dry_run_phash_records,
                     reserved_photo_paths=reserved_photo_paths,
                     reserved_quarantine_paths=reserved_quarantine_paths,
+                    batch_index=batch_idx,
+                    total_batches=len(local_batches),
                 )
-                acc_summary.add_batch(batch_summary)
+                if self.progress is not None:
+                    self.progress.commit_active_batch(acc_summary, batch_summary)
+                else:
+                    acc_summary.add_batch(batch_summary)
 
             for acc_name in sorted(local_accounts_touched):
                 summary.accounts[acc_name].log(logger, dry_run=self.config.dry_run)
@@ -263,8 +290,18 @@ class SyncPipeline:
         dry_run_phash_records: list[MediaRecord],
         reserved_photo_paths: set[Path],
         reserved_quarantine_paths: set[Path],
+        batch_index: int = 1,
+        total_batches: int = 1,
     ) -> BatchSummary:
         batch_summary = BatchSummary(account=batch.account, batch_id=batch.batch_id)
+        if self.progress is not None:
+            self.progress.set_active_batch(
+                batch_summary,
+                account=batch.account,
+                batch_id=batch.batch_id,
+                batch_index=batch_index,
+                total_batches=total_batches,
+            )
         work_dir = (
             self.config.staging_dir
             / "_work"
@@ -280,10 +317,19 @@ class SyncPipeline:
                         batch,
                         db=db,
                         cancel_event=self.cancel_event,
+                        progress=self.progress,
                     )
                 except TypeError:
-                    # Backwards-compatible fallback for custom subclasses/fakes without cancel_event
-                    self.drive_fetcher.download_batch(batch, db=db)
+                    try:
+                        # Backwards-compatible fallback for custom subclasses/fakes without progress
+                        self.drive_fetcher.download_batch(
+                            batch,
+                            db=db,
+                            cancel_event=self.cancel_event,
+                        )
+                    except TypeError:
+                        # Backwards-compatible fallback for custom subclasses/fakes without cancel_event
+                        self.drive_fetcher.download_batch(batch, db=db)
 
             if not batch.local_zips:
                 logger.warning("Batch (%s, %s) has no zip files", batch.account, batch.batch_id)
@@ -297,10 +343,23 @@ class SyncPipeline:
                 work_dir,
                 disk_space_multiplier=self.config.disk_space_multiplier,
                 cancel_event=self.cancel_event,
+                progress=self.progress,
             )
 
             discovered = discover_media_files(work_dir)
             batch_summary.total_files = len(discovered)
+            if self.progress is not None:
+                self.progress.set_phase(
+                    "processing",
+                    account=batch.account,
+                    batch_id=batch.batch_id,
+                    batch_index=batch_index,
+                    total_batches=total_batches,
+                    current_item=discovered[0].path.name if discovered else None,
+                    items_done=0,
+                    items_total=len(discovered),
+                    percent=0.0 if discovered else 100.0,
+                )
 
             # Build per-directory JSON index and Live Photo companion extension map
             dir_indexes: dict[Path, DirectoryJsonIndex] = {}
@@ -313,7 +372,7 @@ class SyncPipeline:
 
             live_placements: dict[str, _LivePairPlacement] = {}
 
-            for item in discovered:
+            for file_idx, item in enumerate(discovered, 1):
                 self._check_cancelled()
                 try:
                     self._process_single_media(
@@ -341,6 +400,13 @@ class SyncPipeline:
                         exc,
                     )
                     batch_summary.errors += 1
+                finally:
+                    if self.progress is not None:
+                        self.progress.update_processing(
+                            current_item=item.path.name,
+                            items_done=file_idx,
+                            items_total=len(discovered),
+                        )
 
         except SyncCancelledError:
             logger.warning("Batch (%s, %s) cancelled by user; retaining staging/Drive files", batch.account, batch.batch_id)
@@ -368,6 +434,15 @@ class SyncPipeline:
         # Safe cleanup ONLY when batch succeeded with zero errors and NOT dry-run
         if not fatal_error and batch_summary.errors == 0:
             if not self.config.dry_run:
+                if self.progress is not None:
+                    self.progress.set_phase(
+                        "cleaning_up",
+                        account=batch.account,
+                        batch_id=batch.batch_id,
+                        batch_index=batch_index,
+                        total_batches=total_batches,
+                        detail=f"Finalizing batch {batch.batch_id}...",
+                    )
                 if db is not None:
                     db.record_batch(
                         batch.account,

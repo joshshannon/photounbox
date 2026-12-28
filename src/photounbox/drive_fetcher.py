@@ -19,6 +19,7 @@ from googleapiclient.http import MediaIoBaseDownload
 
 from .config import AppConfig, SyncCancelledError
 from .dedupe_db import AccountRecord, DedupeDB
+from .logging_utils import RunProgressTracker
 
 logger = logging.getLogger(__name__)
 
@@ -339,6 +340,7 @@ class GoogleDriveFetcher:
         *,
         db: Optional[DedupeDB] = None,
         cancel_event: Optional[threading.Event] = None,
+        progress: Optional[RunProgressTracker] = None,
     ) -> list[Path]:
         """Download ALL parts of a Drive export batch into /staging/<account>/<batch_id>/."""
         if not batch.remote_account or not batch.remote_files:
@@ -353,17 +355,52 @@ class GoogleDriveFetcher:
         dest_dir = self.config.staging_dir / batch.account / batch.batch_id
         dest_dir.mkdir(parents=True, exist_ok=True)
 
+        total_parts = len(batch.remote_files)
+        total_bytes = sum(max(0, rf.size) for rf in batch.remote_files)
+        completed_bytes = 0
+
+        if progress is not None:
+            progress.update_transfer(
+                phase="downloading",
+                current_item=batch.remote_files[0].name if batch.remote_files else None,
+                items_done=0,
+                items_total=total_parts,
+                bytes_done=0,
+                bytes_total=total_bytes,
+                percent=0.0 if (total_bytes > 0 or total_parts > 0) else None,
+                detail=f"Downloading {total_parts} archive part(s) from Google Drive...",
+            )
+
         downloaded: list[Path] = []
-        for rf in batch.remote_files:
+        for part_idx, rf in enumerate(batch.remote_files, 1):
             _check_cancelled()
             local_path = dest_dir / rf.name
             if local_path.exists() and rf.size >= 0 and local_path.stat().st_size == rf.size:
                 logger.info("Reusing already-staged zip %s (%d bytes)", local_path, rf.size)
                 downloaded.append(local_path)
+                completed_bytes += max(0, rf.size)
+                if progress is not None:
+                    progress.update_transfer(
+                        phase="downloading",
+                        current_item=rf.name,
+                        items_done=part_idx,
+                        items_total=total_parts,
+                        bytes_done=completed_bytes,
+                        bytes_total=total_bytes,
+                    )
                 continue
 
             tmp_path = dest_dir / f".{rf.name}.part"
             logger.info("Downloading Drive file %s (id=%s) -> %s", rf.name, rf.file_id, local_path)
+            if progress is not None:
+                progress.update_transfer(
+                    phase="downloading",
+                    current_item=rf.name,
+                    items_done=part_idx,
+                    items_total=total_parts,
+                    bytes_done=completed_bytes,
+                    bytes_total=total_bytes,
+                )
             try:
                 request = service.files().get_media(fileId=rf.file_id)
                 with open(tmp_path, "wb") as fh:
@@ -374,7 +411,33 @@ class GoogleDriveFetcher:
                         _check_cancelled()
                         status, done = downloader.next_chunk()
                         if status:
-                            pct = int(status.progress() * 100)
+                            part_frac = float(status.progress())
+                            pct = int(part_frac * 100)
+                            if progress is not None:
+                                resumable = getattr(status, "resumable_progress", None)
+                                if isinstance(resumable, (int, float)) and resumable >= 0:
+                                    part_done = int(resumable)
+                                else:
+                                    part_done = int(part_frac * max(0, rf.size))
+                                current_bytes = (
+                                    min(total_bytes, completed_bytes + part_done)
+                                    if total_bytes > 0
+                                    else completed_bytes + part_done
+                                )
+                                overall_pct = (
+                                    (current_bytes / total_bytes) * 100.0
+                                    if total_bytes > 0
+                                    else ((part_idx - 1 + part_frac) / total_parts) * 100.0
+                                )
+                                progress.update_transfer(
+                                    phase="downloading",
+                                    current_item=rf.name,
+                                    items_done=part_idx,
+                                    items_total=total_parts,
+                                    bytes_done=current_bytes,
+                                    bytes_total=total_bytes,
+                                    percent=overall_pct,
+                                )
                             if pct >= last_pct + 5 or done:
                                 logger.info("Download %s: %d%%", rf.name, pct)
                                 last_pct = pct
@@ -390,9 +453,20 @@ class GoogleDriveFetcher:
                     f"Failed downloading {rf.name} (id={rf.file_id}) for {batch.account}: {exc}"
                 ) from exc
 
-            if rf.size >= 0 and local_path.stat().st_size != rf.size:
+            actual_size = local_path.stat().st_size
+            if rf.size >= 0 and actual_size != rf.size:
                 raise DriveFetchError(
-                    f"Size mismatch for {local_path}: expected {rf.size}, got {local_path.stat().st_size}"
+                    f"Size mismatch for {local_path}: expected {rf.size}, got {actual_size}"
+                )
+            completed_bytes += max(0, rf.size if rf.size >= 0 else actual_size)
+            if progress is not None:
+                progress.update_transfer(
+                    phase="downloading",
+                    current_item=rf.name,
+                    items_done=part_idx,
+                    items_total=total_parts,
+                    bytes_done=min(total_bytes, completed_bytes) if total_bytes > 0 else completed_bytes,
+                    bytes_total=total_bytes,
                 )
             downloaded.append(local_path)
 

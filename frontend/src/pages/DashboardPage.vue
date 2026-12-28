@@ -58,6 +58,13 @@
       </div>
     </v-alert>
 
+    <!-- Live Active Run Progress -->
+    <ActiveRunProgressCard
+      v-if="status?.running && status.active_run"
+      :active-run="status.active_run"
+      show-logs-link
+    />
+
     <!-- MD3 KPI Row -->
     <v-row class="mb-4">
       <v-col cols="12" sm="6" lg="3">
@@ -285,6 +292,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import ActiveRunProgressCard from '../components/ActiveRunProgressCard.vue'
 import {
   formatDateTime,
   formatDuration,
