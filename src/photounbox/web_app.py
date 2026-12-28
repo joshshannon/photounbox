@@ -324,6 +324,14 @@ def create_web_app(
             "logs": get_recent_logs(log_lines),
         }
 
+    @app.get("/api/config")
+    def api_config() -> dict[str, Any]:
+        return {
+            "version": __version__,
+            "oauth_redirect_uri": config.oauth_redirect_uri,
+            "sections": config.to_public_config_sections(),
+        }
+
     # ------------------------------------------------------------------
     # Accounts & Google OAuth 2.0
     # ------------------------------------------------------------------

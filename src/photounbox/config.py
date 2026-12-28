@@ -161,6 +161,344 @@ class AppConfig:
         except ZoneInfoNotFoundError as exc:
             raise ConfigError(f"Unknown timezone TZ={self.tz!r}") from exc
 
+    def to_public_config_sections(self) -> list[dict[str, object]]:
+        """Return all runtime environment settings grouped by category with secrets masked."""
+        defaults = AppConfig()
+
+        def _bool_item(
+            env: str,
+            label: str,
+            val: bool,
+            default_val: bool,
+            description: str,
+        ) -> dict[str, object]:
+            return {
+                "env": env,
+                "label": label,
+                "value": "true" if val else "false",
+                "default_value": "true" if default_val else "false",
+                "is_custom": val != default_val,
+                "value_type": "boolean",
+                "bool_value": val,
+                "description": description,
+            }
+
+        def _val_item(
+            env: str,
+            label: str,
+            val: str,
+            default_val: str,
+            is_custom: bool,
+            description: str,
+            *,
+            value_type: str = "code",
+            bool_value: Optional[bool] = None,
+        ) -> dict[str, object]:
+            return {
+                "env": env,
+                "label": label,
+                "value": val,
+                "default_value": default_val,
+                "is_custom": is_custom,
+                "value_type": value_type,
+                "bool_value": bool_value,
+                "description": description,
+            }
+
+        def _secret_item(
+            env: str,
+            label: str,
+            is_set: bool,
+            default_label: str,
+            description: str,
+        ) -> dict[str, object]:
+            return {
+                "env": env,
+                "label": label,
+                "value": "Configured" if is_set else default_label,
+                "default_value": default_label,
+                "is_custom": is_set,
+                "value_type": "secret",
+                "bool_value": is_set,
+                "description": description,
+            }
+
+        return [
+            {
+                "id": "schedule_sync",
+                "title": "Schedule & Sync Behavior",
+                "icon": "mdi-calendar-clock-outline",
+                "items": [
+                    _val_item(
+                        "SCHEDULE_CRON",
+                        "Sync Schedule",
+                        self.schedule_cron,
+                        defaults.schedule_cron,
+                        self.schedule_cron != defaults.schedule_cron,
+                        "Cron schedule for automatic background sync runs",
+                    ),
+                    _val_item(
+                        "TZ",
+                        "Timezone",
+                        self.tz,
+                        defaults.tz,
+                        self.tz != defaults.tz,
+                        "Timezone used for cron scheduling and photo timestamps",
+                    ),
+                    _bool_item(
+                        "RUN_ON_STARTUP",
+                        "Run on Startup",
+                        self.run_on_startup,
+                        defaults.run_on_startup,
+                        "Trigger an immediate sync run when the container starts",
+                    ),
+                    _bool_item(
+                        "DRY_RUN",
+                        "Dry-Run Mode",
+                        self.dry_run,
+                        defaults.dry_run,
+                        "Simulate imports without modifying /photos, Drive, or sync.db",
+                    ),
+                    _bool_item(
+                        "DELETE_FROM_DRIVE",
+                        "Delete Processed Drive Exports",
+                        self.delete_from_drive,
+                        defaults.delete_from_drive,
+                        "Delete completed Takeout zips from Google Drive after error-free import",
+                    ),
+                    _val_item(
+                        "DRIVE_SETTLE_SECONDS",
+                        "Drive Settle Window",
+                        f"{self.drive_settle_seconds}s",
+                        f"{defaults.drive_settle_seconds}s",
+                        self.drive_settle_seconds != defaults.drive_settle_seconds,
+                        "Wait time after last Drive modification before downloading a batch",
+                    ),
+                ],
+            },
+            {
+                "id": "dedupe_edits",
+                "title": "Deduplication, Edits & Naming",
+                "icon": "mdi-compare",
+                "items": [
+                    _bool_item(
+                        "ENABLE_PHASH_DEDUPE",
+                        "Perceptual Hash Deduplication",
+                        self.enable_phash_dedupe,
+                        defaults.enable_phash_dedupe,
+                        "Detect visually similar duplicates using 64-bit perceptual hashing",
+                    ),
+                    _val_item(
+                        "PHASH_THRESHOLD",
+                        "Max pHash Distance",
+                        str(self.phash_threshold),
+                        str(defaults.phash_threshold),
+                        self.phash_threshold != defaults.phash_threshold,
+                        "Maximum perceptual hash bit difference (0–64) treated as a duplicate",
+                    ),
+                    _val_item(
+                        "PHASH_WINDOW_HOURS",
+                        "pHash Time Window",
+                        f"±{self.phash_window_hours}h",
+                        f"±{defaults.phash_window_hours}h",
+                        self.phash_window_hours != defaults.phash_window_hours,
+                        "Capture-time window for comparing perceptual hashes",
+                    ),
+                    _val_item(
+                        "EDIT_POLICY",
+                        "Google Photos Edit Policy",
+                        self.edit_policy,
+                        defaults.edit_policy,
+                        self.edit_policy != defaults.edit_policy,
+                        "How edited variants and superseded originals are handled",
+                    ),
+                    _bool_item(
+                        "SKIP_TRASHED",
+                        "Skip Trashed Media",
+                        self.skip_trashed,
+                        defaults.skip_trashed,
+                        "Skip Google Photos items marked trashed in Takeout metadata",
+                    ),
+                    _bool_item(
+                        "PURGE_TRASHED_FROM_LIBRARY",
+                        "Purge Trashed from Library",
+                        self.purge_trashed_from_library,
+                        defaults.purge_trashed_from_library,
+                        "Remove previously imported copies if later marked trashed in Takeout",
+                    ),
+                    _val_item(
+                        "RENAME_PATTERN",
+                        "Filename Pattern",
+                        self.rename_pattern,
+                        defaults.rename_pattern,
+                        self.rename_pattern != defaults.rename_pattern,
+                        "Template used when organizing imported media into /photos/YYYY/MM/",
+                    ),
+                ],
+            },
+            {
+                "id": "oauth_auth",
+                "title": "Google OAuth & Access Control",
+                "icon": "mdi-shield-lock-outline",
+                "items": [
+                    _val_item(
+                        "BASE_URL",
+                        "Public Base URL",
+                        self.base_url,
+                        defaults.base_url,
+                        self.base_url != defaults.base_url,
+                        "External URL used to construct OAuth and OIDC callback URLs",
+                    ),
+                    _val_item(
+                        "GOOGLE_DRIVE_SCOPE",
+                        "Google Drive OAuth Scope",
+                        self.google_drive_scope,
+                        defaults.google_drive_scope,
+                        self.google_drive_scope != defaults.google_drive_scope,
+                        "OAuth scope requested when connecting Google accounts",
+                    ),
+                    _val_item(
+                        "GOOGLE_CLIENT_ID",
+                        "Google Client ID",
+                        self.google_client_id or "Not set",
+                        "Not set",
+                        bool(self.google_client_id),
+                        "Google Cloud OAuth 2.0 Web Application Client ID",
+                    ),
+                    _secret_item(
+                        "GOOGLE_CLIENT_SECRET",
+                        "Google Client Secret",
+                        bool(self.google_client_secret),
+                        "Not set",
+                        "OAuth 2.0 Client Secret (never exposed via API)",
+                    ),
+                    _val_item(
+                        "AUTH_ALLOWED_EMAILS",
+                        "Web UI Allowed Emails",
+                        ", ".join(self.auth_allowed_emails)
+                        if self.auth_allowed_emails
+                        else "Disabled (open access)",
+                        "Disabled (open access)",
+                        len(self.auth_allowed_emails) > 0,
+                        "Comma-separated Google emails permitted to sign in to the Web UI",
+                        value_type="text",
+                    ),
+                    _secret_item(
+                        "AUTH_SESSION_SECRET",
+                        "Session Signing Secret",
+                        bool(self.auth_session_secret),
+                        "Auto-generated",
+                        "HMAC key for Web UI login cookies (never exposed via API)",
+                    ),
+                    _val_item(
+                        "AUTH_SESSION_TTL_HOURS",
+                        "Session Lifetime",
+                        f"{self.auth_session_ttl_hours}h",
+                        f"{defaults.auth_session_ttl_hours}h",
+                        self.auth_session_ttl_hours != defaults.auth_session_ttl_hours,
+                        "How long signed-in Web UI sessions remain valid",
+                    ),
+                ],
+            },
+            {
+                "id": "storage_runtime",
+                "title": "Storage, Runtime & Logging",
+                "icon": "mdi-server-outline",
+                "items": [
+                    _val_item(
+                        "PHOTOS_DIR",
+                        "Photos Library Path",
+                        str(self.photos_dir),
+                        str(defaults.photos_dir),
+                        self.photos_dir != defaults.photos_dir,
+                        "Destination directory for deduplicated chronological media",
+                    ),
+                    _val_item(
+                        "DUPES_REVIEW_DIR",
+                        "Dupes Quarantine Path",
+                        str(self.dupes_review_dir),
+                        str(defaults.dupes_review_dir),
+                        self.dupes_review_dir != defaults.dupes_review_dir,
+                        "Quarantine directory for lower-resolution visual duplicates",
+                    ),
+                    _val_item(
+                        "DATA_DIR",
+                        "App Data Path",
+                        str(self.data_dir),
+                        str(defaults.data_dir),
+                        self.data_dir != defaults.data_dir,
+                        "Directory storing SQLite state (sync.db) and per-run logs",
+                    ),
+                    _val_item(
+                        "STAGING_DIR",
+                        "Staging Path",
+                        str(self.staging_dir),
+                        str(defaults.staging_dir),
+                        self.staging_dir != defaults.staging_dir,
+                        "Temporary workspace for downloaded zips and extraction",
+                    ),
+                    _val_item(
+                        "DISK_SPACE_MULTIPLIER",
+                        "Disk Space Safety Multiplier",
+                        f"{self.disk_space_multiplier:g}×",
+                        f"{defaults.disk_space_multiplier:g}×",
+                        self.disk_space_multiplier != defaults.disk_space_multiplier,
+                        "Required free staging space multiplier before extracting zips",
+                    ),
+                    _val_item(
+                        "PUID",
+                        "File Owner UID",
+                        str(self.puid) if self.puid is not None else "Unset",
+                        "Unset",
+                        self.puid is not None,
+                        "Numeric user ID applied to imported files and sync.db",
+                    ),
+                    _val_item(
+                        "PGID",
+                        "File Owner GID",
+                        str(self.pgid) if self.pgid is not None else "Unset",
+                        "Unset",
+                        self.pgid is not None,
+                        "Numeric group ID applied to imported files and sync.db",
+                    ),
+                    _val_item(
+                        "WEB_HOST",
+                        "Web Server Bind Host",
+                        self.web_host,
+                        defaults.web_host,
+                        self.web_host != defaults.web_host,
+                        "Network interface bound by the FastAPI Web UI server",
+                    ),
+                    _val_item(
+                        "WEB_PORT",
+                        "Web Server Port",
+                        str(self.web_port),
+                        str(defaults.web_port),
+                        self.web_port != defaults.web_port,
+                        "TCP port listened on inside the container",
+                    ),
+                    _val_item(
+                        "LOG_LEVEL",
+                        "Log Level",
+                        self.log_level,
+                        defaults.log_level,
+                        self.log_level != defaults.log_level,
+                        "Minimum severity emitted to container stdout and run logs",
+                    ),
+                    _val_item(
+                        "RUN_LOG_RETENTION_DAYS",
+                        "Run Log Retention",
+                        f"{self.run_log_retention_days} days"
+                        if self.run_log_retention_days > 0
+                        else "0 (disabled)",
+                        f"{defaults.run_log_retention_days} days",
+                        self.run_log_retention_days != defaults.run_log_retention_days,
+                        "Days to retain per-run log files in /data/logs/ (0 disables pruning)",
+                    ),
+                ],
+            },
+        ]
+
 
 def load_app_config(env: Optional[Mapping[str, str]] = None) -> AppConfig:
     """Build AppConfig from environment variables (defaults to os.environ)."""

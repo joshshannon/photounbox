@@ -76,6 +76,30 @@ export interface AppConfigSummary {
   tz: string
 }
 
+export interface ConfigItem {
+  env: string
+  label: string
+  value: string
+  default_value: string
+  is_custom: boolean
+  value_type: 'boolean' | 'secret' | 'code' | 'text' | string
+  bool_value: boolean | null
+  description: string
+}
+
+export interface ConfigSection {
+  id: string
+  title: string
+  icon: string
+  items: ConfigItem[]
+}
+
+export interface PublicConfigResponse {
+  version: string
+  oauth_redirect_uri: string
+  sections: ConfigSection[]
+}
+
 export interface StatusResponse {
   version: string
   running: boolean
@@ -239,6 +263,10 @@ export const api = {
 
   getStatus(logLines = 150): Promise<StatusResponse> {
     return request<StatusResponse>(`/api/status?log_lines=${logLines}`)
+  },
+
+  getConfig(): Promise<PublicConfigResponse> {
+    return request<PublicConfigResponse>('/api/config')
   },
 
   getAccounts(): Promise<{ accounts: AccountItem[] }> {

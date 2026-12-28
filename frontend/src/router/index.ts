@@ -3,6 +3,7 @@ import DashboardPage from '../pages/DashboardPage.vue'
 import AccountsPage from '../pages/AccountsPage.vue'
 import RunsPage from '../pages/RunsPage.vue'
 import DupesPage from '../pages/DupesPage.vue'
+import ConfigPage from '../pages/ConfigPage.vue'
 
 export const router = createRouter({
   history: createWebHistory(),
@@ -25,6 +26,7 @@ export const router = createRouter({
     },
     { path: '/runs', name: 'runs', component: RunsPage, meta: { title: 'Runs & Logs' } },
     { path: '/dupes', name: 'dupes', component: DupesPage, meta: { title: 'Dupes Review' } },
+    { path: '/config', name: 'config', component: ConfigPage, meta: { title: 'Config' } },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
 })

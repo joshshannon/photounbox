@@ -796,6 +796,66 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await expect(page.getByTestId('close-lightbox-btn')).toBeHidden()
   })
 
+  test('renders read-only System Config page with Default/Custom badges on desktop and mobile', async ({
+    page,
+  }) => {
+    await page.goto('/config')
+    await expect(page).toHaveTitle('PhotoUnbox - Config')
+    await expect(page.getByTestId('config-readonly-banner')).toBeVisible()
+    await expect(page.getByTestId('config-section-schedule_sync')).toBeVisible()
+    await expect(page.getByTestId('config-section-dedupe_edits')).toBeVisible()
+    await expect(page.getByTestId('config-section-oauth_auth')).toBeVisible()
+    await expect(page.getByTestId('config-section-storage_runtime')).toBeVisible()
+
+    // Seeded dev container overrides TZ=America/New_York and DRY_RUN=true while keeping SCHEDULE_CRON default
+    await expect(page.getByTestId('config-badge-TZ')).toContainText('Custom')
+    await expect(page.getByTestId('config-default-TZ')).toContainText('UTC')
+    await expect(page.getByTestId('config-badge-SCHEDULE_CRON')).toContainText('Default')
+    await expect(page.getByTestId('config-value-GOOGLE_CLIENT_SECRET')).toContainText('Configured')
+
+    await page.getByTestId('theme-switcher').click()
+    await page.getByTestId('theme-option-dark').click()
+    await page.waitForTimeout(250)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-23-config-desktop-dark.png'),
+      fullPage: true,
+    })
+
+    // Filter to Custom overrides only
+    await page.getByTestId('config-filter-custom').click()
+    await expect(page.getByTestId('config-row-TZ')).toBeVisible()
+    await expect(page.getByTestId('config-row-SCHEDULE_CRON')).toHaveCount(0)
+
+    // Switch back to All and search for EDIT_POLICY
+    await page.getByTestId('config-filter-all').click()
+    await page.getByTestId('config-search-input').locator('input').fill('EDIT_POLICY')
+    await expect(page.getByTestId('config-row-EDIT_POLICY')).toBeVisible()
+    await expect(page.getByTestId('config-row-TZ')).toHaveCount(0)
+    await page.getByTestId('config-search-input').locator('input').fill('')
+
+    // Verify clean mobile layout (390x844) with zero horizontal overflow or clipped alert contents
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.waitForTimeout(250)
+    const mobileConfigMetrics = await page.evaluate(() => {
+      const alert = document.querySelector('[data-testid="config-readonly-banner"]') as HTMLElement
+      const copyBtn = document.querySelector(
+        '[data-testid="config-copy-redirect-btn"]',
+      ) as HTMLElement
+      return {
+        pageOverflow: document.documentElement.scrollWidth > window.innerWidth,
+        alertOverflow: alert.scrollWidth > alert.clientWidth + 1,
+        copyRight: copyBtn.getBoundingClientRect().right,
+        alertRight: alert.getBoundingClientRect().right,
+      }
+    })
+    expect(mobileConfigMetrics.pageOverflow).toBe(false)
+    expect(mobileConfigMetrics.alertOverflow).toBe(false)
+    expect(mobileConfigMetrics.copyRight).toBeLessThanOrEqual(mobileConfigMetrics.alertRight + 1)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-24-config-mobile-dark.png'),
+    })
+  })
+
   test('renders Google OIDC Sign-In gate and top-bar user profile menu when auth is enabled', async ({
     page,
   }) => {

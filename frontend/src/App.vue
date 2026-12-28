@@ -203,44 +203,7 @@
 
         <template #append>
           <div class="px-3 pt-2 pb-4">
-            <v-card variant="tonal" rounded="lg" class="pa-3">
-              <div class="d-flex align-center ga-2 sys-config-header mb-2">
-                <v-icon icon="mdi-tune-variant" size="14" />
-                <span>System Config</span>
-              </div>
-              <v-divider class="mb-2" />
-
-              <div class="sys-config-row">
-                <span class="sys-config-label">Schedule</span>
-                <span class="sys-config-value mono-code">{{ status?.config.schedule_cron || '—' }}</span>
-              </div>
-              <div class="sys-config-row">
-                <span class="sys-config-label">Timezone</span>
-                <span class="sys-config-value">{{ status?.config.tz || 'UTC' }}</span>
-              </div>
-              <div class="sys-config-row">
-                <span class="sys-config-label">Drive Cleanup</span>
-                <v-chip
-                  size="x-small"
-                  :color="status?.config.delete_from_drive ? 'warning' : 'primary'"
-                  variant="tonal"
-                  class="font-weight-medium"
-                >
-                  {{ status?.config.delete_from_drive ? 'Delete On' : 'Keep' }}
-                </v-chip>
-              </div>
-              <div class="sys-config-row">
-                <span class="sys-config-label">pHash</span>
-                <span class="sys-config-value">
-                  {{
-                    status?.config.enable_phash_dedupe
-                      ? `≤ ${status.config.phash_threshold} (±${status.config.phash_window_hours}h)`
-                      : 'Off'
-                  }}
-                </span>
-              </div>
-            </v-card>
-            <div class="sidebar-version text-center mt-3">
+            <div class="sidebar-version text-center">
               PhotoUnbox v{{ status?.version || '0.2.0' }}
             </div>
           </div>
@@ -387,6 +350,14 @@ const navItems = computed(() => [
     icon: 'mdi-compare',
     badge: status.value?.library.quarantined ?? 0,
     badgeColor: 'warning',
+  },
+  {
+    name: 'config',
+    to: '/config',
+    label: 'Config',
+    icon: 'mdi-tune-variant',
+    badge: 0,
+    badgeColor: 'primary',
   },
 ])
 

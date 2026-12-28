@@ -1101,3 +1101,45 @@ def test_web_ui_live_run_progress_and_summary_overlay(app_config: AppConfig) -> 
         assert tracker.snapshot_summary()["new_imported"] == 11
     finally:
         coordinator._active_run = None
+
+
+def test_web_ui_public_config_endpoint_masks_secrets_and_marks_custom(app_config: AppConfig) -> None:
+    """Verify GET /api/config lists all env vars, flags overrides vs defaults, and never leaks secrets."""
+    app_config.google_client_id = "demo-id.apps.googleusercontent.com"
+    app_config.google_client_secret = "super-secret-oauth-value"
+    app_config.auth_session_secret = "super-secret-session-value"
+    app_config.tz = "America/New_York"
+    app_config.phash_threshold = 6
+
+    coordinator = SyncCoordinator(app_config)
+    app = create_web_app(app_config, coordinator)
+    client = TestClient(app)
+
+    resp = client.get("/api/config")
+    assert resp.status_code == 200
+    raw_body = resp.text
+    assert "super-secret-oauth-value" not in raw_body
+    assert "super-secret-session-value" not in raw_body
+
+    data = resp.json()
+    assert data["oauth_redirect_uri"] == app_config.oauth_redirect_uri
+    assert len(data["sections"]) == 4
+
+    by_env = {
+        item["env"]: item
+        for section in data["sections"]
+        for item in section["items"]
+    }
+    assert by_env["TZ"]["value"] == "America/New_York"
+    assert by_env["TZ"]["default_value"] == "UTC"
+    assert by_env["TZ"]["is_custom"] is True
+
+    assert by_env["PHASH_THRESHOLD"]["value"] == "6"
+    assert by_env["PHASH_THRESHOLD"]["default_value"] == "4"
+    assert by_env["PHASH_THRESHOLD"]["is_custom"] is True
+
+    assert by_env["SCHEDULE_CRON"]["is_custom"] is False
+    assert by_env["GOOGLE_CLIENT_SECRET"]["value"] == "Configured"
+    assert by_env["GOOGLE_CLIENT_SECRET"]["is_custom"] is True
+    assert by_env["AUTH_SESSION_SECRET"]["value"] == "Configured"
+    assert by_env["AUTH_SESSION_SECRET"]["is_custom"] is True
