@@ -308,6 +308,76 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     })
     await dismissBtn.click()
     await expect(snackbar).toBeHidden()
+
+    // Verify mobile top bar stays usable during an active run (no redundant Stop Run button, theme + avatar fit cleanly)
+    await page.route('**/api/auth/me', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          auth_enabled: true,
+          authenticated: true,
+          user: {
+            sub: 'sub-alice',
+            email: 'alice@example.com',
+            name: 'Alice Example',
+            picture: null,
+          },
+        }),
+      })
+    })
+    await page.route('**/api/status*', async (route) => {
+      const response = await route.fetch()
+      const json = await response.json()
+      json.running = true
+      json.active_run = {
+        run_id: 99,
+        trigger: 'manual',
+        dry_run: false,
+        local_only: false,
+        account_filter: null,
+        started_at: new Date().toISOString(),
+        cancelling: false,
+      }
+      await route.fulfill({ response, json })
+    })
+
+    await page.goto('/')
+    await expect(page.getByTestId('run-state-chip')).toContainText('Syncing')
+    await expect(page.getByTestId('header-stop-run-btn')).toHaveCount(0)
+    await expect(page.getByTestId('theme-switcher')).toBeVisible()
+    await expect(page.getByTestId('user-menu-btn')).toBeVisible()
+    await page.waitForTimeout(200)
+
+    const runningHeaderMetrics = await page.evaluate(() => {
+      const themeBtn = document.querySelector('[data-testid="theme-switcher"]') as HTMLElement
+      const userBtn = document.querySelector('[data-testid="user-menu-btn"]') as HTMLElement
+      const chip = document.querySelector('[data-testid="run-state-chip"]') as HTMLElement
+      return {
+        pageOverflow: document.documentElement.scrollWidth > window.innerWidth,
+        viewportWidth: window.innerWidth,
+        chipRight: chip.getBoundingClientRect().right,
+        themeLeft: themeBtn.getBoundingClientRect().left,
+        themeRight: themeBtn.getBoundingClientRect().right,
+        userRight: userBtn.getBoundingClientRect().right,
+      }
+    })
+    expect(runningHeaderMetrics.pageOverflow).toBe(false)
+    expect(runningHeaderMetrics.themeLeft).toBeGreaterThanOrEqual(
+      runningHeaderMetrics.chipRight - 1,
+    )
+    expect(runningHeaderMetrics.themeRight).toBeLessThanOrEqual(
+      runningHeaderMetrics.viewportWidth + 1,
+    )
+    expect(runningHeaderMetrics.userRight).toBeLessThanOrEqual(
+      runningHeaderMetrics.viewportWidth + 1,
+    )
+
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-19-running-topbar-mobile-dark.png'),
+    })
+    await page.unroute('**/api/status*')
+    await page.unroute('**/api/auth/me')
   })
 
   test('renders Dupes Review side-by-side HEIC/JPEG thumbnails and lightbox preview', async ({

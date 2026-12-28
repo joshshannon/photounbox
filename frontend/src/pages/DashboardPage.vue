@@ -8,7 +8,7 @@
           Unbox, merge &amp; deduplicate Google Photos Takeout archives
         </div>
       </div>
-      <div class="d-flex ga-2">
+      <div class="d-flex flex-wrap ga-2">
         <v-btn
           v-if="status?.running"
           variant="tonal"

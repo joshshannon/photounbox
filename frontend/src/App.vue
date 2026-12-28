@@ -24,7 +24,7 @@
 
         <router-link
           to="/"
-          class="app-brand-link d-flex align-center ga-2 ga-sm-3 text-decoration-none ml-1 flex-shrink-0"
+          class="app-brand-link d-flex align-center ga-2 ga-sm-3 text-decoration-none ml-0 ml-sm-1 flex-shrink-0"
         >
           <img
             src="/favicon.png"
@@ -41,11 +41,11 @@
 
         <v-chip
           v-if="status"
-          size="small"
+          :size="xs ? 'x-small' : 'small'"
           :color="status.running ? 'warning' : 'success'"
           variant="tonal"
           :prepend-icon="status.running ? 'mdi-sync' : 'mdi-check-circle-outline'"
-          class="ml-3 flex-shrink-0"
+          class="ml-1 ml-sm-3 flex-shrink-0"
           data-testid="run-state-chip"
         >
           {{ runBadgeLabel }}
@@ -53,20 +53,7 @@
 
         <v-spacer />
 
-        <div class="d-flex align-center ga-2 pr-3 flex-shrink-0">
-          <v-btn
-            v-if="status?.running"
-            variant="tonal"
-            color="error"
-            size="small"
-            prepend-icon="mdi-stop-circle-outline"
-            :loading="Boolean(status?.active_run?.cancelling)"
-            data-testid="header-stop-run-btn"
-            @click="cancelSync()"
-          >
-            {{ status?.active_run?.cancelling ? 'Stopping...' : 'Stop Run' }}
-          </v-btn>
-
+        <div class="d-flex align-center ga-1 ga-sm-2 pr-2 pr-sm-3 flex-shrink-0">
           <!-- Light / Dark / System Theme Switcher -->
           <v-menu>
             <template #activator="{ props }">
@@ -74,12 +61,15 @@
                 v-bind="props"
                 variant="tonal"
                 size="small"
-                :prepend-icon="themeIcon"
-                append-icon="mdi-chevron-down"
+                :icon="xs"
+                :density="xs ? 'comfortable' : 'default'"
+                :prepend-icon="xs ? undefined : themeIcon"
+                :append-icon="xs ? undefined : 'mdi-chevron-down'"
                 aria-label="Switch color theme"
                 data-testid="theme-switcher"
               >
-                <span class="d-none d-sm-inline">{{ themeLabel }}</span>
+                <v-icon v-if="xs" :icon="themeIcon" size="18" />
+                <span v-else>{{ themeLabel }}</span>
               </v-btn>
             </template>
             <v-list density="compact" nav rounded="lg" min-width="156">
@@ -335,7 +325,7 @@ const {
   checkAuth,
   signOut,
 } = useAuth()
-const { status, accounts, refreshAll, cancelSync, startPolling, stopPolling } = useAppState()
+const { status, accounts, refreshAll, startPolling, stopPolling } = useAppState()
 
 watch(
   () => authUser.value?.picture,
@@ -370,8 +360,9 @@ async function onSignOut(): Promise<void> {
 
 const runBadgeLabel = computed(() => {
   if (!status.value || !status.value.running) return 'Idle'
-  if (status.value.active_run?.cancelling) return 'Stopping...'
-  return status.value.active_run?.dry_run ? 'Dry-Run Running' : 'Sync Running'
+  if (status.value.active_run?.cancelling) return xs.value ? 'Stopping' : 'Stopping...'
+  if (status.value.active_run?.dry_run) return xs.value ? 'Dry-Run' : 'Dry-Run Running'
+  return xs.value ? 'Syncing' : 'Sync Running'
 })
 
 const needsReauthCount = computed(
