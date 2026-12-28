@@ -528,6 +528,7 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await page.getByTestId('theme-option-dark').click()
 
     // Filter by Max pHash Distance <= 1 and confirm button switches to Purge Filtered (1)
+    await expect(cards.first()).toContainText('pHash Distance:')
     await page.getByTestId('dupes-distance-select').click()
     await page.getByRole('option', { name: 'Very close (≤ 1)' }).click()
     await expect(page.getByTestId('purge-all-btn')).toContainText('Purge Filtered (1)')

@@ -421,7 +421,10 @@
                   variant="tonal"
                   prepend-icon="mdi-fingerprint"
                 >
-                  Hamming Distance: {{ dupes[vRow.index].hamming_distance }} / 64
+                  pHash Distance: {{ dupes[vRow.index].hamming_distance }} / 64
+                  <v-tooltip activator="parent" location="top">
+                    Perceptual hash difference (0 = identical; lower is closer)
+                  </v-tooltip>
                 </v-chip>
                 <v-chip
                   v-else-if="dupes[vRow.index].match_reason !== 'google_edit'"
@@ -430,7 +433,7 @@
                   variant="tonal"
                   prepend-icon="mdi-fingerprint"
                 >
-                  Hamming Distance: — / 64
+                  pHash Distance: — / 64
                 </v-chip>
                 <span>Captured: {{ formatDateTime(dupes[vRow.index].loser.capture_date) }}</span>
               </div>
@@ -1091,8 +1094,8 @@ const activeFilterSummary = computed(() => {
   if (dupesMaxDistance.value !== null) {
     parts.push(
       dupesMaxDistance.value === 0
-        ? 'Hamming Distance = 0 / 64'
-        : `Hamming Distance ≤ ${dupesMaxDistance.value} / 64`,
+        ? 'pHash Distance = 0 / 64'
+        : `pHash Distance ≤ ${dupesMaxDistance.value} / 64`,
     )
   }
   return parts.join(' and ')
