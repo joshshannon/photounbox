@@ -611,7 +611,7 @@
 
     <!-- Full-size Lightbox Preview Dialog with Instant Pair Toggle -->
     <v-dialog v-model="previewOpen" fullscreen>
-      <v-card color="black" rounded="0" class="d-flex flex-column" style="height: 100vh">
+      <v-card color="black" rounded="0" class="d-flex flex-column lightbox-card">
         <v-toolbar color="black" density="comfortable" class="px-2 border-b" style="border-color: rgba(255, 255, 255, 0.12) !important">
           <div class="d-flex align-center ga-2 min-w-0 flex-grow-1 overflow-hidden">
             <v-chip
@@ -674,15 +674,22 @@
           />
         </v-toolbar>
 
-        <div class="position-relative d-flex align-center justify-center flex-grow-1 overflow-hidden pa-3 pa-sm-6">
-          <!-- Side arrow buttons for effortless mouse/touch switching -->
+        <div
+          class="position-relative d-flex align-center justify-center flex-grow-1 overflow-hidden pa-3 pa-sm-6 lightbox-stage"
+          data-testid="lightbox-stage"
+          @touchstart.passive="onLightboxTouchStart"
+          @touchmove.passive="onLightboxTouchMove"
+          @touchend="onLightboxTouchEnd"
+          @touchcancel="resetLightboxTouch"
+        >
+          <!-- Side arrow buttons for desktop mouse switching -->
           <v-btn
             v-if="canTogglePreview"
             icon="mdi-chevron-left"
             color="white"
             variant="tonal"
             size="large"
-            class="position-absolute lightbox-nav-btn lightbox-nav-left"
+            class="position-absolute d-none d-sm-flex lightbox-nav-btn lightbox-nav-left"
             aria-label="Switch photo"
             data-testid="lightbox-prev-btn"
             @click="togglePreviewSide"
@@ -712,7 +719,7 @@
             color="white"
             variant="tonal"
             size="large"
-            class="position-absolute lightbox-nav-btn lightbox-nav-right"
+            class="position-absolute d-none d-sm-flex lightbox-nav-btn lightbox-nav-right"
             aria-label="Switch photo"
             data-testid="lightbox-next-btn"
             @click="togglePreviewSide"
@@ -1156,6 +1163,57 @@ function handleLightboxKeydown(e: KeyboardEvent): void {
   if (!previewOpen.value || !canTogglePreview.value) return
   if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === ' ') {
     e.preventDefault()
+    togglePreviewSide()
+  }
+}
+
+const LIGHTBOX_SWIPE_MIN_PX = 48
+let lightboxTouchActive = false
+let lightboxTouchStartX = 0
+let lightboxTouchStartY = 0
+let lightboxTouchLastX = 0
+let lightboxTouchLastY = 0
+
+function resetLightboxTouch(): void {
+  lightboxTouchActive = false
+}
+
+function onLightboxTouchStart(e: TouchEvent): void {
+  if (!canTogglePreview.value || e.touches.length !== 1) {
+    lightboxTouchActive = false
+    return
+  }
+  const touch = e.touches[0]
+  lightboxTouchActive = true
+  lightboxTouchStartX = touch.clientX
+  lightboxTouchStartY = touch.clientY
+  lightboxTouchLastX = touch.clientX
+  lightboxTouchLastY = touch.clientY
+}
+
+function onLightboxTouchMove(e: TouchEvent): void {
+  if (!lightboxTouchActive) return
+  if (e.touches.length !== 1) {
+    lightboxTouchActive = false
+    return
+  }
+  const touch = e.touches[0]
+  lightboxTouchLastX = touch.clientX
+  lightboxTouchLastY = touch.clientY
+}
+
+function onLightboxTouchEnd(e: TouchEvent): void {
+  if (!lightboxTouchActive) return
+  lightboxTouchActive = false
+  if (!canTogglePreview.value || e.touches.length > 0) return
+
+  const endTouch = e.changedTouches[0]
+  const endX = endTouch ? endTouch.clientX : lightboxTouchLastX
+  const endY = endTouch ? endTouch.clientY : lightboxTouchLastY
+  const deltaX = endX - lightboxTouchStartX
+  const deltaY = endY - lightboxTouchStartY
+
+  if (Math.abs(deltaX) >= LIGHTBOX_SWIPE_MIN_PX && Math.abs(deltaX) > Math.abs(deltaY) * 1.3) {
     togglePreviewSide()
   }
 }

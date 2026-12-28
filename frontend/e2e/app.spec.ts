@@ -612,6 +612,58 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     })
     await page.getByTestId('close-purge-all-icon-btn').click()
     await expect(mobileConfirmDialog).toBeHidden()
+
+    // Verify mobile lightbox supports horizontal touch swipe to switch between Kept Winner and Quarantined
+    await page.locator('[data-testid^="dupe-winner-img-"]').first().scrollIntoViewIfNeeded()
+    await page.locator('[data-testid^="dupe-winner-img-"]').first().click()
+    await expect(page.getByTestId('lightbox-side-badge')).toContainText('Kept Winner')
+    await expect(page.getByTestId('lightbox-prev-btn')).toBeHidden()
+
+    const swipeLightbox = async (startX: number, startY: number, endX: number, endY: number) => {
+      await page.getByTestId('lightbox-stage').evaluate(
+        (el, coords) => {
+          const mkTouch = (x: number, y: number) =>
+            new Touch({ identifier: 1, target: el, clientX: x, clientY: y })
+          el.dispatchEvent(
+            new TouchEvent('touchstart', {
+              bubbles: true,
+              touches: [mkTouch(coords.startX, coords.startY)],
+              changedTouches: [mkTouch(coords.startX, coords.startY)],
+            }),
+          )
+          el.dispatchEvent(
+            new TouchEvent('touchmove', {
+              bubbles: true,
+              touches: [mkTouch(coords.endX, coords.endY)],
+              changedTouches: [mkTouch(coords.endX, coords.endY)],
+            }),
+          )
+          el.dispatchEvent(
+            new TouchEvent('touchend', {
+              bubbles: true,
+              touches: [],
+              changedTouches: [mkTouch(coords.endX, coords.endY)],
+            }),
+          )
+        },
+        { startX, startY, endX, endY },
+      )
+    }
+
+    // Horizontal swipe left toggles Kept Winner -> Quarantined
+    await swipeLightbox(280, 400, 120, 405)
+    await expect(page.getByTestId('lightbox-side-badge')).toContainText('Quarantined')
+
+    // Vertical drag does NOT switch photos
+    await swipeLightbox(200, 300, 210, 500)
+    await expect(page.getByTestId('lightbox-side-badge')).toContainText('Quarantined')
+
+    // Horizontal swipe right toggles Quarantined -> Kept Winner
+    await swipeLightbox(120, 400, 280, 395)
+    await expect(page.getByTestId('lightbox-side-badge')).toContainText('Kept Winner')
+
+    await page.getByTestId('close-lightbox-btn').click()
+    await expect(page.getByTestId('close-lightbox-btn')).toBeHidden()
   })
 
   test('renders Google OIDC Sign-In gate and top-bar user profile menu when auth is enabled', async ({
