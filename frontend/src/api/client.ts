@@ -149,30 +149,6 @@ export interface DupePairItem {
   match_reason?: 'phash' | 'google_edit' | string
 }
 
-export interface ReconcileEditSampleAction {
-  action: string
-  account: string
-  winner_filename: string
-  loser_filename: string
-  loser_status: string
-}
-
-export interface EditReconcileSummary {
-  dry_run: boolean
-  edit_policy: EditPolicy | string
-  groups_matched: number
-  lineage_backfilled: number
-  edits_promoted_from_quarantine: number
-  photos_originals_removed: number
-  photos_originals_quarantined: number
-  dupes_originals_cleared: number
-  dupes_tagged_as_edit: number
-  metadata_rescued: number
-  errors: number
-  total_actions: number
-  sample_actions: ReconcileEditSampleAction[]
-}
-
 export type DupeSortOption = 'closest' | 'captured' | 'size'
 export type DupeSortOrder = 'asc' | 'desc'
 
@@ -380,13 +356,6 @@ export const api = {
         max_distance: filters?.max_distance ?? null,
         match_reason: filters?.match_reason ?? null,
       }),
-    })
-  },
-
-  reconcileEdits(dryRun: boolean): Promise<EditReconcileSummary> {
-    return request<EditReconcileSummary>('/api/library/reconcile-edits', {
-      method: 'POST',
-      body: JSON.stringify({ dry_run: dryRun }),
     })
   },
 }

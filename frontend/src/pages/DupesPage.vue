@@ -19,17 +19,6 @@
           </v-btn>
           <v-btn
             variant="tonal"
-            color="primary"
-            prepend-icon="mdi-auto-fix"
-            :loading="reconcilingPreview"
-            :disabled="purging || reconciling || Boolean(status?.running)"
-            data-testid="reconcile-edits-btn"
-            @click="openReconcileEdits"
-          >
-            Clean Up Edits
-          </v-btn>
-          <v-btn
-            variant="tonal"
             color="error"
             prepend-icon="mdi-delete-variant"
             :disabled="dupes.length === 0 || purging"
@@ -930,200 +919,6 @@
         </v-btn>
       </template>
     </AppDialog>
-
-    <!-- Retroactive Google Photos Edit Cleanup Preview & Confirm Dialog -->
-    <AppDialog
-      v-model="reconcileDialogOpen"
-      title="Clean Up Google Photos Edits"
-      :max-width="600"
-      scrollable
-      fullscreen-on-mobile
-      :close-label="reconcilePreview && reconcilePreview.total_actions > 0 ? 'Cancel' : 'Close'"
-      close-aria-label="Close edit cleanup dialog"
-      test-id="reconcile-edits-dialog"
-      header-test-id="reconcile-dialog-header"
-      close-icon-test-id="close-reconcile-edits-icon-btn"
-      close-button-test-id="close-reconcile-edits-footer-btn"
-      body-class="text-body-2 text-medium-emphasis"
-    >
-      <template #header-meta>
-        <v-chip
-          v-if="reconcilePreview"
-          size="x-small"
-          color="primary"
-          variant="tonal"
-          class="mono-code flex-shrink-0"
-          data-testid="reconcile-policy-chip"
-        >
-          EDIT_POLICY={{ reconcilePreview.edit_policy }}
-        </v-chip>
-      </template>
-
-      <template v-if="reconcilePreview">
-        <template v-if="reconcilePreview.edit_policy === 'keep_both'">
-          <v-alert type="info" variant="tonal" rounded="lg">
-            Your container is configured with <code class="mono-code">EDIT_POLICY=keep_both</code>,
-            so originals and edited variants are kept side-by-side. Set
-            <code class="mono-code">EDIT_POLICY=prefer_skip</code> (default) or
-            <code class="mono-code">prefer_quarantine</code> to clean up superseded originals.
-          </v-alert>
-        </template>
-
-        <template v-else-if="reconcilePreview.total_actions === 0">
-          <div class="d-flex align-center ga-3 py-2">
-            <v-icon icon="mdi-check-circle-outline" color="success" size="28" />
-            <div>
-              <div class="text-body-1 font-weight-medium text-high-emphasis">
-                Your library is already clean!
-              </div>
-              <div class="text-caption text-medium-emphasis">
-                No same-account Google Photos edits or Pixel Portrait pairs need cleanup.
-              </div>
-            </div>
-          </div>
-        </template>
-
-        <template v-else>
-          <p class="mt-0 mb-3">
-            Dry-run scan found <strong>{{ reconcilePreview.groups_matched.toLocaleString() }}</strong>
-            same-account edit {{ reconcilePreview.groups_matched === 1 ? 'pair' : 'pairs' }}
-            ready to clean up:
-          </p>
-          <div class="d-flex flex-column ga-2 mb-4" data-testid="reconcile-summary-list">
-            <div
-              v-if="reconcilePreview.edits_promoted_from_quarantine > 0"
-              class="d-flex align-start ga-2 text-body-2 text-high-emphasis"
-            >
-              <v-icon
-                icon="mdi-arrow-up-bold-circle-outline"
-                size="18"
-                class="mt-1 flex-shrink-0 text-medium-emphasis"
-              />
-              <span>
-                Promote <strong>{{ reconcilePreview.edits_promoted_from_quarantine.toLocaleString() }}</strong>
-                edit(s) from <code class="mono-code">/dupes_review/</code> into
-                <code class="mono-code">/photos/</code>
-              </span>
-            </div>
-            <div
-              v-if="reconcilePreview.photos_originals_removed > 0"
-              class="d-flex align-start ga-2 text-body-2 text-high-emphasis"
-            >
-              <v-icon
-                icon="mdi-delete-outline"
-                size="18"
-                class="mt-1 flex-shrink-0 text-medium-emphasis"
-              />
-              <span>
-                Remove <strong>{{ reconcilePreview.photos_originals_removed.toLocaleString() }}</strong>
-                superseded original(s) from <code class="mono-code">/photos/</code>
-              </span>
-            </div>
-            <div
-              v-if="reconcilePreview.photos_originals_quarantined > 0"
-              class="d-flex align-start ga-2 text-body-2 text-high-emphasis"
-            >
-              <v-icon
-                icon="mdi-folder-move-outline"
-                size="18"
-                class="mt-1 flex-shrink-0 text-medium-emphasis"
-              />
-              <span>
-                Move <strong>{{ reconcilePreview.photos_originals_quarantined.toLocaleString() }}</strong>
-                superseded original(s) from <code class="mono-code">/photos/</code> to
-                <code class="mono-code">/dupes_review/</code>
-              </span>
-            </div>
-            <div
-              v-if="reconcilePreview.dupes_originals_cleared > 0"
-              class="d-flex align-start ga-2 text-body-2 text-high-emphasis"
-            >
-              <v-icon
-                icon="mdi-broom"
-                size="18"
-                class="mt-1 flex-shrink-0 text-medium-emphasis"
-              />
-              <span>
-                Clear <strong>{{ reconcilePreview.dupes_originals_cleared.toLocaleString() }}</strong>
-                superseded original(s) from <code class="mono-code">/dupes_review/</code>
-              </span>
-            </div>
-            <div
-              v-if="reconcilePreview.dupes_tagged_as_edit > 0"
-              class="d-flex align-start ga-2 text-body-2 text-high-emphasis"
-            >
-              <v-icon
-                icon="mdi-tag-outline"
-                size="18"
-                class="mt-1 flex-shrink-0 text-medium-emphasis"
-              />
-              <span>
-                Tag <strong>{{ reconcilePreview.dupes_tagged_as_edit.toLocaleString() }}</strong>
-                quarantined pair(s) as Google Photos Edits
-              </span>
-            </div>
-            <div
-              v-if="reconcilePreview.metadata_rescued > 0"
-              class="d-flex align-start ga-2 text-body-2 text-high-emphasis"
-            >
-              <v-icon
-                icon="mdi-map-marker-check-outline"
-                size="18"
-                class="mt-1 flex-shrink-0 text-medium-emphasis"
-              />
-              <span>
-                Rescue missing GPS/captions into <strong>{{ reconcilePreview.metadata_rescued.toLocaleString() }}</strong>
-                winning edit(s)
-              </span>
-            </div>
-          </div>
-
-          <div v-if="reconcilePreview.sample_actions.length" class="mt-2">
-            <div class="text-caption font-weight-medium text-high-emphasis mb-1">
-              Sample changes ({{ reconcilePreview.sample_actions.length }} shown):
-            </div>
-            <div
-              class="rounded-lg border px-3 py-1 mono-code text-caption overflow-y-auto"
-              style="max-height: 240px"
-              data-testid="reconcile-samples-list"
-            >
-              <div
-                v-for="(sample, idx) in reconcilePreview.sample_actions"
-                :key="idx"
-                class="py-2"
-                :class="{ 'border-t': idx > 0 }"
-              >
-                <div class="text-success text-break">Keep {{ sample.winner_filename }}</div>
-                <div class="d-flex align-start ga-1 text-warning pl-2">
-                  <span class="flex-shrink-0">↳</span>
-                  <span class="text-break">{{ sample.loser_filename }}</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div class="text-caption mt-3">
-            Superseded originals keep their <code class="mono-code">raw_sha256</code> in
-            <code class="mono-code">/data/sync.db</code> so future full Takeout exports continue
-            skipping them automatically.
-          </div>
-        </template>
-      </template>
-
-      <template #actions>
-        <v-btn
-          v-if="reconcilePreview && reconcilePreview.total_actions > 0"
-          variant="flat"
-          color="primary"
-          prepend-icon="mdi-auto-fix"
-          :loading="reconciling"
-          data-testid="confirm-reconcile-edits-btn"
-          @click="confirmReconcileEdits"
-        >
-          Run Cleanup
-        </v-btn>
-      </template>
-    </AppDialog>
   </div>
 </template>
 
@@ -1139,7 +934,6 @@ import {
   type DupeMatchReasonFilter,
   type DupePairItem,
   type DupeSortOption,
-  type EditReconcileSummary,
   type MediaSummaryItem,
 } from '../api/client'
 import { useAppState } from '../composables/useAppState'
@@ -1201,10 +995,6 @@ const pendingActionPair = ref<DupePairItem | null>(null)
 const purgeLoadedDialogOpen = ref(false)
 const purgeAllDialogOpen = ref(false)
 const purging = ref(false)
-const reconcileDialogOpen = ref(false)
-const reconcilingPreview = ref(false)
-const reconciling = ref(false)
-const reconcilePreview = ref<EditReconcileSummary | null>(null)
 
 const sortOptions: { title: string; value: DupeSortOption }[] = [
   { title: 'Match closeness', value: 'closest' },
@@ -1342,36 +1132,6 @@ function resetFilters(): void {
   dupesAccountFilter.value = null
   dupesMaxDistance.value = null
   dupesMatchReason.value = null
-}
-
-async function openReconcileEdits(): Promise<void> {
-  reconcilingPreview.value = true
-  try {
-    reconcilePreview.value = await api.reconcileEdits(true)
-    reconcileDialogOpen.value = true
-  } catch (err) {
-    notify(err instanceof Error ? err.message : 'Failed to preview edit cleanup', 'error')
-  } finally {
-    reconcilingPreview.value = false
-  }
-}
-
-async function confirmReconcileEdits(): Promise<void> {
-  reconciling.value = true
-  try {
-    const res = await api.reconcileEdits(false)
-    reconcileDialogOpen.value = false
-    reconcilePreview.value = null
-    notify(
-      `Cleaned up ${res.groups_matched.toLocaleString()} Google Photos edit pair(s) (${res.total_actions.toLocaleString()} action(s))`,
-      'success',
-    )
-    await refreshDupes()
-  } catch (err) {
-    notify(err instanceof Error ? err.message : 'Failed to clean up Google Photos edits', 'error')
-  } finally {
-    reconciling.value = false
-  }
 }
 
 async function refreshDupes(): Promise<void> {
