@@ -924,22 +924,28 @@
     </v-dialog>
 
     <!-- Retroactive Google Photos Edit Cleanup Preview & Confirm Dialog -->
-    <v-dialog v-model="reconcileDialogOpen" max-width="580">
-      <v-card class="pa-2" data-testid="reconcile-edits-dialog">
-        <v-card-title class="d-flex align-center justify-space-between ga-2 text-h6">
-          <span>Clean Up Google Photos Edits</span>
+    <v-dialog v-model="reconcileDialogOpen" max-width="600" scrollable>
+      <v-card data-testid="reconcile-edits-dialog">
+        <v-card-title
+          class="d-flex flex-wrap align-center justify-space-between ga-2 px-5 pt-4 pb-2 text-h6"
+          data-testid="reconcile-dialog-header"
+        >
+          <span class="text-wrap">Clean Up Google Photos Edits</span>
           <v-chip
             v-if="reconcilePreview"
             size="x-small"
             color="primary"
             variant="tonal"
-            class="mono-code"
+            class="mono-code flex-shrink-0"
+            data-testid="reconcile-policy-chip"
           >
             EDIT_POLICY={{ reconcilePreview.edit_policy }}
           </v-chip>
         </v-card-title>
 
-        <v-card-text v-if="reconcilePreview" class="text-body-2 text-medium-emphasis">
+        <v-divider />
+
+        <v-card-text v-if="reconcilePreview" class="px-5 py-4 text-body-2 text-medium-emphasis">
           <template v-if="reconcilePreview.edit_policy === 'keep_both'">
             <v-alert type="info" variant="tonal" rounded="lg">
               Your container is configured with <code class="mono-code">EDIT_POLICY=keep_both</code>,
@@ -969,87 +975,115 @@
               same-account edit {{ reconcilePreview.groups_matched === 1 ? 'pair' : 'pairs' }}
               ready to clean up:
             </p>
-            <v-list density="compact" rounded="lg" class="bg-transparent pa-0 mb-3">
-              <v-list-item
+            <div class="d-flex flex-column ga-2 mb-4" data-testid="reconcile-summary-list">
+              <div
                 v-if="reconcilePreview.edits_promoted_from_quarantine > 0"
-                prepend-icon="mdi-arrow-up-bold-circle-outline"
-                class="px-2"
+                class="d-flex align-start ga-2 text-body-2 text-high-emphasis"
               >
-                <v-list-item-title class="text-body-2">
-                  Promote <strong>{{ reconcilePreview.edits_promoted_from_quarantine }}</strong>
+                <v-icon
+                  icon="mdi-arrow-up-bold-circle-outline"
+                  size="18"
+                  class="mt-1 flex-shrink-0 text-medium-emphasis"
+                />
+                <span>
+                  Promote <strong>{{ reconcilePreview.edits_promoted_from_quarantine.toLocaleString() }}</strong>
                   edit(s) from <code class="mono-code">/dupes_review/</code> into
                   <code class="mono-code">/photos/</code>
-                </v-list-item-title>
-              </v-list-item>
-              <v-list-item
+                </span>
+              </div>
+              <div
                 v-if="reconcilePreview.photos_originals_removed > 0"
-                prepend-icon="mdi-delete-outline"
-                class="px-2"
+                class="d-flex align-start ga-2 text-body-2 text-high-emphasis"
               >
-                <v-list-item-title class="text-body-2">
-                  Remove <strong>{{ reconcilePreview.photos_originals_removed }}</strong>
+                <v-icon
+                  icon="mdi-delete-outline"
+                  size="18"
+                  class="mt-1 flex-shrink-0 text-medium-emphasis"
+                />
+                <span>
+                  Remove <strong>{{ reconcilePreview.photos_originals_removed.toLocaleString() }}</strong>
                   superseded original(s) from <code class="mono-code">/photos/</code>
-                </v-list-item-title>
-              </v-list-item>
-              <v-list-item
+                </span>
+              </div>
+              <div
                 v-if="reconcilePreview.photos_originals_quarantined > 0"
-                prepend-icon="mdi-folder-move-outline"
-                class="px-2"
+                class="d-flex align-start ga-2 text-body-2 text-high-emphasis"
               >
-                <v-list-item-title class="text-body-2">
-                  Move <strong>{{ reconcilePreview.photos_originals_quarantined }}</strong>
+                <v-icon
+                  icon="mdi-folder-move-outline"
+                  size="18"
+                  class="mt-1 flex-shrink-0 text-medium-emphasis"
+                />
+                <span>
+                  Move <strong>{{ reconcilePreview.photos_originals_quarantined.toLocaleString() }}</strong>
                   superseded original(s) from <code class="mono-code">/photos/</code> to
                   <code class="mono-code">/dupes_review/</code>
-                </v-list-item-title>
-              </v-list-item>
-              <v-list-item
+                </span>
+              </div>
+              <div
                 v-if="reconcilePreview.dupes_originals_cleared > 0"
-                prepend-icon="mdi-broom"
-                class="px-2"
+                class="d-flex align-start ga-2 text-body-2 text-high-emphasis"
               >
-                <v-list-item-title class="text-body-2">
-                  Clear <strong>{{ reconcilePreview.dupes_originals_cleared }}</strong>
+                <v-icon
+                  icon="mdi-broom"
+                  size="18"
+                  class="mt-1 flex-shrink-0 text-medium-emphasis"
+                />
+                <span>
+                  Clear <strong>{{ reconcilePreview.dupes_originals_cleared.toLocaleString() }}</strong>
                   superseded original(s) from <code class="mono-code">/dupes_review/</code>
-                </v-list-item-title>
-              </v-list-item>
-              <v-list-item
+                </span>
+              </div>
+              <div
                 v-if="reconcilePreview.dupes_tagged_as_edit > 0"
-                prepend-icon="mdi-tag-outline"
-                class="px-2"
+                class="d-flex align-start ga-2 text-body-2 text-high-emphasis"
               >
-                <v-list-item-title class="text-body-2">
-                  Tag <strong>{{ reconcilePreview.dupes_tagged_as_edit }}</strong>
+                <v-icon
+                  icon="mdi-tag-outline"
+                  size="18"
+                  class="mt-1 flex-shrink-0 text-medium-emphasis"
+                />
+                <span>
+                  Tag <strong>{{ reconcilePreview.dupes_tagged_as_edit.toLocaleString() }}</strong>
                   quarantined pair(s) as Google Photos Edits
-                </v-list-item-title>
-              </v-list-item>
-              <v-list-item
+                </span>
+              </div>
+              <div
                 v-if="reconcilePreview.metadata_rescued > 0"
-                prepend-icon="mdi-map-marker-check-outline"
-                class="px-2"
+                class="d-flex align-start ga-2 text-body-2 text-high-emphasis"
               >
-                <v-list-item-title class="text-body-2">
-                  Rescue missing GPS/captions into <strong>{{ reconcilePreview.metadata_rescued }}</strong>
+                <v-icon
+                  icon="mdi-map-marker-check-outline"
+                  size="18"
+                  class="mt-1 flex-shrink-0 text-medium-emphasis"
+                />
+                <span>
+                  Rescue missing GPS/captions into <strong>{{ reconcilePreview.metadata_rescued.toLocaleString() }}</strong>
                   winning edit(s)
-                </v-list-item-title>
-              </v-list-item>
-            </v-list>
+                </span>
+              </div>
+            </div>
 
             <div v-if="reconcilePreview.sample_actions.length" class="mt-2">
               <div class="text-caption font-weight-medium text-high-emphasis mb-1">
                 Sample changes ({{ reconcilePreview.sample_actions.length }} shown):
               </div>
               <div
-                class="rounded-lg border pa-2 mono-code text-caption overflow-y-auto"
-                style="max-height: 180px"
+                class="rounded-lg border px-3 py-1 mono-code text-caption overflow-y-auto"
+                style="max-height: 210px"
+                data-testid="reconcile-samples-list"
               >
                 <div
                   v-for="(sample, idx) in reconcilePreview.sample_actions"
                   :key="idx"
-                  class="py-1 text-truncate"
+                  class="py-2"
+                  :class="{ 'border-t': idx > 0 }"
                 >
-                  <span class="text-success">Keep {{ sample.winner_filename }}</span>
-                  <span class="mx-1 text-medium-emphasis">←</span>
-                  <span class="text-warning">{{ sample.loser_filename }}</span>
+                  <div class="text-success text-break">Keep {{ sample.winner_filename }}</div>
+                  <div class="d-flex align-start ga-1 text-warning pl-2">
+                    <span class="flex-shrink-0">↳</span>
+                    <span class="text-break">{{ sample.loser_filename }}</span>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1062,7 +1096,9 @@
           </template>
         </v-card-text>
 
-        <v-card-actions>
+        <v-divider />
+
+        <v-card-actions class="px-5 py-3">
           <v-spacer />
           <v-btn variant="text" @click="reconcileDialogOpen = false">
             {{ reconcilePreview && reconcilePreview.total_actions > 0 ? 'Cancel' : 'Close' }}

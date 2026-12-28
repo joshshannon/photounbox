@@ -410,6 +410,78 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
         return b0 && b1 ? b1.y >= b0.y + b0.height : false
       })
       .toBe(true)
+
+    // Verify Clean Up Edits dialog wraps cleanly on mobile (390x844) with zero clipped chips or truncated lines
+    await page.route('**/api/library/reconcile-edits', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          dry_run: true,
+          edit_policy: 'prefer_skip',
+          groups_matched: 1585,
+          lineage_backfilled: 120,
+          edits_promoted_from_quarantine: 58,
+          photos_originals_removed: 1366,
+          photos_originals_quarantined: 0,
+          dupes_originals_cleared: 398,
+          dupes_tagged_as_edit: 0,
+          metadata_rescued: 42,
+          errors: 0,
+          total_actions: 1822,
+          sample_actions: [
+            {
+              action: 'remove_duplicate_original_from_photos',
+              account: 'alice',
+              winner_filename: 'PXL_20220513_232128071~2.jpg',
+              loser_filename: 'PXL_20220513_232128071.jpg',
+              loser_status: 'active',
+            },
+            {
+              action: 'remove_duplicate_original_from_photos',
+              account: 'alice',
+              winner_filename: 'PXL_20240704_180000000.PORTRAIT.jpg',
+              loser_filename: 'PXL_20240704_180000000.PORTRAIT.ORIGINAL.jpg',
+              loser_status: 'active',
+            },
+          ],
+        }),
+      })
+    })
+    await page.getByTestId('theme-switcher').click()
+    await page.getByTestId('theme-option-dark').click()
+    await page.getByTestId('reconcile-edits-btn').click()
+    const mobileReconcileDialog = page.getByTestId('reconcile-edits-dialog')
+    await expect(mobileReconcileDialog).toBeVisible()
+    await expect(page.getByTestId('reconcile-summary-list')).toContainText('1,366')
+    await expect(page.getByTestId('reconcile-summary-list')).toContainText('42')
+    await expect(page.getByTestId('reconcile-samples-list')).toContainText(
+      'PXL_20240704_180000000.PORTRAIT.ORIGINAL.jpg',
+    )
+    await page.waitForTimeout(250)
+
+    const mobileDialogMetrics = await page.evaluate(() => {
+      const card = document.querySelector('[data-testid="reconcile-edits-dialog"]') as HTMLElement
+      const chip = document.querySelector('[data-testid="reconcile-policy-chip"]') as HTMLElement
+      const cardRect = card.getBoundingClientRect()
+      const chipRect = chip.getBoundingClientRect()
+      return {
+        pageOverflow: document.documentElement.scrollWidth > window.innerWidth,
+        cardOverflow: card.scrollWidth > card.clientWidth + 1,
+        chipRight: chipRect.right,
+        cardRight: cardRect.right,
+      }
+    })
+    expect(mobileDialogMetrics.pageOverflow).toBe(false)
+    expect(mobileDialogMetrics.cardOverflow).toBe(false)
+    expect(mobileDialogMetrics.chipRight).toBeLessThanOrEqual(mobileDialogMetrics.cardRight + 1)
+
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-14-reconcile-dialog-mobile-dark.png'),
+    })
+    await mobileReconcileDialog.getByRole('button', { name: 'Cancel' }).click()
+    await expect(mobileReconcileDialog).toBeHidden()
+    await page.unroute('**/api/library/reconcile-edits')
   })
 
   test('renders Google OIDC Sign-In gate and top-bar user profile menu when auth is enabled', async ({
