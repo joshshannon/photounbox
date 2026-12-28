@@ -168,7 +168,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
 
     def _scheduled_backup() -> None:
-        coordinator.run_db_backup()
+        coordinator.run_db_backup(notify_on_failure=True)
 
     start_backup_scheduler_thread(
         config,

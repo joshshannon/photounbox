@@ -19,6 +19,9 @@ services:
       # AUTH_ALLOWED_EMAILS: "${AUTH_ALLOWED_EMAILS:-}"
       # AUTH_SESSION_TTL_HOURS: "${AUTH_SESSION_TTL_HOURS:-168}"
 
+      # Optional Ntfy push notifications (combined server URL + topic; leave empty to disable)
+      # NTFY_URL: "${NTFY_URL:-http://ntfy/photounbox}"
+
       # Sync schedule & safety guardrails
       SCHEDULE_CRON: "${SCHEDULE_CRON:-0 3 * * *}"
       BACKUP_CRON: "${BACKUP_CRON:-0 2 * * *}"

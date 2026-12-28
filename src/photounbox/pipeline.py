@@ -32,6 +32,7 @@ from .extractor import (
     is_phash_eligible_image,
 )
 from .logging_utils import BatchSummary, RunProgressTracker, RunSummary
+from .notifier import NtfyNotifier
 from .organizer import (
     apply_ownership,
     atomic_move_file,
@@ -88,12 +89,18 @@ class SyncPipeline:
         exiftool: Optional[ExifToolWrapper] = None,
         cancel_event: Optional[threading.Event] = None,
         progress: Optional[RunProgressTracker] = None,
+        notifier: Optional[NtfyNotifier] = None,
+        trigger: str = "manual",
+        run_id: Optional[int] = None,
     ) -> None:
         self.config = config
         self.drive_fetcher = drive_fetcher or GoogleDriveFetcher(config)
         self.exiftool = exiftool or ExifToolWrapper()
         self.cancel_event = cancel_event
         self.progress = progress
+        self.notifier = notifier
+        self.trigger = trigger
+        self.run_id = run_id
         self.tz: ZoneInfo = config.get_zoneinfo()
 
     def _check_cancelled(self) -> None:
@@ -131,6 +138,8 @@ class SyncPipeline:
         reserved_photo_paths: set[Path] = set()
         reserved_quarantine_paths: set[Path] = set()
         processed_drive_keys: set[tuple[str, str]] = set()
+        notified_scheduled_start = False
+        is_scheduled_trigger = (self.trigger or "").strip().lower() not in {"manual", "cli"}
 
         try:
             # 1. Process configured Google Drive accounts from SQLite (with per-account failure isolation)
@@ -156,6 +165,11 @@ class SyncPipeline:
                         if account.id is not None:
                             db.update_account_status(
                                 account.id, status="needs_reauth", last_error=str(exc)
+                            )
+                        if self.notifier is not None:
+                            self.notifier.notify_account_needs_reauth(
+                                account_name=account.name,
+                                error_message=str(exc),
                             )
                         acc_summary.errors += 1
                         acc_summary.failed_reason = str(exc)
@@ -190,6 +204,27 @@ class SyncPipeline:
                             )
                             continue
                         pending_batches.append(batch)
+
+                    if (
+                        pending_batches
+                        and is_scheduled_trigger
+                        and not notified_scheduled_start
+                        and self.notifier is not None
+                    ):
+                        total_bytes = sum(
+                            max(0, rf.size)
+                            for b in pending_batches
+                            for rf in b.remote_files
+                        )
+                        self.notifier.notify_sync_started(
+                            run_id=self.run_id,
+                            trigger=self.trigger,
+                            dry_run=self.config.dry_run,
+                            account=account.name,
+                            batch_count=len(pending_batches),
+                            total_bytes=total_bytes,
+                        )
+                        notified_scheduled_start = True
 
                     for batch_idx, batch in enumerate(pending_batches, 1):
                         self._check_cancelled()
@@ -235,6 +270,34 @@ class SyncPipeline:
                 account_filter=account_filter,
                 exclude_keys=processed_drive_keys,
             )
+            if (
+                local_batches
+                and is_scheduled_trigger
+                and not notified_scheduled_start
+                and self.notifier is not None
+            ):
+                total_local_bytes = sum(
+                    p.stat().st_size
+                    for b in local_batches
+                    for p in b.local_zips
+                    if p.exists()
+                )
+                local_accounts = sorted({b.account for b in local_batches})
+                account_label = (
+                    local_accounts[0]
+                    if len(local_accounts) == 1
+                    else ", ".join(local_accounts)
+                )
+                self.notifier.notify_sync_started(
+                    run_id=self.run_id,
+                    trigger=self.trigger,
+                    dry_run=self.config.dry_run,
+                    account=account_label,
+                    batch_count=len(local_batches),
+                    total_bytes=total_local_bytes,
+                )
+                notified_scheduled_start = True
+
             local_accounts_touched: set[str] = set()
             for batch_idx, batch in enumerate(local_batches, 1):
                 self._check_cancelled()
@@ -414,10 +477,12 @@ class SyncPipeline:
         except (DriveFetchError, InsufficientDiskSpaceError, ExtractionError) as exc:
             logger.error("Batch (%s, %s) failed: %s", batch.account, batch.batch_id, exc)
             batch_summary.errors += 1
+            batch_summary.failure_reason = str(exc)
             fatal_error = True
         except Exception as exc:
             logger.exception("Unexpected error in batch (%s, %s): %s", batch.account, batch.batch_id, exc)
             batch_summary.errors += 1
+            batch_summary.failure_reason = str(exc)
             fatal_error = True
         finally:
             if work_dir.exists():

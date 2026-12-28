@@ -6,6 +6,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import logging
 import threading
+import time
 from typing import Callable, Optional
 
 from .backup_db import BackupResult, create_db_backup
@@ -21,6 +22,7 @@ from .logging_utils import (
     prune_old_run_logs,
     run_log_path,
 )
+from .notifier import NtfyNotifier
 from .pipeline import SyncCancelledError, SyncPipeline
 
 logger = logging.getLogger(__name__)
@@ -51,10 +53,12 @@ class SyncCoordinator:
         *,
         drive_fetcher_factory: Optional[Callable[[AppConfig], GoogleDriveFetcher]] = None,
         exiftool: Optional[ExifToolWrapper] = None,
+        notifier: Optional[NtfyNotifier] = None,
     ) -> None:
         self.config = config
         self._drive_fetcher_factory = drive_fetcher_factory
         self._exiftool = exiftool
+        self.notifier = notifier or NtfyNotifier.from_config(config)
         self._lock = threading.Lock()
         self._cancel_event = threading.Event()
         self._active_run: Optional[ActiveRunInfo] = None
@@ -87,6 +91,7 @@ class SyncCoordinator:
                     "Marked %d orphaned 'running' sync_runs record(s) as interrupted on startup",
                     cleared,
                 )
+                self.notifier.notify_interrupted_runs(count=cleared)
             return cleared
         except Exception as exc:
             logger.warning("Could not reconcile stale sync_runs rows: %s", exc)
@@ -191,12 +196,17 @@ class SyncCoordinator:
             else GoogleDriveFetcher(run_cfg)
         )
         progress_tracker = self._active_run.progress if self._active_run else RunProgressTracker()
+        trigger_name = self._active_run.trigger if self._active_run else "unknown"
+        started_monotonic = time.monotonic()
         pipeline = SyncPipeline(
             run_cfg,
             drive_fetcher=fetcher,
             exiftool=self._exiftool,
             cancel_event=self._cancel_event,
             progress=progress_tracker,
+            notifier=self.notifier,
+            trigger=trigger_name,
+            run_id=run_id,
         )
 
         root_logger = logging.getLogger()
@@ -227,42 +237,72 @@ class SyncCoordinator:
             )
             summary = pipeline.run(account_filter=account_filter, local_only=local_only)
             final_status = "completed" if summary.total_errors == 0 else "completed_with_errors"
+            summary_dict = summary.to_dict()
             if run_id is not None:
                 with DedupeDB(self.config.db_path) as db:
                     db.finish_sync_run(
                         run_id,
                         status=final_status,
-                        summary=summary.to_dict(),
+                        summary=summary_dict,
                     )
             logger.info("Finished sync run #%s with status=%s", run_id, final_status)
+            self.notifier.notify_sync_finished(
+                run_id=run_id,
+                trigger=trigger_name,
+                dry_run=dry_run,
+                status=final_status,
+                summary=summary_dict,
+                duration_seconds=time.monotonic() - started_monotonic,
+                failure_details=summary.collect_failure_details(),
+            )
             return summary
         except SyncCancelledError as exc:
             logger.warning("Sync run %s cancelled cleanly: %s", run_id, exc)
+            cancelled_summary = progress_tracker.snapshot_summary()
             if run_id is not None:
                 try:
                     with DedupeDB(self.config.db_path) as db:
                         db.finish_sync_run(
                             run_id,
                             status="cancelled",
-                            summary=progress_tracker.snapshot_summary(),
+                            summary=cancelled_summary,
                             error_message="Cancelled by user",
                         )
                 except Exception:
                     pass
+            self.notifier.notify_sync_finished(
+                run_id=run_id,
+                trigger=trigger_name,
+                dry_run=dry_run,
+                status="cancelled",
+                summary=cancelled_summary,
+                duration_seconds=time.monotonic() - started_monotonic,
+                error_message="Cancelled by user",
+            )
             return RunSummary()
         except Exception as exc:
             logger.exception("Sync run failed unexpectedly: %s", exc)
+            failed_summary = progress_tracker.snapshot_summary()
             if run_id is not None:
                 try:
                     with DedupeDB(self.config.db_path) as db:
                         db.finish_sync_run(
                             run_id,
                             status="failed",
-                            summary=progress_tracker.snapshot_summary(),
+                            summary=failed_summary,
                             error_message=str(exc),
                         )
                 except Exception:
                     pass
+            self.notifier.notify_sync_finished(
+                run_id=run_id,
+                trigger=trigger_name,
+                dry_run=dry_run,
+                status="failed",
+                summary=failed_summary,
+                duration_seconds=time.monotonic() - started_monotonic,
+                error_message=str(exc),
+            )
             raise
         finally:
             if run_handler is not None:
@@ -290,15 +330,23 @@ class SyncCoordinator:
             self._active_run = None
             self._lock.release()
 
-    def run_db_backup(self) -> BackupResult:
+    def run_db_backup(self, *, notify_on_failure: bool = False) -> BackupResult:
         """Create an online SQLite hot backup in BACKUP_DIR and enforce retention."""
-        return create_db_backup(
-            self.config.db_path,
-            self.config.backup_dir,
-            retention_count=self.config.backup_retention_count,
-            puid=self.config.puid,
-            pgid=self.config.pgid,
-        )
+        try:
+            return create_db_backup(
+                self.config.db_path,
+                self.config.backup_dir,
+                retention_count=self.config.backup_retention_count,
+                puid=self.config.puid,
+                pgid=self.config.pgid,
+            )
+        except Exception as exc:
+            if notify_on_failure:
+                self.notifier.notify_backup_failed(
+                    error_message=str(exc),
+                    backup_dir=str(self.config.backup_dir),
+                )
+            raise
 
     def run_reconcile_edits(self, *, dry_run: bool = False) -> EditReconcileSummary:
         """Acquire the sync lock and run retroactive Google Photos edit reconciliation."""

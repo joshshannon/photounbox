@@ -243,9 +243,24 @@
               {{ section.title }}
             </v-card-title>
             <template #append>
-              <v-chip size="x-small" variant="tonal" class="font-weight-medium">
-                {{ section.items.length }}
-              </v-chip>
+              <div class="d-flex align-center ga-2">
+                <v-btn
+                  v-if="section.id === 'notifications'"
+                  variant="tonal"
+                  color="primary"
+                  size="x-small"
+                  prepend-icon="mdi-bell-ring-outline"
+                  :disabled="!configData?.ntfy_enabled"
+                  :loading="sendingTestNotification"
+                  data-testid="ntfy-test-btn"
+                  @click="sendTestNotification"
+                >
+                  Send Test
+                </v-btn>
+                <v-chip size="x-small" variant="tonal" class="font-weight-medium">
+                  {{ section.items.length }}
+                </v-chip>
+              </div>
             </template>
           </v-card-item>
           <v-divider />
@@ -359,6 +374,7 @@ const backupsData = ref<BackupsListResponse | null>(null)
 const loading = ref(false)
 const backupsLoading = ref(false)
 const creatingBackup = ref(false)
+const sendingTestNotification = ref(false)
 const scopeFilter = ref<'all' | 'custom'>('all')
 const searchQuery = ref('')
 
@@ -444,6 +460,18 @@ async function triggerBackup(): Promise<void> {
     notify(err instanceof Error ? err.message : 'Database backup failed', 'error')
   } finally {
     creatingBackup.value = false
+  }
+}
+
+async function sendTestNotification(): Promise<void> {
+  sendingTestNotification.value = true
+  try {
+    const res = await api.sendTestNotification()
+    notify(res.message || 'Test notification sent', 'success')
+  } catch (err) {
+    notify(err instanceof Error ? err.message : 'Failed to send test notification', 'error')
+  } finally {
+    sendingTestNotification.value = false
   }
 }
 

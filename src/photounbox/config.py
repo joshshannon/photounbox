@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 import os
 from pathlib import Path
 from typing import Mapping, Optional
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
@@ -76,6 +77,22 @@ def _parse_email_list(value: Optional[str]) -> tuple[str, ...]:
     return tuple(seen)
 
 
+def _parse_ntfy_url(value: Optional[str]) -> str:
+    if value is None or value.strip() == "":
+        return ""
+    cleaned = value.strip().rstrip("/")
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ConfigError(
+            f"Invalid NTFY_URL {value!r}: must start with http:// or https:// and include a host and topic (e.g. http://ntfy/photounbox)"
+        )
+    if not parsed.path or parsed.path == "/":
+        raise ConfigError(
+            f"Invalid NTFY_URL {value!r}: must include a topic path (e.g. http://ntfy/photounbox)"
+        )
+    return cleaned
+
+
 def validate_account_name(name: str) -> str:
     cleaned = name.strip()
     if not cleaned:
@@ -107,6 +124,9 @@ class AppConfig:
     auth_allowed_emails: tuple[str, ...] = ()
     auth_session_secret: str = ""
     auth_session_ttl_hours: int = 168
+
+    # Notifications (Ntfy)
+    ntfy_url: str = ""
 
     # Schedule & pipeline behavior
     schedule_cron: str = "0 3 * * *"
@@ -152,6 +172,10 @@ class AppConfig:
     @property
     def auth_enabled(self) -> bool:
         return len(self.auth_allowed_emails) > 0
+
+    @property
+    def ntfy_enabled(self) -> bool:
+        return bool(self.ntfy_url)
 
     def is_email_allowed(self, email: Optional[str]) -> bool:
         if not email:
@@ -526,6 +550,22 @@ class AppConfig:
                     ),
                 ],
             },
+            {
+                "id": "notifications",
+                "title": "Notifications",
+                "icon": "mdi-bell-outline",
+                "items": [
+                    _val_item(
+                        "NTFY_URL",
+                        "Ntfy Topic URL",
+                        self.ntfy_url if self.ntfy_url else "Disabled",
+                        "Disabled",
+                        bool(self.ntfy_url),
+                        "Combined Ntfy server URL and topic (e.g. http://ntfy/photounbox) for sync, auth, backup, and restart alerts",
+                        value_type="code" if self.ntfy_url else "text",
+                    ),
+                ],
+            },
         ]
 
 
@@ -574,6 +614,7 @@ def load_app_config(env: Optional[Mapping[str, str]] = None) -> AppConfig:
         auth_allowed_emails=auth_allowed_emails,
         auth_session_secret=source.get("AUTH_SESSION_SECRET", "").strip(),
         auth_session_ttl_hours=_parse_int(source.get("AUTH_SESSION_TTL_HOURS"), 168, minimum=1),
+        ntfy_url=_parse_ntfy_url(source.get("NTFY_URL")),
         schedule_cron=source.get("SCHEDULE_CRON", "0 3 * * *").strip(),
         backup_cron=source.get("BACKUP_CRON", "0 2 * * *").strip(),
         backup_retention_count=_parse_int(

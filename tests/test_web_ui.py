@@ -1123,7 +1123,7 @@ def test_web_ui_public_config_endpoint_masks_secrets_and_marks_custom(app_config
 
     data = resp.json()
     assert data["oauth_redirect_uri"] == app_config.oauth_redirect_uri
-    assert len(data["sections"]) == 4
+    assert len(data["sections"]) == 5
 
     by_env = {
         item["env"]: item

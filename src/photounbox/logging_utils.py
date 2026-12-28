@@ -182,9 +182,13 @@ class BatchSummary:
     trashed_removed: int = 0
     errors: int = 0
     unmatched_json: int = 0
+    failure_reason: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        if not data.get("failure_reason"):
+            data.pop("failure_reason", None)
+        return data
 
     def log(self, logger: logging.Logger, *, dry_run: bool = False) -> None:
         prefix = "[DRY-RUN] " if dry_run else ""
@@ -215,6 +219,7 @@ class AccountSummary:
     unmatched_json: int = 0
     batch_summaries: list[BatchSummary] = field(default_factory=list)
     failed_reason: str | None = None
+    failure_details: list[str] = field(default_factory=list)
 
     def add_batch(self, batch: BatchSummary) -> None:
         self.batches_processed += 1
@@ -234,6 +239,8 @@ class AccountSummary:
         self.trashed_removed += batch.trashed_removed
         self.errors += batch.errors
         self.unmatched_json += batch.unmatched_json
+        if batch.failure_reason:
+            self.failure_details.append(f"{batch.batch_id}: {batch.failure_reason}")
         self.batch_summaries.append(batch)
 
     def to_dict(self) -> dict[str, Any]:
@@ -280,6 +287,19 @@ class RunSummary:
     @property
     def total_errors(self) -> int:
         return sum(acc.errors for acc in self.accounts.values())
+
+    def collect_failure_details(self) -> list[str]:
+        details: list[str] = []
+        for acc in self.accounts.values():
+            if acc.failed_reason:
+                entry = f"{acc.account}: {acc.failed_reason}"
+                if entry not in details:
+                    details.append(entry)
+            for item in acc.failure_details:
+                entry = f"{acc.account}: {item}"
+                if entry not in details:
+                    details.append(entry)
+        return details
 
     def to_dict(self) -> dict[str, Any]:
         return {

@@ -100,6 +100,7 @@ export interface ConfigSection {
 export interface PublicConfigResponse {
   version: string
   oauth_redirect_uri: string
+  ntfy_enabled?: boolean
   sections: ConfigSection[]
 }
 
@@ -378,6 +379,12 @@ export const api = {
 
   createDbBackup(): Promise<BackupCreateResponse> {
     return request<BackupCreateResponse>('/api/backup/db', {
+      method: 'POST',
+    })
+  },
+
+  sendTestNotification(): Promise<{ ok: boolean; message: string }> {
+    return request<{ ok: boolean; message: string }>('/api/notifications/test', {
       method: 'POST',
     })
   },
