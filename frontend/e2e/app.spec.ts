@@ -162,6 +162,60 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await page.getByTestId('close-run-logs-footer-btn').click()
     await expect(page.getByTestId('run-logs-dialog')).toBeHidden()
 
+    // Verify live-polling run logs pause auto-scroll when user scrolls up and resume on "Jump to bottom"
+    let pollCount = 0
+    await page.route('**/api/runs/*/logs*', async (route) => {
+      pollCount += 1
+      const totalLines = 60 + pollCount * 5
+      const content = Array.from(
+        { length: totalLines },
+        (_, idx) => `2026-08-07T03:00:${String(idx % 60).padStart(2, '0')}-0400 INFO    [photounbox.pipeline] Processed file #${idx + 1}`,
+      ).join('\n')
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          run_id: 3,
+          running: true,
+          truncated: false,
+          size_bytes: content.length,
+          content,
+        }),
+      })
+    })
+
+    await firstLogBtn.click()
+    const runLogsTerminal = page.getByTestId('run-logs-terminal')
+    await expect(runLogsTerminal).toContainText('Processed file #65')
+    // Initial open starts at the bottom
+    await expect
+      .poll(async () =>
+        runLogsTerminal.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight),
+      )
+      .toBeLessThanOrEqual(40)
+
+    // Scroll to top; Jump to bottom button appears and next live poll must NOT yank scroll back down
+    await runLogsTerminal.evaluate((el) => {
+      el.scrollTop = 0
+      el.dispatchEvent(new Event('scroll'))
+    })
+    await expect(page.getByTestId('run-logs-jump-bottom-btn')).toBeVisible()
+    await expect.poll(() => pollCount, { timeout: 6000 }).toBeGreaterThanOrEqual(2)
+    await expect(runLogsTerminal).toContainText('Processed file #70')
+    expect(await runLogsTerminal.evaluate((el) => el.scrollTop)).toBeLessThanOrEqual(10)
+
+    // Clicking "Jump to bottom" returns to the latest line and re-enables auto-follow
+    await page.getByTestId('run-logs-jump-bottom-btn').click()
+    await expect(page.getByTestId('run-logs-jump-bottom-btn')).toBeHidden()
+    await expect
+      .poll(async () =>
+        runLogsTerminal.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight),
+      )
+      .toBeLessThanOrEqual(40)
+    await page.getByTestId('close-run-logs-btn').click()
+    await expect(page.getByTestId('run-logs-dialog')).toBeHidden()
+    await page.unroute('**/api/runs/*/logs*')
+
     await page.getByTestId('local-dry-run-btn').click()
     await expect(page.getByTestId('app-snackbar')).toContainText('Dry-run started')
   })

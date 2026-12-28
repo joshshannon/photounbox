@@ -193,7 +193,12 @@
       </v-card-item>
       <v-divider />
       <v-card-text class="pa-5">
-        <div ref="logsEl" class="logs-terminal" data-testid="logs-terminal">
+        <div
+          ref="logsEl"
+          class="logs-terminal"
+          data-testid="logs-terminal"
+          @scroll="onContainerLogsScroll"
+        >
           {{ logText }}
         </div>
       </v-card-text>
@@ -329,6 +334,7 @@
         ref="runLogsEl"
         :class="['logs-terminal', 'logs-terminal-dialog', { 'logs-terminal-dialog-fullscreen': xs }]"
         data-testid="run-logs-terminal"
+        @scroll="onRunLogsScroll"
       >
         {{ filteredRunLogText || (runLogsLoading ? 'Loading run log...' : 'No matching log lines.') }}
       </div>
@@ -338,7 +344,18 @@
           Showing {{ filteredRunLogLines.length.toLocaleString() }} of
           {{ allRunLogLines.length.toLocaleString() }} lines
         </span>
-        <span v-if="status?.config.run_log_retention_days">
+        <v-btn
+          v-if="!runLogsAutoFollow"
+          variant="tonal"
+          color="primary"
+          size="x-small"
+          prepend-icon="mdi-arrow-down"
+          data-testid="run-logs-jump-bottom-btn"
+          @click="jumpRunLogsToBottom"
+        >
+          Jump to bottom
+        </v-btn>
+        <span v-else-if="status?.config.run_log_retention_days">
           Per-run logs are retained in /data/logs/ for {{ status.config.run_log_retention_days }} days
         </span>
       </div>
@@ -365,8 +382,32 @@ import { useNotifications } from '../composables/useNotifications'
 const { xs } = useDisplay()
 const { status, runs, loadStatus, loadRuns, triggerSync, cancelSync } = useAppState()
 const { notify } = useNotifications()
+const SCROLL_BOTTOM_THRESHOLD_PX = 40
+
 const logsEl = ref<HTMLElement | null>(null)
 const runLogsEl = ref<HTMLElement | null>(null)
+const containerLogsAutoFollow = ref(true)
+const runLogsAutoFollow = ref(true)
+
+function isNearBottom(el: HTMLElement | null): boolean {
+  if (!el) return true
+  return el.scrollHeight - el.scrollTop - el.clientHeight <= SCROLL_BOTTOM_THRESHOLD_PX
+}
+
+function onContainerLogsScroll(): void {
+  containerLogsAutoFollow.value = isNearBottom(logsEl.value)
+}
+
+function onRunLogsScroll(): void {
+  runLogsAutoFollow.value = isNearBottom(runLogsEl.value)
+}
+
+function jumpRunLogsToBottom(): void {
+  runLogsAutoFollow.value = true
+  if (runLogsEl.value) {
+    runLogsEl.value.scrollTop = runLogsEl.value.scrollHeight
+  }
+}
 
 const nowTick = ref(Date.now())
 let durationTickTimer: number | null = null
@@ -447,8 +488,9 @@ const filteredRunLogLines = computed(() => {
 const filteredRunLogText = computed(() => filteredRunLogLines.value.join('\n'))
 
 watch(logText, async () => {
+  if (!containerLogsAutoFollow.value) return
   await nextTick()
-  if (logsEl.value) {
+  if (logsEl.value && containerLogsAutoFollow.value) {
     logsEl.value.scrollTop = logsEl.value.scrollHeight
   }
 })
@@ -483,17 +525,18 @@ const headers = [
   { title: 'Logs', key: 'logs', align: 'end' as const, sortable: false },
 ]
 
-async function fetchSelectedRunLogs(scrollToBottom = false): Promise<RunLogsResponse | null> {
+async function fetchSelectedRunLogs(forceScroll = false): Promise<RunLogsResponse | null> {
   if (!selectedRun.value) return null
   const runId = selectedRun.value.id
   runLogsLoading.value = true
   try {
     const res = await api.getRunLogs(runId)
     if (selectedRun.value?.id !== runId) return null
+    const shouldScroll = forceScroll || runLogsAutoFollow.value
     runLogsData.value = res
-    if (scrollToBottom) {
+    if (shouldScroll) {
       await nextTick()
-      if (runLogsEl.value) {
+      if (runLogsEl.value && (forceScroll || runLogsAutoFollow.value)) {
         runLogsEl.value.scrollTop = runLogsEl.value.scrollHeight
       }
     }
@@ -518,19 +561,20 @@ async function openRunLogs(run: SyncRunItem): Promise<void> {
   runLogsData.value = null
   runLogSearch.value = ''
   runLogLevel.value = 'all'
+  runLogsAutoFollow.value = true
   runLogsDialogOpen.value = true
   const loaded = await fetchSelectedRunLogs(true)
   if (runLogsDialogOpen.value && loaded?.running) {
     runLogPollTimer = window.setInterval(() => {
       if (!document.hidden && runLogsDialogOpen.value) {
-        fetchSelectedRunLogs(true)
+        fetchSelectedRunLogs(false)
       }
     }, 3000)
   }
 }
 
 async function refreshSelectedRunLogs(): Promise<void> {
-  await fetchSelectedRunLogs(true)
+  await fetchSelectedRunLogs(false)
 }
 
 async function copySelectedRunLogs(): Promise<void> {
