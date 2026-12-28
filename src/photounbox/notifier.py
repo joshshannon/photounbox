@@ -217,7 +217,7 @@ class NtfyNotifier:
             title=title,
             message="\n".join(lines),
             priority="low",
-            tags=["arrows_counterclockwise", "camera"],
+            tags=["arrows_counterclockwise"],
             click_path="/runs",
             actions=[("View Progress", "/runs")],
         )
@@ -249,23 +249,23 @@ class NtfyNotifier:
         if status == "failed":
             title = f"PhotoUnbox: {dry_prefix}Sync Failed"
             priority = "high"
-            tags = ["rotating_light", "camera"]
+            tags = ["rotating_light"]
         elif status == "completed_with_errors":
             title = f"PhotoUnbox: {dry_prefix}Sync Completed with Errors"
             priority = "high"
-            tags = ["warning", "camera"]
+            tags = ["warning"]
         elif status == "cancelled":
             title = f"PhotoUnbox: {dry_prefix}Sync Cancelled"
             priority = "low"
-            tags = ["octagonal_sign", "camera"]
+            tags = ["octagonal_sign"]
         elif dry_run:
             title = "PhotoUnbox: [DRY-RUN] Sync Complete"
             priority = "low"
-            tags = ["test_tube", "camera"]
+            tags = ["test_tube"]
         else:
             title = "PhotoUnbox: Sync Complete"
             priority = "default"
-            tags = ["white_check_mark", "camera"]
+            tags = ["white_check_mark"]
 
         batches = int(summary.get("batches_processed", 0) or 0)
         imported = int(summary.get("new_imported", 0) or 0)
@@ -345,7 +345,7 @@ class NtfyNotifier:
                 f"Takeout exports can sync.\nDetail: {error_message}"
             ),
             priority="high",
-            tags=["key", "warning"],
+            tags=["key"],
             click_path="/accounts",
             actions=[("Reconnect Account", "/accounts")],
         )
@@ -366,7 +366,7 @@ class NtfyNotifier:
                 f"Error: {error_message}"
             ),
             priority="high",
-            tags=["floppy_disk", "rotating_light"],
+            tags=["rotating_light"],
             click_path="/config",
             actions=[("View Backups", "/config")],
         )
@@ -383,7 +383,7 @@ class NtfyNotifier:
                 "The interrupted run has been marked cleanly and can now be restarted."
             ),
             priority="high",
-            tags=["warning", "arrows_counterclockwise"],
+            tags=["warning"],
             click_path="/runs",
             actions=[("View Runs", "/runs")],
         )
@@ -394,7 +394,7 @@ class NtfyNotifier:
             title="PhotoUnbox: Test Notification",
             message="Ntfy notifications are configured and working for PhotoUnbox.",
             priority="default",
-            tags=["bell", "camera"],
+            tags=["bell"],
             click_path="/config",
             actions=[("Open Config", "/config")],
             raise_on_error=True,

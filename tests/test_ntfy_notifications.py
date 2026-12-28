@@ -115,6 +115,7 @@ def test_ntfy_notifier_sends_headers_actions_and_handles_outages() -> None:
     headers = {k.lower(): v for k, v in req.header_items()}
     assert headers["title"] == "PhotoUnbox: Sync Complete"
     assert headers["priority"] == "default"
+    assert headers["tags"] == "white_check_mark"
     assert headers["click"] == "https://photos.example.com/runs"
     assert "Review Dupes (7)" in headers["actions"]
     assert "https://photos.example.com/dupes" in headers["actions"]
