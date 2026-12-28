@@ -258,6 +258,56 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
 
     await page.getByTestId('close-run-logs-btn').click()
     await expect(dialog).toBeHidden()
+
+    // Verify long unbroken filename toast wraps cleanly inside mobile viewport with readable Dismiss button
+    const longNotice =
+      "Purged 'alice_takeout-20261224T173602Z-1_00000PORTRAIT_00100_BURST20181229092730951_COVER.jpg'"
+    await page.goto(`/?notice=${encodeURIComponent(longNotice)}`)
+    const snackbar = page.getByTestId('app-snackbar')
+    const dismissBtn = page.getByTestId('app-snackbar-dismiss')
+    await expect(snackbar).toBeVisible()
+    await expect(snackbar).toContainText('BURST20181229092730951_COVER.jpg')
+    await expect(dismissBtn).toBeVisible()
+    await page.waitForTimeout(200)
+
+    const toastMetrics = await page.evaluate(() => {
+      const wrapper = document.querySelector(
+        '[data-testid="app-snackbar"] .v-snackbar__wrapper',
+      ) as HTMLElement
+      const dismiss = document.querySelector('[data-testid="app-snackbar-dismiss"]') as HTMLElement
+      const text = document.querySelector('.app-snackbar-text') as HTMLElement
+      const wRect = wrapper.getBoundingClientRect()
+      const dRect = dismiss.getBoundingClientRect()
+      const tRect = text.getBoundingClientRect()
+      return {
+        pageOverflow: document.documentElement.scrollWidth > window.innerWidth,
+        wrapperOverflow: wrapper.scrollWidth > wrapper.clientWidth + 1,
+        wrapperLeft: wRect.left,
+        wrapperRight: wRect.right,
+        viewportWidth: window.innerWidth,
+        dismissLeft: dRect.left,
+        dismissRight: dRect.right,
+        dismissBottom: dRect.bottom,
+        wrapperBottom: wRect.bottom,
+        textRight: tRect.right,
+        dismissColor: getComputedStyle(dismiss).color,
+        wrapperColor: getComputedStyle(wrapper).color,
+      }
+    })
+    expect(toastMetrics.pageOverflow).toBe(false)
+    expect(toastMetrics.wrapperOverflow).toBe(false)
+    expect(toastMetrics.wrapperLeft).toBeGreaterThanOrEqual(0)
+    expect(toastMetrics.wrapperRight).toBeLessThanOrEqual(toastMetrics.viewportWidth + 1)
+    expect(toastMetrics.dismissLeft).toBeGreaterThanOrEqual(toastMetrics.textRight - 2)
+    expect(toastMetrics.dismissRight).toBeLessThanOrEqual(toastMetrics.wrapperRight + 1)
+    expect(toastMetrics.dismissBottom).toBeLessThanOrEqual(toastMetrics.wrapperBottom + 1)
+    expect(toastMetrics.dismissColor).toBe(toastMetrics.wrapperColor)
+
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-18-toast-long-mobile-dark.png'),
+    })
+    await dismissBtn.click()
+    await expect(snackbar).toBeHidden()
   })
 
   test('renders Dupes Review side-by-side HEIC/JPEG thumbnails and lightbox preview', async ({

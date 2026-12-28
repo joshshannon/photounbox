@@ -267,14 +267,28 @@
       <v-snackbar
         v-model="snackbarOpen"
         :color="snackbarColor"
-        location="top right"
-        rounded="pill"
-        :timeout="3500"
+        :location="xs ? 'top' : 'top right'"
+        rounded="lg"
+        :timeout="4000"
+        class="app-snackbar"
         data-testid="app-snackbar"
       >
-        {{ activeToast?.text }}
+        <div class="d-flex align-start ga-2">
+          <v-icon :icon="snackbarIcon" size="18" class="flex-shrink-0 app-snackbar-icon" />
+          <span class="app-snackbar-text">{{ activeToast?.text }}</span>
+        </div>
         <template #actions>
-          <v-btn variant="text" size="small" @click="snackbarOpen = false">Dismiss</v-btn>
+          <v-btn
+            variant="text"
+            size="small"
+            color="currentColor"
+            rounded="lg"
+            class="app-snackbar-dismiss"
+            data-testid="app-snackbar-dismiss"
+            @click="snackbarOpen = false"
+          >
+            Dismiss
+          </v-btn>
         </template>
       </v-snackbar>
     </template>
@@ -292,7 +306,7 @@ import { useNotifications } from './composables/useNotifications'
 import { useThemeMode } from './composables/useTheme'
 
 const route = useRoute()
-const { mobile } = useDisplay()
+const { mobile, xs } = useDisplay()
 const drawerOpen = ref(!mobile.value)
 
 watch(mobile, (isMobile) => {
@@ -395,6 +409,19 @@ const snackbarColor = computed(() => {
       return 'warning'
     default:
       return 'info'
+  }
+})
+
+const snackbarIcon = computed(() => {
+  switch (activeToast.value?.level) {
+    case 'success':
+      return 'mdi-check-circle-outline'
+    case 'error':
+      return 'mdi-alert-circle-outline'
+    case 'warning':
+      return 'mdi-alert-outline'
+    default:
+      return 'mdi-information-outline'
   }
 })
 

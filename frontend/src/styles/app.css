@@ -263,3 +263,37 @@ body {
 .lightbox-seg-inactive {
   color: rgba(255, 255, 255, 0.85) !important;
 }
+
+.app-snackbar .v-snackbar__wrapper {
+  flex-wrap: nowrap;
+  min-width: 0;
+  max-width: min(calc(100vw - 24px), 460px);
+  width: fit-content;
+}
+
+.app-snackbar .v-snackbar__content {
+  min-width: 0;
+  padding: 12px 10px 12px 14px;
+}
+
+.app-snackbar-icon {
+  margin-top: 2px;
+}
+
+.app-snackbar-text {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  font-weight: 500;
+}
+
+.app-snackbar .v-snackbar__actions {
+  flex-shrink: 0;
+  margin-inline-end: 8px;
+}
+
+.app-snackbar-dismiss {
+  color: inherit !important;
+  font-weight: 700 !important;
+  background: color-mix(in srgb, currentColor 14%, transparent) !important;
+  padding-inline: 10px !important;
+}
