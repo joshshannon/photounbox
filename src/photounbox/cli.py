@@ -15,7 +15,7 @@ from . import __version__
 from .config import ConfigError, load_app_config
 from .coordinator import SyncAlreadyRunningError, SyncCoordinator
 from .logging_utils import configure_logging
-from .scheduler import start_scheduler_thread
+from .scheduler import start_backup_scheduler_thread, start_scheduler_thread
 from .web_app import create_web_app
 
 logger = logging.getLogger(__name__)
@@ -73,6 +73,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Preview changes without modifying /photos, /dupes_review, or /data/sync.db.",
     )
 
+    subparsers.add_parser(
+        "backup-db",
+        help="Create an online hot backup of /data/sync.db into BACKUP_DIR and apply retention.",
+    )
+
     _add_common_flags(parser)
     return parser
 
@@ -105,6 +110,27 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
 
     coordinator = SyncCoordinator(config)
+
+    if command == "backup-db":
+        try:
+            result = coordinator.run_db_backup()
+        except Exception as exc:
+            logger.exception("Database backup failed: %s", exc)
+            print(f"Database backup failed: {exc}", file=sys.stderr)
+            return 1
+        print(
+            json.dumps(
+                {
+                    "filename": result.backup.filename,
+                    "path": str(result.backup.path),
+                    "size_bytes": result.backup.size_bytes,
+                    "created_at": result.backup.created_at,
+                    "pruned_count": result.pruned_count,
+                },
+                indent=2,
+            )
+        )
+        return 0
 
     if command == "reconcile-edits":
         summary = coordinator.run_reconcile_edits(dry_run=bool(args.dry_run))
@@ -139,6 +165,16 @@ def main(argv: Optional[list[str]] = None) -> int:
         _scheduled_run,
         stop_event=stop_event,
         on_next_run=lambda nxt: setattr(coordinator, "next_scheduled_run", nxt),
+    )
+
+    def _scheduled_backup() -> None:
+        coordinator.run_db_backup()
+
+    start_backup_scheduler_thread(
+        config,
+        _scheduled_backup,
+        stop_event=stop_event,
+        on_next_backup=lambda nxt: setattr(coordinator, "next_scheduled_backup", nxt),
     )
 
     app = create_web_app(config, coordinator)

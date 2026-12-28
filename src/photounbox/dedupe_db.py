@@ -939,6 +939,42 @@ class DedupeDB:
         self._conn.commit()
         return cur.rowcount > 0
 
+    def update_restored_media(
+        self,
+        record_id: int,
+        *,
+        dest_path: str,
+        final_sha256: str,
+        file_size: int,
+        has_gps: bool,
+        has_description: bool,
+        processed_at: str,
+    ) -> bool:
+        """Refresh file metadata on an existing active/quarantined row after restoring a missing file."""
+        cur = self._conn.execute(
+            """
+            UPDATE media_files
+            SET dest_path = ?,
+                final_sha256 = ?,
+                file_size = ?,
+                has_gps = ?,
+                has_description = ?,
+                processed_at = ?
+            WHERE id = ? AND status IN ('active', 'quarantined')
+            """,
+            (
+                dest_path,
+                final_sha256,
+                file_size,
+                1 if has_gps else 0,
+                1 if has_description else 0,
+                processed_at,
+                record_id,
+            ),
+        )
+        self._conn.commit()
+        return cur.rowcount > 0
+
     def swap_quarantined_and_winner(
         self,
         *,

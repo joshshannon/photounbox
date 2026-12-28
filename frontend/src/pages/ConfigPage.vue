@@ -29,8 +29,8 @@
           variant="text"
           size="small"
           prepend-icon="mdi-refresh"
-          :loading="loading"
-          @click="loadConfig"
+          :loading="loading || backupsLoading"
+          @click="refreshAll"
         >
           Refresh
         </v-btn>
@@ -75,6 +75,138 @@
         </div>
       </div>
     </v-alert>
+
+    <!-- Database Backups Card -->
+    <v-card class="md3-card mb-5" data-testid="config-backups-card">
+      <div class="d-flex flex-wrap align-center justify-space-between ga-3 py-4 px-5">
+        <div class="d-flex align-center ga-3 min-w-0">
+          <v-avatar color="primary" variant="tonal" size="36" rounded="lg" class="flex-shrink-0">
+            <v-icon icon="mdi-database-export-outline" size="20" />
+          </v-avatar>
+          <div class="min-w-0">
+            <div class="text-subtitle-1 font-weight-bold">Database Backups</div>
+            <div class="text-caption text-medium-emphasis">
+              Online SQLite snapshots of accounts, sync history, and duplicate decisions
+            </div>
+          </div>
+        </div>
+        <div class="d-flex flex-wrap align-center ga-2">
+          <v-btn
+            variant="tonal"
+            color="secondary"
+            size="small"
+            prepend-icon="mdi-download-outline"
+            href="/api/backup/db"
+            data-testid="download-db-backup-btn"
+          >
+            Download Live DB
+          </v-btn>
+          <v-btn
+            variant="flat"
+            color="primary"
+            size="small"
+            prepend-icon="mdi-database-plus-outline"
+            :loading="creatingBackup"
+            data-testid="backup-now-btn"
+            @click="triggerBackup"
+          >
+            Back Up Now
+          </v-btn>
+        </div>
+      </div>
+      <v-divider />
+
+      <div class="px-5 py-4">
+        <v-row dense class="mb-3">
+          <v-col cols="12" sm="4">
+            <div class="text-overline text-medium-emphasis">Backup Directory</div>
+            <div class="mono-code text-body-2 font-weight-medium text-break" data-testid="backups-dir">
+              {{ backupsData?.backup_dir ?? '/backups' }}
+            </div>
+          </v-col>
+          <v-col cols="12" sm="4">
+            <div class="text-overline text-medium-emphasis">Schedule &amp; Retention</div>
+            <div class="text-body-2 font-weight-medium d-flex flex-wrap align-center ga-2" data-testid="backups-schedule">
+              <span class="mono-code">{{ backupsData?.backup_cron || 'disabled' }}</span>
+              <v-chip size="x-small" variant="tonal" color="primary">
+                {{ retentionLabel }}
+              </v-chip>
+            </div>
+          </v-col>
+          <v-col cols="12" sm="4">
+            <div class="text-overline text-medium-emphasis">Next Scheduled Backup</div>
+            <div class="text-body-2 font-weight-medium" data-testid="backups-next-run">
+              {{
+                backupsData?.next_scheduled_backup
+                  ? formatDateTime(backupsData.next_scheduled_backup)
+                  : backupsData?.backup_cron
+                    ? 'Managed by daemon'
+                    : 'Disabled'
+              }}
+            </div>
+          </v-col>
+        </v-row>
+
+        <v-progress-linear
+          v-if="backupsLoading && !backupsData"
+          indeterminate
+          color="primary"
+          rounded
+          class="mb-3"
+        />
+
+        <div
+          v-if="backupsData && backupsData.backups.length > 0"
+          class="border rounded-lg px-3 py-1 mb-3"
+          data-testid="backups-list"
+        >
+          <div
+            v-for="(item, idx) in backupsData.backups"
+            :key="item.filename"
+            :class="[
+              'd-flex flex-wrap align-center justify-space-between ga-2 py-2',
+              { 'border-t': idx > 0 },
+            ]"
+            :data-testid="`backup-row-${item.filename}`"
+          >
+            <div class="min-w-0">
+              <div class="mono-code text-body-2 font-weight-medium text-break">
+                {{ item.filename }}
+              </div>
+              <div class="text-caption text-medium-emphasis">
+                {{ formatDateTime(item.created_at) }} · {{ formatBytes(item.size_bytes) }}
+              </div>
+            </div>
+            <v-btn
+              variant="tonal"
+              color="primary"
+              size="x-small"
+              prepend-icon="mdi-download-outline"
+              :href="`/api/backups/${encodeURIComponent(item.filename)}`"
+              :data-testid="`download-backup-${item.filename}`"
+            >
+              Download
+            </v-btn>
+          </div>
+        </div>
+
+        <div
+          v-else-if="backupsData"
+          class="text-body-2 text-medium-emphasis border rounded-lg pa-3 mb-3"
+          data-testid="backups-list"
+        >
+          No backups stored in <code class="mono-code">{{ backupsData.backup_dir }}</code> yet.
+          Click <strong>Back Up Now</strong> to create a snapshot immediately.
+        </div>
+
+        <div class="text-caption text-medium-emphasis">
+          <strong>Restore tip:</strong> Replace <code class="mono-code">/data/sync.db</code> with
+          a backup file before starting PhotoUnbox. Running a sync against Takeout archives
+          automatically restores missing library photos while keeping all previously purged or
+          superseded duplicates skipped.
+        </div>
+      </div>
+    </v-card>
 
     <!-- Search Bar -->
     <div class="mb-5">
@@ -210,15 +342,31 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { api, type ConfigSection, type PublicConfigResponse } from '../api/client'
+import {
+  api,
+  formatBytes,
+  formatDateTime,
+  type BackupsListResponse,
+  type ConfigSection,
+  type PublicConfigResponse,
+} from '../api/client'
 import { useNotifications } from '../composables/useNotifications'
 
 const { notify } = useNotifications()
 
 const configData = ref<PublicConfigResponse | null>(null)
+const backupsData = ref<BackupsListResponse | null>(null)
 const loading = ref(false)
+const backupsLoading = ref(false)
+const creatingBackup = ref(false)
 const scopeFilter = ref<'all' | 'custom'>('all')
 const searchQuery = ref('')
+
+const retentionLabel = computed(() => {
+  const count = backupsData.value?.retention_count
+  if (count === undefined || count === null) return 'Keep last 7'
+  return count > 0 ? `Keep last ${count}` : 'Keep all'
+})
 
 const allItems = computed(() =>
   (configData.value?.sections ?? []).flatMap((section) => section.items),
@@ -260,6 +408,45 @@ async function loadConfig(): Promise<void> {
   }
 }
 
+async function loadBackups(): Promise<void> {
+  backupsLoading.value = true
+  try {
+    backupsData.value = await api.getBackups()
+  } catch (err) {
+    notify(err instanceof Error ? err.message : 'Failed to load database backups', 'error')
+  } finally {
+    backupsLoading.value = false
+  }
+}
+
+async function refreshAll(): Promise<void> {
+  await Promise.all([loadConfig(), loadBackups()])
+}
+
+async function triggerBackup(): Promise<void> {
+  creatingBackup.value = true
+  try {
+    const res = await api.createDbBackup()
+    if (backupsData.value) {
+      backupsData.value = {
+        ...backupsData.value,
+        backups: res.backups,
+      }
+    } else {
+      await loadBackups()
+    }
+    const prunedNote = res.pruned_count > 0 ? ` (${res.pruned_count} old pruned)` : ''
+    notify(
+      `Created backup ${res.backup.filename} (${formatBytes(res.backup.size_bytes)})${prunedNote}`,
+      'success',
+    )
+  } catch (err) {
+    notify(err instanceof Error ? err.message : 'Database backup failed', 'error')
+  } finally {
+    creatingBackup.value = false
+  }
+}
+
 function resetFilters(): void {
   scopeFilter.value = 'all'
   searchQuery.value = ''
@@ -277,6 +464,6 @@ async function copyRedirectUri(): Promise<void> {
 }
 
 onMounted(() => {
-  loadConfig()
+  refreshAll()
 })
 </script>

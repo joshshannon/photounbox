@@ -205,3 +205,56 @@ def start_scheduler_thread(
     thread = threading.Thread(target=_loop, name="cron-scheduler", daemon=True)
     thread.start()
     return thread
+
+
+def start_backup_scheduler_thread(
+    config: AppConfig,
+    backup_fn: Callable[[], None],
+    *,
+    stop_event: threading.Event,
+    on_next_backup: Optional[Callable[[Optional[str]], None]] = None,
+) -> Optional[threading.Thread]:
+    """Start the background nightly SQLite backup cron thread for daemon mode."""
+    tz = config.get_zoneinfo()
+    cron_expr = (config.backup_cron or "").strip()
+
+    if not cron_expr or cron_expr.lower() in {"off", "disabled", "none"}:
+        if on_next_backup:
+            on_next_backup(None)
+        logger.info("BACKUP_CRON is %r; automated database backups disabled", cron_expr)
+        return None
+
+    # Validate cron immediately on startup so misconfiguration fails fast
+    parse_cron(cron_expr)
+
+    def _loop() -> None:
+        while not stop_event.is_set():
+            now = datetime.now(tz)
+            next_backup = next_cron_time(cron_expr, now)
+            if on_next_backup:
+                on_next_backup(next_backup.isoformat())
+            wait_seconds = max(0.0, (next_backup - now).total_seconds())
+            logger.info(
+                "Next scheduled database backup at %s (in %.0f seconds, cron=%r, TZ=%s)",
+                next_backup.isoformat(),
+                wait_seconds,
+                cron_expr,
+                config.tz,
+            )
+            if stop_event.wait(timeout=wait_seconds):
+                break
+            if stop_event.is_set():
+                break
+            logger.info("Starting scheduled SQLite database backup")
+            try:
+                backup_fn()
+            except Exception as exc:
+                logger.exception("Scheduled database backup failed: %s", exc)
+
+        if on_next_backup:
+            on_next_backup(None)
+        logger.info("Background backup scheduler thread exited cleanly")
+
+    thread = threading.Thread(target=_loop, name="backup-scheduler", daemon=True)
+    thread.start()
+    return thread

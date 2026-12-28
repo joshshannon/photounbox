@@ -8,6 +8,7 @@ import logging
 import threading
 from typing import Callable, Optional
 
+from .backup_db import BackupResult, create_db_backup
 from .config import AppConfig
 from .dedupe_db import DedupeDB
 from .drive_fetcher import GoogleDriveFetcher
@@ -59,6 +60,7 @@ class SyncCoordinator:
         self._active_run: Optional[ActiveRunInfo] = None
         self._active_log_handler: Optional[RunFileLogHandler] = None
         self.next_scheduled_run: Optional[str] = None
+        self.next_scheduled_backup: Optional[str] = None
 
     @property
     def is_running(self) -> bool:
@@ -287,6 +289,16 @@ class SyncCoordinator:
             self._cancel_event.clear()
             self._active_run = None
             self._lock.release()
+
+    def run_db_backup(self) -> BackupResult:
+        """Create an online SQLite hot backup in BACKUP_DIR and enforce retention."""
+        return create_db_backup(
+            self.config.db_path,
+            self.config.backup_dir,
+            retention_count=self.config.backup_retention_count,
+            puid=self.config.puid,
+            pgid=self.config.pgid,
+        )
 
     def run_reconcile_edits(self, *, dry_run: bool = False) -> EditReconcileSummary:
         """Acquire the sync lock and run retroactive Google Photos edit reconciliation."""

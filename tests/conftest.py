@@ -169,6 +169,7 @@ def app_config(tmp_path: Path) -> AppConfig:
         staging_dir=tmp_path / "staging",
         photos_dir=tmp_path / "photos",
         dupes_review_dir=tmp_path / "dupes_review",
+        backup_dir=tmp_path / "backups",
         google_client_id="test-client-id.apps.googleusercontent.com",
         google_client_secret="test-client-secret",
         base_url="https://photounbox.example.com",

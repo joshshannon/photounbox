@@ -21,6 +21,8 @@ services:
 
       # Sync schedule & safety guardrails
       SCHEDULE_CRON: "${SCHEDULE_CRON:-0 3 * * *}"
+      BACKUP_CRON: "${BACKUP_CRON:-0 2 * * *}"
+      BACKUP_RETENTION_COUNT: "${BACKUP_RETENTION_COUNT:-7}"
       RUN_ON_STARTUP: "${RUN_ON_STARTUP:-false}"
       DRY_RUN: "${DRY_RUN:-true}"
       DELETE_FROM_DRIVE: "${DELETE_FROM_DRIVE:-false}"
@@ -43,3 +45,4 @@ services:
       - ./staging:/staging
       - ./photos:/photos
       - ./dupes_review:/dupes_review
+      - ./backups:/backups

@@ -20,9 +20,11 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 
 from . import __version__
 from .auth_session import SESSION_COOKIE_NAME, SessionManager, SessionUser, sanitize_next_path
+from .backup_db import BACKUP_PREFIX, create_hot_sqlite_copy, list_db_backups
 from .config import AppConfig
 from .coordinator import SyncAlreadyRunningError, SyncCoordinator
 from .dedupe_db import DedupeDB, MediaRecord
@@ -301,6 +303,7 @@ def create_web_app(
                 else None
             ),
             "next_scheduled_run": coordinator.next_scheduled_run,
+            "next_scheduled_backup": coordinator.next_scheduled_backup,
             "library": stats,
             "accounts_count": accounts_count,
             "config": {
@@ -310,6 +313,9 @@ def create_web_app(
                 "base_url": config.base_url,
                 "google_drive_scope": config.google_drive_scope,
                 "schedule_cron": config.schedule_cron,
+                "backup_dir": str(config.backup_dir),
+                "backup_cron": config.backup_cron,
+                "backup_retention_count": config.backup_retention_count,
                 "dry_run_default": config.dry_run,
                 "delete_from_drive": config.delete_from_drive,
                 "skip_trashed": config.skip_trashed,
@@ -331,6 +337,80 @@ def create_web_app(
             "oauth_redirect_uri": config.oauth_redirect_uri,
             "sections": config.to_public_config_sections(),
         }
+
+    # ------------------------------------------------------------------
+    # SQLite Database Backups (/backups)
+    # ------------------------------------------------------------------
+
+    def _unlink_quietly(path: Path) -> None:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    @app.get("/api/backups")
+    def api_list_backups() -> dict[str, Any]:
+        backups = [b.to_dict() for b in list_db_backups(config.backup_dir)]
+        return {
+            "backup_dir": str(config.backup_dir),
+            "backup_cron": config.backup_cron,
+            "retention_count": config.backup_retention_count,
+            "next_scheduled_backup": coordinator.next_scheduled_backup,
+            "backups": backups,
+        }
+
+    @app.post("/api/backup/db")
+    def api_create_db_backup() -> dict[str, Any]:
+        if not config.db_path.is_file():
+            raise HTTPException(status_code=404, detail="Database file does not exist yet")
+        try:
+            result = coordinator.run_db_backup()
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"Backup failed: {exc}") from exc
+        backups = [b.to_dict() for b in list_db_backups(config.backup_dir)]
+        return {
+            "backup": result.backup.to_dict(),
+            "pruned_count": result.pruned_count,
+            "backups": backups,
+        }
+
+    @app.get("/api/backup/db")
+    def api_download_live_db_backup() -> FileResponse:
+        if not config.db_path.is_file():
+            raise HTTPException(status_code=404, detail="Database file does not exist yet")
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        fd, tmp_name = tempfile.mkstemp(prefix="photounbox-download-", suffix=".db")
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        try:
+            create_hot_sqlite_copy(config.db_path, tmp_path)
+        except Exception as exc:
+            _unlink_quietly(tmp_path)
+            raise HTTPException(status_code=500, detail=f"Could not create backup snapshot: {exc}") from exc
+        return FileResponse(
+            str(tmp_path),
+            media_type="application/x-sqlite3",
+            filename=f"{BACKUP_PREFIX}{stamp}.db",
+            background=BackgroundTask(_unlink_quietly, tmp_path),
+        )
+
+    @app.get("/api/backups/{filename}")
+    def api_download_stored_backup(filename: str) -> FileResponse:
+        if (
+            "/" in filename
+            or "\\" in filename
+            or not filename.startswith(BACKUP_PREFIX)
+            or not filename.endswith(".db")
+        ):
+            raise HTTPException(status_code=400, detail="Invalid backup filename")
+        target = (config.backup_dir / filename).resolve()
+        if not _is_within(target, config.backup_dir) or not target.is_file():
+            raise HTTPException(status_code=404, detail="Backup file not found")
+        return FileResponse(
+            str(target),
+            media_type="application/x-sqlite3",
+            filename=filename,
+        )
 
     # ------------------------------------------------------------------
     # Accounts & Google OAuth 2.0

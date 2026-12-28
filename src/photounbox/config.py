@@ -93,6 +93,7 @@ class AppConfig:
     staging_dir: Path = field(default_factory=lambda: Path("/staging"))
     photos_dir: Path = field(default_factory=lambda: Path("/photos"))
     dupes_review_dir: Path = field(default_factory=lambda: Path("/dupes_review"))
+    backup_dir: Path = field(default_factory=lambda: Path("/backups"))
 
     # Google Cloud OAuth 2.0 Web Application credentials
     google_client_id: str = ""
@@ -109,6 +110,8 @@ class AppConfig:
 
     # Schedule & pipeline behavior
     schedule_cron: str = "0 3 * * *"
+    backup_cron: str = "0 2 * * *"
+    backup_retention_count: int = 7
     run_on_startup: bool = False
     dry_run: bool = False
     delete_from_drive: bool = False
@@ -236,6 +239,24 @@ class AppConfig:
                         defaults.schedule_cron,
                         self.schedule_cron != defaults.schedule_cron,
                         "Cron schedule for automatic background sync runs",
+                    ),
+                    _val_item(
+                        "BACKUP_CRON",
+                        "Database Backup Schedule",
+                        self.backup_cron or "Disabled",
+                        defaults.backup_cron,
+                        self.backup_cron != defaults.backup_cron,
+                        "Cron schedule for automated nightly SQLite backups (empty disables)",
+                    ),
+                    _val_item(
+                        "BACKUP_RETENTION_COUNT",
+                        "Database Backup Retention",
+                        f"Keep last {self.backup_retention_count}"
+                        if self.backup_retention_count > 0
+                        else "Keep all (0)",
+                        f"Keep last {defaults.backup_retention_count}",
+                        self.backup_retention_count != defaults.backup_retention_count,
+                        "Number of SQLite backups retained in BACKUP_DIR (0 disables pruning)",
                     ),
                     _val_item(
                         "TZ",
@@ -438,6 +459,14 @@ class AppConfig:
                         "Temporary workspace for downloaded zips and extraction",
                     ),
                     _val_item(
+                        "BACKUP_DIR",
+                        "Database Backup Path",
+                        str(self.backup_dir),
+                        str(defaults.backup_dir),
+                        self.backup_dir != defaults.backup_dir,
+                        "Directory storing automated nightly SQLite database backups",
+                    ),
+                    _val_item(
                         "DISK_SPACE_MULTIPLIER",
                         "Disk Space Safety Multiplier",
                         f"{self.disk_space_multiplier:g}×",
@@ -535,6 +564,7 @@ def load_app_config(env: Optional[Mapping[str, str]] = None) -> AppConfig:
         staging_dir=Path(source.get("STAGING_DIR", "/staging")),
         photos_dir=Path(source.get("PHOTOS_DIR", "/photos")),
         dupes_review_dir=Path(source.get("DUPES_REVIEW_DIR", "/dupes_review")),
+        backup_dir=Path(source.get("BACKUP_DIR", "/backups")),
         google_client_id=google_client_id,
         google_client_secret=google_client_secret,
         base_url=base_url,
@@ -545,6 +575,10 @@ def load_app_config(env: Optional[Mapping[str, str]] = None) -> AppConfig:
         auth_session_secret=source.get("AUTH_SESSION_SECRET", "").strip(),
         auth_session_ttl_hours=_parse_int(source.get("AUTH_SESSION_TTL_HOURS"), 168, minimum=1),
         schedule_cron=source.get("SCHEDULE_CRON", "0 3 * * *").strip(),
+        backup_cron=source.get("BACKUP_CRON", "0 2 * * *").strip(),
+        backup_retention_count=_parse_int(
+            source.get("BACKUP_RETENTION_COUNT"), 7, minimum=0
+        ),
         run_on_startup=_parse_bool(source.get("RUN_ON_STARTUP"), False),
         dry_run=_parse_bool(source.get("DRY_RUN"), False),
         delete_from_drive=_parse_bool(source.get("DELETE_FROM_DRIVE"), False),

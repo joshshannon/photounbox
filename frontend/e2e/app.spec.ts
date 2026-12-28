@@ -802,10 +802,33 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await page.goto('/config')
     await expect(page).toHaveTitle('PhotoUnbox - Config')
     await expect(page.getByTestId('config-readonly-banner')).toBeVisible()
+    await expect(page.getByTestId('config-backups-card')).toBeVisible()
+    await expect(page.getByTestId('backups-dir')).toContainText('/backups')
+    await expect(page.getByTestId('backups-schedule')).toContainText('0 2 * * *')
+    await expect(page.getByTestId('backups-schedule')).toContainText('Keep last 7')
+    await expect(page.getByTestId('download-db-backup-btn')).toHaveAttribute('href', '/api/backup/db')
+
+    // Trigger an on-demand hot SQLite backup and verify it appears in the stored backups list
+    await page.getByTestId('backup-now-btn').click()
+    await expect(page.getByTestId('backups-list')).toContainText('photounbox-sync-')
+    const dismissToastBtn = page.getByRole('button', { name: 'Dismiss' })
+    await expect(dismissToastBtn).toBeVisible()
+    await dismissToastBtn.click()
+    await expect(dismissToastBtn).toBeHidden()
+
+    // Verify live backup download endpoint streams a valid SQLite file
+    const liveDbResp = await page.request.get('/api/backup/db')
+    expect(liveDbResp.status()).toBe(200)
+    const liveDbBytes = await liveDbResp.body()
+    expect(liveDbBytes.subarray(0, 16).toString('utf8')).toBe('SQLite format 3\0')
+
     await expect(page.getByTestId('config-section-schedule_sync')).toBeVisible()
     await expect(page.getByTestId('config-section-dedupe_edits')).toBeVisible()
     await expect(page.getByTestId('config-section-oauth_auth')).toBeVisible()
     await expect(page.getByTestId('config-section-storage_runtime')).toBeVisible()
+    await expect(page.getByTestId('config-row-BACKUP_CRON')).toBeVisible()
+    await expect(page.getByTestId('config-row-BACKUP_RETENTION_COUNT')).toBeVisible()
+    await expect(page.getByTestId('config-row-BACKUP_DIR')).toBeVisible()
 
     // Seeded dev container overrides TZ=America/New_York and DRY_RUN=true while keeping SCHEDULE_CRON default
     await expect(page.getByTestId('config-badge-TZ')).toContainText('Custom')

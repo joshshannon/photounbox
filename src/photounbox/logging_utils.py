@@ -168,6 +168,7 @@ class BatchSummary:
     batch_id: str
     total_files: int = 0
     new_imported: int = 0
+    restored_missing: int = 0
     metadata_merged: int = 0
     gps_written: int = 0
     exact_dupes_skipped_same_account: int = 0
@@ -197,6 +198,7 @@ class AccountSummary:
     batches_processed: int = 0
     total_files: int = 0
     new_imported: int = 0
+    restored_missing: int = 0
     metadata_merged: int = 0
     gps_written: int = 0
     exact_dupes_skipped_same_account: int = 0
@@ -216,6 +218,7 @@ class AccountSummary:
         self.batches_processed += 1
         self.total_files += batch.total_files
         self.new_imported += batch.new_imported
+        self.restored_missing += batch.restored_missing
         self.metadata_merged += batch.metadata_merged
         self.gps_written += batch.gps_written
         self.exact_dupes_skipped_same_account += batch.exact_dupes_skipped_same_account
@@ -236,6 +239,7 @@ class AccountSummary:
             "batches_processed": self.batches_processed,
             "total_files": self.total_files,
             "new_imported": self.new_imported,
+            "restored_missing": self.restored_missing,
             "metadata_merged": self.metadata_merged,
             "gps_written": self.gps_written,
             "exact_dupes_skipped_same_account": self.exact_dupes_skipped_same_account,
@@ -279,6 +283,7 @@ class RunSummary:
             "batches_processed": sum(a.batches_processed for a in self.accounts.values()),
             "total_files": sum(a.total_files for a in self.accounts.values()),
             "new_imported": sum(a.new_imported for a in self.accounts.values()),
+            "restored_missing": sum(a.restored_missing for a in self.accounts.values()),
             "metadata_merged": sum(a.metadata_merged for a in self.accounts.values()),
             "gps_written": sum(a.gps_written for a in self.accounts.values()),
             "exact_dupes_skipped_same_account": sum(
@@ -472,6 +477,7 @@ class RunProgressTracker:
                 for key in (
                     "total_files",
                     "new_imported",
+                    "restored_missing",
                     "metadata_merged",
                     "gps_written",
                     "exact_dupes_skipped_same_account",

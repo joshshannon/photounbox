@@ -42,7 +42,7 @@ RUN pip install --no-deps --no-build-isolation .
 COPY --from=frontend-builder /frontend/dist /app/frontend_dist
 
 # Standard mount points (accounts & OAuth tokens live in /data/sync.db)
-RUN mkdir -p /data /staging /photos /dupes_review
+RUN mkdir -p /data /staging /photos /dupes_review /backups
 
 EXPOSE 8080
 

@@ -64,6 +64,9 @@ export interface AppConfigSummary {
   base_url: string
   google_drive_scope: string
   schedule_cron: string
+  backup_dir?: string
+  backup_cron?: string
+  backup_retention_count?: number
   dry_run_default: boolean
   delete_from_drive: boolean
   skip_trashed: boolean
@@ -100,11 +103,32 @@ export interface PublicConfigResponse {
   sections: ConfigSection[]
 }
 
+export interface BackupFileItem {
+  filename: string
+  size_bytes: number
+  created_at: string
+}
+
+export interface BackupsListResponse {
+  backup_dir: string
+  backup_cron: string
+  retention_count: number
+  next_scheduled_backup: string | null
+  backups: BackupFileItem[]
+}
+
+export interface BackupCreateResponse {
+  backup: BackupFileItem
+  pruned_count: number
+  backups: BackupFileItem[]
+}
+
 export interface StatusResponse {
   version: string
   running: boolean
   active_run: ActiveRunInfo | null
   next_scheduled_run: string | null
+  next_scheduled_backup?: string | null
   library: LibraryStats
   accounts_count: number
   config: AppConfigSummary
@@ -131,6 +155,7 @@ export interface RunSummaryMetrics {
   batches_processed?: number
   total_files?: number
   new_imported?: number
+  restored_missing?: number
   metadata_merged?: number
   gps_written?: number
   exact_dupes_skipped_same_account?: number
@@ -267,6 +292,16 @@ export const api = {
 
   getConfig(): Promise<PublicConfigResponse> {
     return request<PublicConfigResponse>('/api/config')
+  },
+
+  getBackups(): Promise<BackupsListResponse> {
+    return request<BackupsListResponse>('/api/backups')
+  },
+
+  createDbBackup(): Promise<BackupCreateResponse> {
+    return request<BackupCreateResponse>('/api/backup/db', {
+      method: 'POST',
+    })
   },
 
   getAccounts(): Promise<{ accounts: AccountItem[] }> {

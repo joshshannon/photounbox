@@ -140,7 +140,15 @@
         </template>
 
         <template #item.imported="{ item }">
-          <strong>{{ item.summary?.new_imported ?? '—' }}</strong>
+          <div class="py-2 text-right">
+            <strong>{{ item.summary?.new_imported ?? '—' }}</strong>
+            <div
+              v-if="(item.summary?.restored_missing ?? 0) > 0"
+              class="text-caption text-success text-no-wrap"
+            >
+              +{{ item.summary?.restored_missing }} restored
+            </div>
+          </div>
         </template>
 
         <template #item.duplicates="{ item }">

@@ -521,6 +521,29 @@ class SyncPipeline:
 
         existing_exact = db.get_by_raw_sha256(raw_sha256) if db is not None else None
         if existing_exact is not None:
+            existing_path = Path(existing_exact.dest_path) if existing_exact.dest_path else None
+            if (
+                existing_exact.status in ("active", "quarantined")
+                and (existing_path is None or not existing_path.is_file())
+            ):
+                if raw_sha256 in seen_hashes_in_run:
+                    if existing_exact.source_account == batch.account:
+                        batch_summary.exact_dupes_skipped_same_account += 1
+                    else:
+                        batch_summary.exact_dupes_skipped_cross_account += 1
+                    return
+                seen_hashes_in_run[raw_sha256] = batch.account
+                self._restore_missing_media(
+                    item,
+                    existing=existing_exact,
+                    takeout_meta=takeout_meta,
+                    batch=batch,
+                    batch_summary=batch_summary,
+                    db=db,
+                    live_placements=live_placements,
+                )
+                return
+
             if existing_exact.source_account == batch.account:
                 batch_summary.exact_dupes_skipped_same_account += 1
             else:
@@ -531,8 +554,8 @@ class SyncPipeline:
                 item.live_photo_pair_key
                 and item.media_type == "image"
                 and existing_exact.status == "active"
+                and existing_path is not None
             ):
-                existing_path = Path(existing_exact.dest_path)
                 existing_dt = (
                     datetime.fromtimestamp(existing_exact.capture_epoch, tz=timezone.utc)
                     if existing_exact.capture_epoch is not None
@@ -544,9 +567,10 @@ class SyncPipeline:
                     resolved_dt_utc=existing_dt,
                 )
             logger.debug(
-                "Skipping exact duplicate %s (raw_sha256=%s, original account=%s)",
+                "Skipping exact duplicate %s (raw_sha256=%s, status=%s, original account=%s)",
                 media_path.name,
                 raw_sha256[:12],
+                existing_exact.status,
                 existing_exact.source_account,
             )
             return
@@ -1369,6 +1393,154 @@ class SyncPipeline:
             batch_summary.edits_upgraded_replaced += 1
         else:
             batch_summary.phash_upgrades_replaced += 1
+
+    def _resolve_restore_target(self, existing: MediaRecord) -> Path:
+        """Resolve a safe restoration destination inside photos_dir or dupes_review_dir."""
+        base_root = (
+            self.config.photos_dir
+            if existing.status == "active"
+            else self.config.dupes_review_dir
+        ).resolve()
+
+        recorded = Path(existing.dest_path) if existing.dest_path else None
+        if recorded is not None:
+            try:
+                resolved = recorded.resolve()
+                resolved.relative_to(base_root)
+                return resolved
+            except ValueError:
+                pass
+
+            # Handle cases where the container mount root changed (e.g. /photos/2024/06/file.jpg)
+            parts = recorded.parts
+            if existing.status == "active" and len(parts) >= 3:
+                candidate = (base_root / parts[-3] / parts[-2] / parts[-1]).resolve()
+                try:
+                    candidate.relative_to(base_root)
+                    return candidate
+                except ValueError:
+                    pass
+            return (base_root / recorded.name).resolve()
+
+        return (base_root / existing.original_filename).resolve()
+
+    def _restore_missing_media(
+        self,
+        item: DiscoveredMedia,
+        *,
+        existing: MediaRecord,
+        takeout_meta: TakeoutMetadata,
+        batch: ExportBatch,
+        batch_summary: BatchSummary,
+        db: Optional[DedupeDB],
+        live_placements: dict[str, _LivePairPlacement],
+    ) -> None:
+        """Self-heal a previously imported active/quarantined file missing from disk."""
+        media_path = item.path
+        target_path = self._resolve_restore_target(existing)
+
+        existing_embedded = self.exiftool.read_metadata(media_path, self.tz)
+        taken_epoch = takeout_meta.taken_timestamp
+        if taken_epoch is None and existing.capture_epoch is not None:
+            taken_epoch = existing.capture_epoch
+        if (
+            taken_epoch is None
+            and existing_embedded.capture_dt_utc is None
+            and item.live_photo_pair_key
+            and item.media_type == "video"
+            and item.live_photo_pair_key in live_placements
+        ):
+            paired_dt = live_placements[item.live_photo_pair_key].resolved_dt_utc
+            if paired_dt is not None:
+                taken_epoch = int(paired_dt.timestamp())
+
+        try:
+            write_res = self.exiftool.apply_metadata(
+                media_path,
+                taken_epoch_utc=taken_epoch,
+                gps=takeout_meta.gps,
+                description=takeout_meta.description,
+                existing=existing_embedded,
+                tz=self.tz,
+            )
+        except ExifToolError as exc:
+            logger.warning("ExifTool write warning while restoring %s: %s", media_path.name, exc)
+            batch_summary.errors += 1
+            resolved_dt = (
+                datetime.fromtimestamp(taken_epoch, tz=timezone.utc)
+                if taken_epoch is not None
+                else existing_embedded.capture_dt_utc
+            )
+            if resolved_dt is not None:
+                os.utime(media_path, (resolved_dt.timestamp(), resolved_dt.timestamp()))
+            from .exif_writer import MetadataWriteResult
+
+            write_res = MetadataWriteResult(
+                metadata_written=False,
+                gps_written=False,
+                description_written=False,
+                timestamp_written=False,
+                resolved_dt_utc=resolved_dt,
+            )
+
+        if write_res.metadata_written:
+            batch_summary.metadata_merged += 1
+        if write_res.gps_written:
+            batch_summary.gps_written += 1
+
+        if item.live_photo_pair_key and item.media_type == "image" and existing.status == "active":
+            live_placements[item.live_photo_pair_key] = _LivePairPlacement(
+                dest_dir=target_path.parent,
+                stem=target_path.stem,
+                resolved_dt_utc=write_res.resolved_dt_utc,
+            )
+
+        if self.config.dry_run:
+            batch_summary.restored_missing += 1
+            logger.info(
+                "[DRY-RUN] Would restore missing %s file %s -> %s (raw_sha256=%s)",
+                existing.status,
+                media_path.name,
+                target_path,
+                existing.raw_sha256[:12],
+            )
+            return
+
+        final_sha256 = compute_sha256(media_path)
+        file_size = media_path.stat().st_size
+        restore_root = (
+            self.config.photos_dir
+            if existing.status == "active"
+            else self.config.dupes_review_dir
+        )
+        atomic_move_file(
+            media_path,
+            target_path,
+            root_dir=restore_root,
+            puid=self.config.puid,
+            pgid=self.config.pgid,
+        )
+        if db is not None and existing.id is not None:
+            db.update_restored_media(
+                existing.id,
+                dest_path=str(target_path),
+                final_sha256=final_sha256,
+                file_size=file_size,
+                has_gps=bool(existing_embedded.has_gps or write_res.gps_written),
+                has_description=bool(
+                    existing_embedded.has_description or write_res.description_written
+                ),
+                processed_at=datetime.now(timezone.utc).isoformat(),
+            )
+        batch_summary.restored_missing += 1
+        logger.info(
+            "Restored missing %s file %s -> %s (raw_sha256=%s, account=%s)",
+            existing.status,
+            media_path.name,
+            target_path,
+            existing.raw_sha256[:12],
+            batch.account,
+        )
 
     def _handle_trashed_media(
         self,

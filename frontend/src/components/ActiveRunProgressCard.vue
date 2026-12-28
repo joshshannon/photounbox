@@ -87,6 +87,13 @@
         <div class="text-subtitle-1 font-weight-bold" data-testid="active-run-imported">
           {{ importedCount.toLocaleString() }}
         </div>
+        <div
+          v-if="restoredCount > 0"
+          class="text-caption text-success"
+          data-testid="active-run-restored"
+        >
+          +{{ restoredCount.toLocaleString() }} restored
+        </div>
       </v-col>
       <v-col cols="6" sm="3">
         <div class="text-overline text-medium-emphasis">Exact Dupes</div>
@@ -269,6 +276,7 @@ const secondaryDetail = computed(() => {
 })
 
 const importedCount = computed(() => summary.value?.new_imported ?? 0)
+const restoredCount = computed(() => summary.value?.restored_missing ?? 0)
 const exactDupesCount = computed(
   () =>
     (summary.value?.exact_dupes_skipped_same_account ?? 0) +

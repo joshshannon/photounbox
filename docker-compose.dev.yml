@@ -20,6 +20,7 @@ services:
       STAGING_DIR: /staging
       PHOTOS_DIR: /photos
       DUPES_REVIEW_DIR: /dupes_review
+      BACKUP_DIR: /backups
       WEB_HOST: 0.0.0.0
       WEB_PORT: "8000"
       GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-demo-client-id.apps.googleusercontent.com}"
@@ -37,6 +38,7 @@ services:
       - ./.dev-data/staging:/staging
       - ./.dev-data/photos:/photos
       - ./.dev-data/dupes_review:/dupes_review
+      - ./.dev-data/backups:/backups
     entrypoint: ["sh", "-c"]
     command:
       - "python /app/scripts/seed_dev_data.py && photounbox daemon"
