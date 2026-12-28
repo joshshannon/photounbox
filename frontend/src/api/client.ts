@@ -252,6 +252,83 @@ export interface DupesPageResponse {
   dupes: DupePairItem[]
 }
 
+export type LibraryMediaTypeFilter = 'all' | 'photo' | 'video'
+export type LibrarySortOption = 'newest' | 'oldest'
+
+export interface LibraryTimelineBucket {
+  key: string
+  year: number | null
+  month: number | null
+  label: string
+  count: number
+  offset: number
+}
+
+export interface LibraryTimelineYear {
+  year: number
+  count: number
+  offset: number
+}
+
+export interface LibraryTimelineResponse {
+  total: number
+  sort: LibrarySortOption
+  buckets: LibraryTimelineBucket[]
+  years: LibraryTimelineYear[]
+}
+
+export interface LibraryMediaItem {
+  id: number
+  original_filename: string
+  dest_path: string
+  filename: string
+  exists: boolean
+  media_type: 'image' | 'video'
+  width: number | null
+  height: number | null
+  file_size: number
+  has_gps: boolean
+  has_description: boolean
+  capture_date: string | null
+  capture_epoch: number | null
+  month_key: string
+  day_key: string
+  source_account: string
+  export_batch_id: string
+  processed_at: string
+  is_edited: boolean
+  thumb_url: string | null
+  file_url: string | null
+  live_video_id: number | null
+  live_video_filename: string | null
+  live_video_url: string | null
+}
+
+export interface LibraryQueryParams {
+  offset?: number
+  limit?: number
+  account?: string | null
+  media_type?: LibraryMediaTypeFilter
+  search?: string | null
+  sort?: LibrarySortOption
+}
+
+export interface LibraryMediaResponse {
+  total: number
+  offset: number
+  limit: number
+  has_more: boolean
+  sort: LibrarySortOption
+  items: LibraryMediaItem[]
+}
+
+export interface LibraryPurgeResponse {
+  purged_count: number
+  purged_ids: number[]
+  purged_live_video_ids: number[]
+  purged_live_videos_count: number
+}
+
 let unauthorizedHandler: (() => void) | null = null
 
 export function setUnauthorizedHandler(handler: (() => void) | null): void {
@@ -445,6 +522,50 @@ export const api = {
         account: filters?.account ?? null,
         max_distance: filters?.max_distance ?? null,
         match_reason: filters?.match_reason ?? null,
+      }),
+    })
+  },
+
+  getLibraryTimeline(params?: {
+    account?: string | null
+    media_type?: LibraryMediaTypeFilter
+    search?: string | null
+    sort?: LibrarySortOption
+  }): Promise<LibraryTimelineResponse> {
+    const qs = new URLSearchParams()
+    if (params?.account) qs.set('account', params.account)
+    if (params?.media_type && params.media_type !== 'all') qs.set('media_type', params.media_type)
+    if (params?.search) qs.set('search', params.search)
+    if (params?.sort) qs.set('sort', params.sort)
+    const query = qs.toString()
+    return request<LibraryTimelineResponse>(
+      query ? `/api/library/timeline?${query}` : '/api/library/timeline',
+    )
+  },
+
+  getLibraryMedia(params?: LibraryQueryParams): Promise<LibraryMediaResponse> {
+    const qs = new URLSearchParams()
+    if (params?.offset !== undefined) qs.set('offset', String(params.offset))
+    if (params?.limit !== undefined) qs.set('limit', String(params.limit))
+    if (params?.account) qs.set('account', params.account)
+    if (params?.media_type && params.media_type !== 'all') qs.set('media_type', params.media_type)
+    if (params?.search) qs.set('search', params.search)
+    if (params?.sort) qs.set('sort', params.sort)
+    const query = qs.toString()
+    return request<LibraryMediaResponse>(
+      query ? `/api/library/media?${query}` : '/api/library/media',
+    )
+  },
+
+  purgeLibraryMedia(
+    ids: number[],
+    includeLiveVideos = true,
+  ): Promise<LibraryPurgeResponse> {
+    return request<LibraryPurgeResponse>('/api/library/purge', {
+      method: 'POST',
+      body: JSON.stringify({
+        ids,
+        include_live_videos: includeLiveVideos,
       }),
     })
   },

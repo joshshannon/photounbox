@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import DashboardPage from '../pages/DashboardPage.vue'
+import LibraryPage from '../pages/LibraryPage.vue'
 import AccountsPage from '../pages/AccountsPage.vue'
 import RunsPage from '../pages/RunsPage.vue'
 import DupesPage from '../pages/DupesPage.vue'
@@ -18,6 +19,7 @@ export const router = createRouter({
   },
   routes: [
     { path: '/', name: 'dashboard', component: DashboardPage, meta: { title: 'Dashboard' } },
+    { path: '/library', name: 'library', component: LibraryPage, meta: { title: 'Photo Library' } },
     {
       path: '/accounts',
       name: 'accounts',

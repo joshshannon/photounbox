@@ -59,7 +59,7 @@ def test_sqlite_versioned_migration_upgrades_legacy_unversioned_db(tmp_path: Pat
     with DedupeDB(db_path) as db:
         assert db.get_schema_version() == LATEST_SCHEMA_VERSION
         migrations = db.list_schema_migrations()
-        assert [m["version"] for m in migrations] == [1, 2]
+        assert [m["version"] for m in migrations] == list(range(1, LATEST_SCHEMA_VERSION + 1))
         assert migrations[1]["name"] == "add_edit_lineage_columns"
 
         rec = db.get_by_raw_sha256("legacy_hash_1")
@@ -71,7 +71,7 @@ def test_sqlite_versioned_migration_upgrades_legacy_unversioned_db(tmp_path: Pat
     # Re-opening hits fast user_version short-circuit without duplicating migration rows
     with DedupeDB(db_path) as db2:
         assert db2.get_schema_version() == LATEST_SCHEMA_VERSION
-        assert len(db2.list_schema_migrations()) == 2
+        assert len(db2.list_schema_migrations()) == LATEST_SCHEMA_VERSION
 
 
 def _seed_reconcile_library(app_config: AppConfig) -> dict[str, Path]:

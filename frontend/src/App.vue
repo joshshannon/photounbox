@@ -335,6 +335,14 @@ const needsReauthCount = computed(
 const navItems = computed(() => [
   { name: 'dashboard', to: '/', label: 'Dashboard', icon: 'mdi-view-dashboard-outline', badge: 0, badgeColor: 'primary' },
   {
+    name: 'library',
+    to: '/library',
+    label: 'Photo Library',
+    icon: 'mdi-image-multiple-outline',
+    badge: 0,
+    badgeColor: 'primary',
+  },
+  {
     name: 'accounts',
     to: '/accounts',
     label: 'Google Accounts',

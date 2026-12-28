@@ -9,6 +9,7 @@ import math
 import mimetypes
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import threading
 from typing import Any, Iterable, Optional
@@ -28,6 +29,7 @@ from .backup_db import BACKUP_PREFIX, create_hot_sqlite_copy, list_db_backups
 from .config import AppConfig
 from .coordinator import SyncAlreadyRunningError, SyncCoordinator
 from .dedupe_db import DedupeDB, MediaRecord
+from .extractor import VIDEO_EXTENSIONS
 from .google_oauth import GoogleOAuthManager, OAuthFlowError
 from .logging_utils import get_recent_logs, prune_old_run_logs, read_run_log, run_log_path
 from .organizer import (
@@ -93,6 +95,11 @@ class ReconcileEditsRequest(BaseModel):
     dry_run: bool = True
 
 
+class LibraryPurgeRequest(BaseModel):
+    ids: list[int]
+    include_live_videos: bool = True
+
+
 def _is_within(path: Path, root: Path) -> bool:
     try:
         path.resolve().relative_to(root.resolve())
@@ -118,6 +125,99 @@ def _record_local_datetime(rec: MediaRecord, tz_name: str) -> Optional[datetime]
     if rec.capture_epoch is not None:
         return datetime.fromtimestamp(rec.capture_epoch, tz=timezone.utc).astimezone(tz)
     return None
+
+
+def _generate_video_thumbnail_bytes(file_path: Path, size: int) -> bytes:
+    """Extract a single JPEG poster frame from a video file using ffmpeg."""
+    scale_filter = f"scale='min({size},iw)':'min({size},ih)':force_original_aspect_ratio=decrease"
+    attempts = (
+        ["-ss", "00:00:00.5", "-i", str(file_path)],
+        ["-i", str(file_path)],
+    )
+    last_err = ""
+    for input_args in attempts:
+        cmd = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            *input_args,
+            "-frames:v",
+            "1",
+            "-vf",
+            scale_filter,
+            "-q:v",
+            "4",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "mjpeg",
+            "-",
+        ]
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                timeout=15,
+                check=False,
+            )
+        except FileNotFoundError as exc:
+            raise RuntimeError("ffmpeg is not installed in this environment") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"ffmpeg timed out generating thumbnail for {file_path.name}") from exc
+
+        if proc.returncode == 0 and proc.stdout.startswith(b"\xff\xd8"):
+            return proc.stdout
+        stderr_txt = proc.stderr.decode("utf-8", errors="replace").strip()
+        if stderr_txt:
+            last_err = stderr_txt
+    raise RuntimeError(last_err or f"ffmpeg could not extract a frame from {file_path.name}")
+
+
+def _serialize_library_item(
+    rec: MediaRecord,
+    tz_name: str,
+    live_video: Optional[MediaRecord] = None,
+) -> dict[str, Any]:
+    p = Path(rec.dest_path)
+    is_video = p.suffix.lower() in VIDEO_EXTENSIONS
+    dt_local = _record_local_datetime(rec, tz_name)
+    month_key = f"{dt_local.year:04d}-{dt_local.month:02d}" if dt_local is not None else "unknown"
+    day_key = (
+        f"{dt_local.year:04d}-{dt_local.month:02d}-{dt_local.day:02d}"
+        if dt_local is not None
+        else "unknown"
+    )
+    return {
+        "id": rec.id,
+        "original_filename": rec.original_filename,
+        "dest_path": rec.dest_path,
+        "filename": p.name,
+        "exists": p.exists(),
+        "media_type": "video" if is_video else "image",
+        "width": rec.width,
+        "height": rec.height,
+        "file_size": rec.file_size,
+        "has_gps": rec.has_gps,
+        "has_description": rec.has_description,
+        "capture_date": rec.capture_date,
+        "capture_epoch": rec.capture_epoch,
+        "month_key": month_key,
+        "day_key": day_key,
+        "source_account": rec.source_account,
+        "export_batch_id": rec.export_batch_id,
+        "processed_at": rec.processed_at,
+        "is_edited": rec.is_edited,
+        "thumb_url": f"/api/media/thumb/{rec.id}" if rec.id is not None else None,
+        "file_url": f"/api/media/file/{rec.id}" if rec.id is not None else None,
+        "live_video_id": live_video.id if live_video is not None else None,
+        "live_video_filename": Path(live_video.dest_path).name if live_video is not None else None,
+        "live_video_url": (
+            f"/api/media/file/{live_video.id}"
+            if live_video is not None and live_video.id is not None
+            else None
+        ),
+    }
 
 
 def _serialize_media_summary(rec: Optional[MediaRecord]) -> Optional[dict[str, Any]]:
@@ -763,23 +863,28 @@ def create_web_app(
         if cache_path.is_file():
             return FileResponse(str(cache_path), media_type="image/jpeg", headers=cache_headers)
 
-        ensure_heif_registered()
+        is_video = file_path.suffix.lower() in VIDEO_EXTENSIONS
+        if not is_video:
+            ensure_heif_registered()
         with _THUMB_DECODE_SEMAPHORE:
             # Re-check cache after acquiring semaphore in case a peer request finished it
             if cache_path.is_file():
                 return FileResponse(str(cache_path), media_type="image/jpeg", headers=cache_headers)
             try:
-                with Image.open(file_path) as img:
-                    if (img.format or "").upper() == "JPEG":
-                        try:
-                            img.draft("RGB", (size, size))
-                        except Exception:
-                            pass
-                    transposed = ImageOps.exif_transpose(img).convert("RGB")
-                    transposed.thumbnail((size, size), Image.Resampling.LANCZOS)
-                    buf = BytesIO()
-                    transposed.save(buf, format="JPEG", quality=80, optimize=True)
-                    jpeg_bytes = buf.getvalue()
+                if is_video:
+                    jpeg_bytes = _generate_video_thumbnail_bytes(file_path, size)
+                else:
+                    with Image.open(file_path) as img:
+                        if (img.format or "").upper() == "JPEG":
+                            try:
+                                img.draft("RGB", (size, size))
+                            except Exception:
+                                pass
+                        transposed = ImageOps.exif_transpose(img).convert("RGB")
+                        transposed.thumbnail((size, size), Image.Resampling.LANCZOS)
+                        buf = BytesIO()
+                        transposed.save(buf, format="JPEG", quality=80, optimize=True)
+                        jpeg_bytes = buf.getvalue()
             except Exception as exc:
                 raise HTTPException(
                     status_code=415, detail=f"Cannot render thumbnail for {file_path.name}: {exc}"
@@ -813,6 +918,202 @@ def create_web_app(
                     media_type="image/jpeg",
                     headers=cache_headers,
                 )
+
+    @app.get("/api/media/file/{record_id}")
+    def media_file(
+        record_id: int,
+        download: bool = Query(default=False),
+    ) -> FileResponse:
+        """Serve an original photo or Range-streamable video from /photos or /dupes_review."""
+        with DedupeDB(config.db_path) as db:
+            rec = db.get_by_id(record_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail="Media record not found")
+
+        file_path = Path(rec.dest_path)
+        if not (
+            _is_within(file_path, config.photos_dir)
+            or _is_within(file_path, config.dupes_review_dir)
+        ):
+            raise HTTPException(status_code=403, detail="Media path outside allowed directories")
+        if not file_path.is_file():
+            raise HTTPException(status_code=404, detail="Media file not found on disk")
+
+        guessed_type, _ = mimetypes.guess_type(file_path.name)
+        media_type = guessed_type or "application/octet-stream"
+        headers = {"Cache-Control": "private, max-age=3600"}
+        if download:
+            return FileResponse(
+                str(file_path),
+                media_type=media_type,
+                filename=file_path.name,
+                headers=headers,
+            )
+        return FileResponse(
+            str(file_path),
+            media_type=media_type,
+            headers=headers,
+        )
+
+    # ------------------------------------------------------------------
+    # Photo Library Browser (/photos) & Permanent Purge
+    # ------------------------------------------------------------------
+
+    @app.get("/api/library/timeline")
+    def api_library_timeline(
+        account: Optional[str] = Query(default=None),
+        media_type: Optional[str] = Query(default=None),
+        search: Optional[str] = Query(default=None),
+        sort: str = Query(default="newest"),
+    ) -> dict[str, Any]:
+        clean_account = account.strip() if account and account.strip() else None
+        clean_type = (
+            media_type.strip().lower()
+            if media_type and media_type.strip().lower() in {"photo", "video"}
+            else None
+        )
+        clean_search = search.strip() if search and search.strip() else None
+        clean_sort = "oldest" if sort == "oldest" else "newest"
+        with DedupeDB(config.db_path) as db:
+            timeline = db.list_library_timeline(
+                tz_name=config.tz,
+                account=clean_account,
+                media_type=clean_type,
+                search=clean_search,
+                sort=clean_sort,
+            )
+        return {
+            **timeline,
+            "sort": clean_sort,
+        }
+
+    @app.get("/api/library/media")
+    def api_library_media(
+        offset: int = Query(default=0, ge=0),
+        limit: int = Query(default=80, ge=1, le=200),
+        account: Optional[str] = Query(default=None),
+        media_type: Optional[str] = Query(default=None),
+        search: Optional[str] = Query(default=None),
+        sort: str = Query(default="newest"),
+    ) -> dict[str, Any]:
+        clean_account = account.strip() if account and account.strip() else None
+        clean_type = (
+            media_type.strip().lower()
+            if media_type and media_type.strip().lower() in {"photo", "video"}
+            else None
+        )
+        clean_search = search.strip() if search and search.strip() else None
+        clean_sort = "oldest" if sort == "oldest" else "newest"
+        with DedupeDB(config.db_path) as db:
+            total, records = db.list_library_media(
+                offset=offset,
+                limit=limit,
+                account=clean_account,
+                media_type=clean_type,
+                search=clean_search,
+                sort=clean_sort,
+            )
+            companions = db.find_live_photo_companions(records)
+
+        items = [
+            _serialize_library_item(
+                rec,
+                config.tz,
+                live_video=(companions.get(rec.id, [None])[0] if rec.id is not None else None),
+            )
+            for rec in records
+        ]
+        return {
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+            "has_more": (offset + len(items)) < total,
+            "sort": clean_sort,
+            "items": items,
+        }
+
+    @app.post("/api/library/purge")
+    def api_library_purge(payload: LibraryPurgeRequest) -> dict[str, Any]:
+        """Permanently delete active /photos items (plus paired Live Photo videos) and mark purged."""
+        unique_ids = list(dict.fromkeys(int(i) for i in payload.ids))
+        if not unique_ids:
+            return {
+                "purged_count": 0,
+                "purged_ids": [],
+                "purged_live_video_ids": [],
+                "purged_live_videos_count": 0,
+            }
+
+        with DedupeDB(config.db_path) as db:
+            primary_records: list[MediaRecord] = []
+            for rec_id in unique_ids:
+                rec = db.get_by_id(rec_id)
+                if rec is None or rec.status != "active":
+                    continue
+                primary_records.append(rec)
+
+            if not primary_records:
+                return {
+                    "purged_count": 0,
+                    "purged_ids": [],
+                    "purged_live_video_ids": [],
+                    "purged_live_videos_count": 0,
+                }
+
+            primary_id_set = {rec.id for rec in primary_records if rec.id is not None}
+            live_video_records: list[MediaRecord] = []
+            seen_live_ids: set[int] = set()
+            if payload.include_live_videos:
+                companions_map = db.find_live_photo_companions(primary_records)
+                for comps in companions_map.values():
+                    for comp in comps:
+                        if (
+                            comp.id is not None
+                            and comp.id not in primary_id_set
+                            and comp.id not in seen_live_ids
+                        ):
+                            seen_live_ids.add(comp.id)
+                            live_video_records.append(comp)
+
+            all_targets = [*primary_records, *live_video_records]
+            paths_to_delete: list[tuple[int, Path]] = []
+            for rec in all_targets:
+                if rec.id is None:
+                    continue
+                file_path = Path(rec.dest_path)
+                if not _is_within(file_path, config.photos_dir):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Refusing to delete file outside /photos/",
+                    )
+                paths_to_delete.append((rec.id, file_path))
+
+            for _rec_id, file_path in paths_to_delete:
+                if file_path.exists():
+                    file_path.unlink()
+                    cleanup_empty_dirs(file_path.parent, config.photos_dir)
+
+            target_ids = [rec_id for rec_id, _ in paths_to_delete]
+            purged_ids = db.mark_purged_any_many(target_ids)
+
+        _evict_thumb_cache(purged_ids)
+        purged_set = set(purged_ids)
+        purged_live_ids = [
+            rec.id
+            for rec in live_video_records
+            if rec.id is not None and rec.id in purged_set
+        ]
+        logger.info(
+            "Purged %d active library file(s) from /photos (including %d paired Live Photo video(s))",
+            len(purged_ids),
+            len(purged_live_ids),
+        )
+        return {
+            "purged_count": len(purged_ids),
+            "purged_ids": purged_ids,
+            "purged_live_video_ids": purged_live_ids,
+            "purged_live_videos_count": len(purged_live_ids),
+        }
 
     def _purge_single_record(db: DedupeDB, record_id: int) -> bool:
         rec = db.get_by_id(record_id)

@@ -8,10 +8,12 @@ import json
 from pathlib import Path
 import sqlite3
 from typing import Any, Callable, Optional
+from zoneinfo import ZoneInfo
 
 from .config import validate_account_name
+from .extractor import LIVE_PHOTO_STILL_EXTS, LIVE_PHOTO_VIDEO_EXTS, VIDEO_EXTENSIONS
 
-LATEST_SCHEMA_VERSION = 2
+LATEST_SCHEMA_VERSION = 3
 
 MIGRATIONS_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -319,9 +321,26 @@ def _mig_002_add_edit_lineage(conn: sqlite3.Connection) -> None:
     )
 
 
+def _mig_003_add_library_indexes(conn: sqlite3.Connection) -> None:
+    """Add covering indexes for Photo Browser timeline scrubbing and Live Photo companion lookups."""
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_media_status_capture
+            ON media_files(status, capture_epoch DESC, id DESC)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_media_dest_path
+            ON media_files(dest_path)
+        """
+    )
+
+
 SCHEMA_MIGRATIONS: tuple[tuple[int, str, Callable[[sqlite3.Connection], None]], ...] = (
     (1, "initial_schema", _mig_001_initial_schema),
     (2, "add_edit_lineage_columns", _mig_002_add_edit_lineage),
+    (3, "add_library_timeline_indexes", _mig_003_add_library_indexes),
 )
 
 
@@ -888,6 +907,245 @@ class DedupeDB:
         )
         self._conn.commit()
         return True
+
+    def mark_purged_any_many(self, record_ids: list[int]) -> list[int]:
+        """Atomically mark active or quarantined records as purged and detach duplicate pointers."""
+        unique_ids = list(dict.fromkeys(int(i) for i in record_ids))
+        if not unique_ids:
+            return []
+        purged_ids: list[int] = []
+        chunk_size = 400
+        for idx in range(0, len(unique_ids), chunk_size):
+            chunk = unique_ids[idx : idx + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = self._conn.execute(
+                f"""
+                SELECT id FROM media_files
+                WHERE id IN ({placeholders}) AND status IN ('active', 'quarantined')
+                """,
+                chunk,
+            ).fetchall()
+            chunk_matched = [int(r["id"]) for r in rows]
+            if not chunk_matched:
+                continue
+            m_placeholders = ",".join("?" for _ in chunk_matched)
+            self._conn.execute(
+                f"UPDATE media_files SET status = 'purged' WHERE id IN ({m_placeholders})",
+                chunk_matched,
+            )
+            self._conn.execute(
+                f"UPDATE media_files SET duplicate_of_id = NULL WHERE duplicate_of_id IN ({m_placeholders})",
+                chunk_matched,
+            )
+            purged_ids.extend(chunk_matched)
+        self._conn.commit()
+        return purged_ids
+
+    # ------------------------------------------------------------------
+    # Library Photo Browser Queries & Live Photo Pairing
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _build_library_where(
+        *,
+        account: Optional[str] = None,
+        media_type: Optional[str] = None,
+        search: Optional[str] = None,
+    ) -> tuple[str, list[Any]]:
+        clauses = ["status = 'active'"]
+        params: list[Any] = []
+        if account:
+            clauses.append("source_account = ?")
+            params.append(account)
+        if media_type in {"photo", "video"}:
+            vid_exts = sorted(VIDEO_EXTENSIONS)
+            vid_expr = " OR ".join("LOWER(dest_path) LIKE ?" for _ in vid_exts)
+            vid_params = [f"%{ext}" for ext in vid_exts]
+            if media_type == "video":
+                clauses.append(f"({vid_expr})")
+            else:
+                clauses.append(f"NOT ({vid_expr})")
+            params.extend(vid_params)
+        if search:
+            like = f"%{search.lower()}%"
+            clauses.append("(LOWER(original_filename) LIKE ? OR LOWER(dest_path) LIKE ?)")
+            params.extend([like, like])
+        return " AND ".join(clauses), params
+
+    @staticmethod
+    def _library_order_sql(sort: str) -> str:
+        if sort == "oldest":
+            return "CASE WHEN capture_epoch IS NULL THEN 1 ELSE 0 END ASC, capture_epoch ASC, id ASC"
+        return "CASE WHEN capture_epoch IS NULL THEN 1 ELSE 0 END ASC, capture_epoch DESC, id DESC"
+
+    def list_library_timeline(
+        self,
+        *,
+        tz_name: str = "UTC",
+        account: Optional[str] = None,
+        media_type: Optional[str] = None,
+        search: Optional[str] = None,
+        sort: str = "newest",
+    ) -> dict[str, Any]:
+        """Return ordered monthly and yearly timeline buckets with exact pagination offsets."""
+        try:
+            tz = ZoneInfo(tz_name)
+        except Exception:
+            tz = timezone.utc
+
+        where_sql, params = self._build_library_where(
+            account=account,
+            media_type=media_type,
+            search=search,
+        )
+        order_sql = self._library_order_sql(sort)
+        cur = self._conn.execute(
+            f"SELECT capture_epoch, capture_date FROM media_files WHERE {where_sql} ORDER BY {order_sql}",
+            params,
+        )
+
+        buckets: list[dict[str, Any]] = []
+        bucket_index: dict[str, int] = {}
+        years: list[dict[str, Any]] = []
+        year_index: dict[int, int] = {}
+        total = 0
+
+        for row in cur:
+            epoch = row["capture_epoch"]
+            dt_local: Optional[datetime] = None
+            if epoch is not None:
+                try:
+                    dt_local = datetime.fromtimestamp(int(epoch), tz=timezone.utc).astimezone(tz)
+                except (OverflowError, OSError, ValueError):
+                    dt_local = None
+            elif row["capture_date"]:
+                try:
+                    parsed = datetime.fromisoformat(str(row["capture_date"]))
+                    dt_local = (
+                        parsed.astimezone(tz)
+                        if parsed.tzinfo is not None
+                        else parsed.replace(tzinfo=tz)
+                    )
+                except ValueError:
+                    dt_local = None
+
+            if dt_local is not None:
+                key = f"{dt_local.year:04d}-{dt_local.month:02d}"
+                label = dt_local.strftime("%b %Y")
+                yr: Optional[int] = dt_local.year
+                mo: Optional[int] = dt_local.month
+            else:
+                key = "unknown"
+                label = "Unknown Date"
+                yr = None
+                mo = None
+
+            if key not in bucket_index:
+                bucket_index[key] = len(buckets)
+                buckets.append(
+                    {
+                        "key": key,
+                        "year": yr,
+                        "month": mo,
+                        "label": label,
+                        "count": 0,
+                        "offset": total,
+                    }
+                )
+            buckets[bucket_index[key]]["count"] += 1
+
+            if yr is not None:
+                if yr not in year_index:
+                    year_index[yr] = len(years)
+                    years.append({"year": yr, "count": 0, "offset": total})
+                years[year_index[yr]]["count"] += 1
+
+            total += 1
+
+        return {
+            "total": total,
+            "buckets": buckets,
+            "years": years,
+        }
+
+    def list_library_media(
+        self,
+        *,
+        offset: int = 0,
+        limit: int = 80,
+        account: Optional[str] = None,
+        media_type: Optional[str] = None,
+        search: Optional[str] = None,
+        sort: str = "newest",
+    ) -> tuple[int, list[MediaRecord]]:
+        """Return (total, page_records) of active library items matching filters."""
+        where_sql, params = self._build_library_where(
+            account=account,
+            media_type=media_type,
+            search=search,
+        )
+        order_sql = self._library_order_sql(sort)
+        total = int(
+            self._conn.execute(
+                f"SELECT COUNT(*) FROM media_files WHERE {where_sql}",
+                params,
+            ).fetchone()[0]
+        )
+        rows = self._conn.execute(
+            f"""
+            SELECT * FROM media_files
+            WHERE {where_sql}
+            ORDER BY {order_sql}
+            LIMIT ? OFFSET ?
+            """,
+            [*params, max(1, int(limit)), max(0, int(offset))],
+        ).fetchall()
+        return total, [_row_to_record(r) for r in rows]
+
+    def find_live_photo_companions(
+        self,
+        records: list[MediaRecord],
+    ) -> dict[int, list[MediaRecord]]:
+        """Map active Live Photo still record IDs to any matching active companion video records."""
+        candidate_to_still_ids: dict[str, list[int]] = {}
+        ext_variants: list[str] = []
+        for ext in sorted(LIVE_PHOTO_VIDEO_EXTS):
+            ext_variants.append(ext.lower())
+            ext_variants.append(ext.upper())
+
+        for rec in records:
+            if rec.id is None or rec.status != "active":
+                continue
+            p = Path(rec.dest_path)
+            if p.suffix.lower() not in LIVE_PHOTO_STILL_EXTS:
+                continue
+            base_prefix = str(p.with_suffix(""))
+            for ext in ext_variants:
+                cand = f"{base_prefix}{ext}"
+                candidate_to_still_ids.setdefault(cand, []).append(rec.id)
+
+        if not candidate_to_still_ids:
+            return {}
+
+        all_candidates = list(candidate_to_still_ids.keys())
+        result: dict[int, list[MediaRecord]] = {}
+        chunk_size = 400
+        for idx in range(0, len(all_candidates), chunk_size):
+            chunk = all_candidates[idx : idx + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = self._conn.execute(
+                f"""
+                SELECT * FROM media_files
+                WHERE status = 'active' AND dest_path IN ({placeholders})
+                """,
+                chunk,
+            ).fetchall()
+            for row in rows:
+                vid = _row_to_record(row)
+                for still_id in candidate_to_still_ids.get(vid.dest_path, ()):
+                    if vid.id != still_id:
+                        result.setdefault(still_id, []).append(vid)
+        return result
 
     def mark_purged_both(self, loser_id: int, winner_id: int) -> bool:
         """Mark both a quarantined duplicate and its active winner as purged in one transaction.

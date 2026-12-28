@@ -879,6 +879,155 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     })
   })
 
+  test('browses Photo Library with timeline scrubber, video thumbnails, lightbox, and multi-select Live Photo purge', async ({
+    page,
+  }) => {
+    await page.goto('/library')
+    await expect(page).toHaveTitle('PhotoUnbox - Photo Library')
+    await expect(page.getByTestId('library-grid')).toBeVisible()
+    await expect(page.getByTestId('timeline-scrubber')).toBeVisible()
+
+    // Switch to dark theme and verify thumbnails (including ffmpeg video thumb) load cleanly
+    await page.getByTestId('theme-switcher').click()
+    await page.getByTestId('theme-option-dark').click()
+    await page.waitForTimeout(400)
+
+    const videoBadge = page.locator('[data-testid^="video-badge-"]').first()
+    await expect(videoBadge).toBeVisible()
+    const liveBadge = page.locator('[data-testid^="live-badge-"]').first()
+    await expect(liveBadge).toBeVisible()
+
+    // Desktop Photo Library screenshot
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await page.waitForTimeout(150)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-25-library-desktop-dark.png'),
+      fullPage: true,
+    })
+
+    // Test Jump to Month dropdown (jump to 2024) + seamless backward auto-load from lightbox
+    await page.getByTestId('library-jump-month').click()
+    await page.getByRole('option', { name: /2024/ }).first().click()
+    await expect(page.getByTestId('library-jump-banner')).toBeVisible()
+    await page.locator('.library-tile').first().click()
+    await expect(page.getByTestId('library-lightbox')).toBeVisible()
+    const jumpedFilename = await page.getByTestId('library-lightbox-filename').innerText()
+    // Clicking Previous at index 0 of a mid-timeline jump seamlessly loads newer items above
+    await expect(page.getByTestId('library-lightbox-prev-btn')).toBeVisible()
+    await page.getByTestId('library-lightbox-prev-btn').click()
+    await expect(page.getByTestId('library-lightbox-filename')).not.toHaveText(jumpedFilename)
+    await page.getByTestId('library-lightbox-close-btn').click()
+    await expect(page.getByTestId('library-jump-banner')).toBeHidden()
+
+    // Open Live Photo still in lightbox and verify Play Live toggle + navigation
+    const liveTile = page.locator('.library-tile', { has: page.locator('[data-testid^="live-badge-"]') }).first()
+    await liveTile.click()
+    await expect(page.getByTestId('library-lightbox')).toBeVisible()
+    await expect(page.getByTestId('lightbox-live-toggle-btn')).toBeVisible()
+    await page.waitForTimeout(250)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-26-library-lightbox-dark.png'),
+    })
+    await page.getByTestId('lightbox-live-toggle-btn').click()
+    await expect(page.getByTestId('lightbox-live-video-player')).toBeVisible()
+    await page.getByTestId('library-lightbox-close-btn').click()
+    await expect(page.getByTestId('library-lightbox')).toBeHidden()
+
+    // Filter to Videos only and verify video tile thumbnail loads (non-zero naturalWidth when ffmpeg present)
+    await page.getByTestId('library-type-video').click()
+    await expect(page.locator('[data-testid^="video-badge-"]').first()).toBeVisible()
+    await expect
+      .poll(async () =>
+        page
+          .locator('.library-tile-img')
+          .first()
+          .evaluate((el: HTMLImageElement) => el.naturalWidth),
+      )
+      .toBeGreaterThan(0)
+    await page.getByTestId('library-type-all').click()
+    await expect(liveBadge).toBeVisible()
+
+    // Enter Select mode, select the Live Photo still + another photo, and verify paired Live video warning
+    await page.getByTestId('library-select-mode-btn').click()
+    await expect(page.getByTestId('library-selection-bar')).toBeVisible()
+    const beforeCount = await page.locator('.library-tile').count()
+    await liveTile.click()
+    await expect(page.getByTestId('selection-live-video-note')).toContainText('paired Live video')
+    await page.waitForTimeout(200)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-27-library-select-dark.png'),
+    })
+
+    // Confirm purge via dialog and verify BOTH the Live Photo still AND its companion video are removed
+    await page.getByTestId('library-purge-selected-btn').click()
+    await expect(page.getByTestId('library-purge-dialog')).toBeVisible()
+    await expect(page.getByTestId('purge-dialog-live-warning')).toContainText(
+      '1 paired Live Photo companion video',
+    )
+    await page.getByTestId('confirm-library-purge-btn').click()
+    await expect(page.getByTestId('library-purge-dialog')).toBeHidden()
+    await expect(page.getByTestId('app-snackbar')).toContainText('Permanently purged 2 files')
+    await expect(page.locator('.library-tile')).toHaveCount(beforeCount - 2)
+
+    // Mobile viewport screenshot (390x844) with zero horizontal overflow
+    const dismissPurgeToast = page.getByRole('button', { name: 'Dismiss' })
+    if (await dismissPurgeToast.isVisible()) {
+      await dismissPurgeToast.click()
+      await expect(dismissPurgeToast).toBeHidden()
+    }
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await page.waitForTimeout(250)
+    const mobileOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth,
+    )
+    expect(mobileOverflow).toBe(false)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-28-library-mobile-dark.png'),
+    })
+
+    // Verify horizontal touch swipe left/right works on mobile full-screen lightbox
+    await page.locator('.library-tile').first().click()
+    await expect(page.getByTestId('library-lightbox')).toBeVisible()
+    const firstMobileName = await page.getByTestId('library-lightbox-filename').innerText()
+    const swipeLibraryStage = async (startX: number, startY: number, endX: number, endY: number) => {
+      await page.getByTestId('library-lightbox-stage').evaluate(
+        (el, coords) => {
+          const mkTouch = (x: number, y: number) =>
+            new Touch({ identifier: 1, target: el, clientX: x, clientY: y })
+          el.dispatchEvent(
+            new TouchEvent('touchstart', {
+              bubbles: true,
+              touches: [mkTouch(coords.startX, coords.startY)],
+              changedTouches: [mkTouch(coords.startX, coords.startY)],
+            }),
+          )
+          el.dispatchEvent(
+            new TouchEvent('touchmove', {
+              bubbles: true,
+              touches: [mkTouch(coords.endX, coords.endY)],
+              changedTouches: [mkTouch(coords.endX, coords.endY)],
+            }),
+          )
+          el.dispatchEvent(
+            new TouchEvent('touchend', {
+              bubbles: true,
+              touches: [],
+              changedTouches: [mkTouch(coords.endX, coords.endY)],
+            }),
+          )
+        },
+        { startX, startY, endX, endY },
+      )
+    }
+    await swipeLibraryStage(300, 400, 100, 405)
+    await expect(page.getByTestId('library-lightbox-filename')).not.toHaveText(firstMobileName)
+    await swipeLibraryStage(100, 400, 300, 395)
+    await expect(page.getByTestId('library-lightbox-filename')).toHaveText(firstMobileName)
+    await page.getByTestId('library-lightbox-close-btn').click()
+    await expect(page.getByTestId('library-lightbox')).toBeHidden()
+  })
+
   test('renders Google OIDC Sign-In gate and top-bar user profile menu when auth is enabled', async ({
     page,
   }) => {
