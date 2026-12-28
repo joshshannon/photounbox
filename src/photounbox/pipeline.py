@@ -627,9 +627,11 @@ class SyncPipeline:
                 tz=self.tz,
             )
         except ExifToolError as exc:
-            # Non-fatal per-file exiftool quirk (e.g. misnamed file type): log error, still preserve file
+            # Non-fatal per-file exiftool quirk (e.g. misnamed file type, read-only container,
+            # or truncated video): log warning, fall back to filesystem mtime, and still import
+            # without failing the batch or retaining staging/Drive archives.
             logger.warning("ExifTool write warning for %s: %s", media_path.name, exc)
-            batch_summary.errors += 1
+            batch_summary.metadata_warnings += 1
             resolved_dt = (
                 datetime.fromtimestamp(taken_epoch, tz=timezone.utc)
                 if taken_epoch is not None
@@ -983,13 +985,23 @@ class SyncPipeline:
             if (rescue_gps or rescue_desc) and not self.config.dry_run:
                 existing_file = Path(existing_rec.dest_path)
                 if existing_file.exists():
-                    gps_ok, desc_ok = self.exiftool.rescue_metadata(
-                        media_path,
-                        existing_file,
-                        rescue_gps=rescue_gps,
-                        rescue_description=rescue_desc,
-                        tz=self.tz,
-                    )
+                    try:
+                        gps_ok, desc_ok = self.exiftool.rescue_metadata(
+                            media_path,
+                            existing_file,
+                            rescue_gps=rescue_gps,
+                            rescue_description=rescue_desc,
+                            tz=self.tz,
+                        )
+                    except ExifToolError as exc:
+                        logger.warning(
+                            "ExifTool metadata rescue warning (%s -> %s): %s",
+                            media_path.name,
+                            existing_file.name,
+                            exc,
+                        )
+                        batch_summary.metadata_warnings += 1
+                        gps_ok, desc_ok = False, False
                     if (gps_ok or desc_ok) and db is not None and existing_rec.id is not None:
                         db.update_metadata_after_rescue(
                             existing_rec.id,
@@ -1111,13 +1123,23 @@ class SyncPipeline:
         final_has_desc = write_res.has_description
 
         if (rescue_gps or rescue_desc) and existing_file is not None and existing_file.exists():
-            gps_ok, desc_ok = self.exiftool.rescue_metadata(
-                existing_file,
-                media_path,
-                rescue_gps=rescue_gps,
-                rescue_description=rescue_desc,
-                tz=self.tz,
-            )
+            try:
+                gps_ok, desc_ok = self.exiftool.rescue_metadata(
+                    existing_file,
+                    media_path,
+                    rescue_gps=rescue_gps,
+                    rescue_description=rescue_desc,
+                    tz=self.tz,
+                )
+            except ExifToolError as exc:
+                logger.warning(
+                    "ExifTool metadata rescue warning (%s -> %s): %s",
+                    existing_file.name,
+                    media_path.name,
+                    exc,
+                )
+                batch_summary.metadata_warnings += 1
+                gps_ok, desc_ok = False, False
             if gps_ok or desc_ok:
                 final_has_gps = final_has_gps or gps_ok
                 final_has_desc = final_has_desc or desc_ok
@@ -1465,7 +1487,7 @@ class SyncPipeline:
             )
         except ExifToolError as exc:
             logger.warning("ExifTool write warning while restoring %s: %s", media_path.name, exc)
-            batch_summary.errors += 1
+            batch_summary.metadata_warnings += 1
             resolved_dt = (
                 datetime.fromtimestamp(taken_epoch, tz=timezone.utc)
                 if taken_epoch is not None
@@ -1479,8 +1501,9 @@ class SyncPipeline:
                 metadata_written=False,
                 gps_written=False,
                 description_written=False,
-                timestamp_written=False,
                 resolved_dt_utc=resolved_dt,
+                has_gps=existing_embedded.has_gps,
+                has_description=existing_embedded.has_description,
             )
 
         if write_res.metadata_written:

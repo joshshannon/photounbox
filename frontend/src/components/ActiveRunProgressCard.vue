@@ -116,6 +116,14 @@
         >
           {{ errorsCount.toLocaleString() }}
         </div>
+        <div
+          v-if="metadataWarningsCount > 0"
+          class="text-caption text-warning"
+          data-testid="active-run-metadata-warnings"
+        >
+          {{ metadataWarningsCount.toLocaleString() }} metadata
+          {{ metadataWarningsCount === 1 ? 'warning' : 'warnings' }}
+        </div>
       </v-col>
     </v-row>
   </v-card>
@@ -284,4 +292,5 @@ const exactDupesCount = computed(
 )
 const visualDupesLabel = computed(() => formatVisualDupesSummary(summary.value))
 const errorsCount = computed(() => summary.value?.errors ?? 0)
+const metadataWarningsCount = computed(() => summary.value?.metadata_warnings ?? 0)
 </script>

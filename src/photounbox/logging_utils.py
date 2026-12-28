@@ -170,6 +170,7 @@ class BatchSummary:
     new_imported: int = 0
     restored_missing: int = 0
     metadata_merged: int = 0
+    metadata_warnings: int = 0
     gps_written: int = 0
     exact_dupes_skipped_same_account: int = 0
     exact_dupes_skipped_cross_account: int = 0
@@ -200,6 +201,7 @@ class AccountSummary:
     new_imported: int = 0
     restored_missing: int = 0
     metadata_merged: int = 0
+    metadata_warnings: int = 0
     gps_written: int = 0
     exact_dupes_skipped_same_account: int = 0
     exact_dupes_skipped_cross_account: int = 0
@@ -220,6 +222,7 @@ class AccountSummary:
         self.new_imported += batch.new_imported
         self.restored_missing += batch.restored_missing
         self.metadata_merged += batch.metadata_merged
+        self.metadata_warnings += batch.metadata_warnings
         self.gps_written += batch.gps_written
         self.exact_dupes_skipped_same_account += batch.exact_dupes_skipped_same_account
         self.exact_dupes_skipped_cross_account += batch.exact_dupes_skipped_cross_account
@@ -241,6 +244,7 @@ class AccountSummary:
             "new_imported": self.new_imported,
             "restored_missing": self.restored_missing,
             "metadata_merged": self.metadata_merged,
+            "metadata_warnings": self.metadata_warnings,
             "gps_written": self.gps_written,
             "exact_dupes_skipped_same_account": self.exact_dupes_skipped_same_account,
             "exact_dupes_skipped_cross_account": self.exact_dupes_skipped_cross_account,
@@ -285,6 +289,7 @@ class RunSummary:
             "new_imported": sum(a.new_imported for a in self.accounts.values()),
             "restored_missing": sum(a.restored_missing for a in self.accounts.values()),
             "metadata_merged": sum(a.metadata_merged for a in self.accounts.values()),
+            "metadata_warnings": sum(a.metadata_warnings for a in self.accounts.values()),
             "gps_written": sum(a.gps_written for a in self.accounts.values()),
             "exact_dupes_skipped_same_account": sum(
                 a.exact_dupes_skipped_same_account for a in self.accounts.values()
@@ -479,6 +484,7 @@ class RunProgressTracker:
                     "new_imported",
                     "restored_missing",
                     "metadata_merged",
+                    "metadata_warnings",
                     "gps_written",
                     "exact_dupes_skipped_same_account",
                     "exact_dupes_skipped_cross_account",

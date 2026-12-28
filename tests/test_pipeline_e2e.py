@@ -427,3 +427,128 @@ def test_purge_trashed_from_library_removes_same_account_and_protects_other_acco
     remaining = list(app_config.photos_dir.rglob("*.jpg"))
     assert len(remaining) == 1
     assert "IMG_SHARED" in remaining[0].name
+
+
+def test_exiftool_write_warning_does_not_fail_batch_or_block_cleanup(
+    app_config: AppConfig, tmp_path: Path
+) -> None:
+    """Non-fatal ExifTool write warnings (e.g. JPEG bytes misnamed .png) must still import,
+    record metadata_warnings without incrementing errors, mark the batch completed, clean up
+    staging zips, and also work cleanly during missing-file restores."""
+    ts = int(datetime(2024, 6, 15, 16, 0, 0, tzinfo=timezone.utc).timestamp())
+    valid_bytes = save_image(tmp_path / "valid.jpg", width=640, height=480, seed=101).read_bytes()
+    # Real JPEG bytes stored with a .png extension — ExifTool rejects writes with
+    # "Not a valid PNG (looks more like a JPEG)".
+    misnamed_jpeg_bytes = save_image(
+        tmp_path / "misnamed_src.jpg", width=640, height=480, seed=102
+    ).read_bytes()
+
+    app_config.delete_local_zips = True
+    zip_path = app_config.staging_dir / "account_a" / "takeout-20260903T000000Z-1-001.zip"
+    write_zip(
+        zip_path,
+        {
+            "Takeout/Google Photos/Photos from 2024/IMG_VALID.jpg": valid_bytes,
+            "Takeout/Google Photos/Photos from 2024/IMG_VALID.jpg.json": make_takeout_json(
+                title="IMG_VALID.jpg", taken_ts=ts
+            ),
+            "Takeout/Google Photos/Photos from 2024/IMG_MISNAMED.png": misnamed_jpeg_bytes,
+            "Takeout/Google Photos/Photos from 2024/IMG_MISNAMED.png.json": make_takeout_json(
+                title="IMG_MISNAMED.png", taken_ts=ts
+            ),
+        },
+    )
+
+    summary = SyncPipeline(app_config).run(local_only=True)
+    acc = summary.accounts["account_a"]
+    assert acc.new_imported == 2
+    assert acc.metadata_warnings == 1
+    assert acc.errors == 0
+    assert summary.total_errors == 0
+    assert summary.to_dict()["metadata_warnings"] == 1
+
+    # Staging zip cleaned up & batch recorded as completed (will not loop on next run)
+    assert not zip_path.exists()
+    with DedupeDB(app_config.db_path) as db:
+        assert db.is_batch_completed("account_a", "takeout-20260903T000000Z-1")
+
+    imported_pngs = list(app_config.photos_dir.rglob("*IMG_MISNAMED*.png"))
+    assert len(imported_pngs) == 1
+    assert abs(imported_pngs[0].stat().st_mtime - ts) <= 2
+
+    # Remove the misnamed file from /photos and verify self-healing restore also succeeds cleanly
+    imported_pngs[0].unlink()
+    restore_zip = app_config.staging_dir / "account_a" / "takeout-20260904T000000Z-1-001.zip"
+    write_zip(
+        restore_zip,
+        {
+            "Takeout/Google Photos/Photos from 2024/IMG_MISNAMED.png": misnamed_jpeg_bytes,
+            "Takeout/Google Photos/Photos from 2024/IMG_MISNAMED.png.json": make_takeout_json(
+                title="IMG_MISNAMED.png", taken_ts=ts
+            ),
+        },
+    )
+
+    restore_summary = SyncPipeline(app_config).run(local_only=True)
+    restore_acc = restore_summary.accounts["account_a"]
+    assert restore_acc.restored_missing == 1
+    assert restore_acc.metadata_warnings == 1
+    assert restore_acc.errors == 0
+    assert not restore_zip.exists()
+    assert imported_pngs[0].exists()
+    assert abs(imported_pngs[0].stat().st_mtime - ts) <= 2
+
+
+def test_exiftool_rescue_warning_does_not_fail_batch(
+    app_config: AppConfig, tmp_path: Path
+) -> None:
+    """An ExifToolError during duplicate metadata rescue must be recorded as a warning,
+    still complete duplicate quarantine, and not fail the batch."""
+    from photounbox.exif_writer import ExifToolError
+
+    ts = int(datetime(2024, 6, 16, 12, 0, 0, tzinfo=timezone.utc).timestamp())
+    hi_bytes = save_image(tmp_path / "hi.jpg", width=800, height=600, seed=111).read_bytes()
+    lo_bytes = save_image(tmp_path / "lo.jpg", width=400, height=300, seed=111).read_bytes()
+
+    app_config.delete_local_zips = True
+    write_zip(
+        app_config.staging_dir / "account_a" / "takeout-20260905T000000Z-001.zip",
+        {
+            "Takeout/Google Photos/Photos from 2024/IMG_HI.jpg": hi_bytes,
+            "Takeout/Google Photos/Photos from 2024/IMG_HI.jpg.json": make_takeout_json(
+                title="IMG_HI.jpg", taken_ts=ts
+            ),
+        },
+    )
+    first = SyncPipeline(app_config).run(local_only=True)
+    assert first.total_errors == 0
+
+    zip2 = app_config.staging_dir / "account_b" / "takeout-20260906T000000Z-001.zip"
+    write_zip(
+        zip2,
+        {
+            "Takeout/Google Photos/Photos from 2024/IMG_LO.jpg": lo_bytes,
+            "Takeout/Google Photos/Photos from 2024/IMG_LO.jpg.json": make_takeout_json(
+                title="IMG_LO.jpg",
+                taken_ts=ts + 30,
+                geo=(40.7128, -74.0060, 10.0),
+                description="GPS from loser",
+            ),
+        },
+    )
+
+    pipeline = SyncPipeline(app_config)
+    with patch.object(
+        pipeline.exiftool,
+        "rescue_metadata",
+        side_effect=ExifToolError("Not a valid HEIC (looks more like a JPEG)"),
+    ):
+        second = pipeline.run(local_only=True)
+
+    acc_b = second.accounts["account_b"]
+    assert acc_b.phash_dupes_quarantined == 1
+    assert acc_b.metadata_warnings == 1
+    assert acc_b.errors == 0
+    assert not zip2.exists()
+    with DedupeDB(app_config.db_path) as db:
+        assert db.is_batch_completed("account_b", "takeout-20260906T000000Z")

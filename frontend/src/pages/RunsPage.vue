@@ -168,9 +168,22 @@
         </template>
 
         <template #item.errors="{ item }">
-          <span :class="(item.summary?.errors ?? 0) > 0 ? 'text-error font-weight-bold' : ''">
-            {{ item.summary?.errors ?? 0 }}
-          </span>
+          <div class="py-2 text-right">
+            <span :class="(item.summary?.errors ?? 0) > 0 ? 'text-error font-weight-bold' : ''">
+              {{ item.summary?.errors ?? 0 }}
+            </span>
+            <div
+              v-if="(item.summary?.metadata_warnings ?? 0) > 0"
+              class="text-caption text-warning text-no-wrap"
+            >
+              {{ item.summary?.metadata_warnings }}
+              {{ item.summary?.metadata_warnings === 1 ? 'warning' : 'warnings' }}
+              <v-tooltip activator="parent" location="top">
+                Non-fatal ExifTool write warnings (e.g. misnamed file extensions or read-only
+                formats). Files still imported with filesystem timestamps preserved.
+              </v-tooltip>
+            </div>
+          </div>
         </template>
 
         <template #item.logs="{ item }">

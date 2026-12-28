@@ -157,6 +157,7 @@ export interface RunSummaryMetrics {
   new_imported?: number
   restored_missing?: number
   metadata_merged?: number
+  metadata_warnings?: number
   gps_written?: number
   exact_dupes_skipped_same_account?: number
   exact_dupes_skipped_cross_account?: number
