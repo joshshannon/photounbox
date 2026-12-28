@@ -757,372 +757,380 @@
     </v-dialog>
 
     <!-- Confirm Purge Single Dialog -->
-    <v-dialog v-model="purgeOneDialogOpen" max-width="460">
-      <v-card class="pa-2">
-        <v-card-title class="text-h6">Purge quarantined duplicate?</v-card-title>
-        <v-card-text class="text-body-2 text-medium-emphasis">
-          Permanently delete <strong>{{ pendingActionPair?.loser.original_filename }}</strong> from
-          <code class="mono-code">/dupes_review/</code>? The winning higher-resolution copy in
-          <code class="mono-code">/photos/</code> will not be touched.
-        </v-card-text>
-        <v-card-actions>
-          <v-spacer />
-          <v-btn variant="text" @click="purgeOneDialogOpen = false">Cancel</v-btn>
-          <v-btn variant="flat" color="error" :loading="purging" @click="confirmPurgeOne">
-            Purge File
-          </v-btn>
-        </v-card-actions>
-      </v-card>
-    </v-dialog>
+    <AppDialog
+      v-model="purgeOneDialogOpen"
+      title="Purge quarantined duplicate?"
+      :max-width="460"
+      close-label="Cancel"
+      close-aria-label="Close purge dialog"
+      test-id="purge-one-dialog"
+      close-icon-test-id="close-purge-one-icon-btn"
+      body-class="text-body-2 text-medium-emphasis"
+    >
+      Permanently delete <strong>{{ pendingActionPair?.loser.original_filename }}</strong> from
+      <code class="mono-code">/dupes_review/</code>? The winning higher-resolution copy in
+      <code class="mono-code">/photos/</code> will not be touched.
+      <template #actions>
+        <v-btn variant="flat" color="error" :loading="purging" @click="confirmPurgeOne">
+          Purge File
+        </v-btn>
+      </template>
+    </AppDialog>
 
     <!-- Confirm Keep Both Dialog -->
-    <v-dialog v-model="keepBothDialogOpen" max-width="480">
-      <v-card class="pa-2">
-        <v-card-title class="text-h6">Keep both photos?</v-card-title>
-        <v-card-text class="text-body-2 text-medium-emphasis">
-          Restore <strong>{{ pendingActionPair?.loser.original_filename }}</strong> from
-          <code class="mono-code">/dupes_review/</code> into its chronological folder under
-          <code class="mono-code">/photos/</code> and mark it active in
-          <code class="mono-code">/data/sync.db</code>? Both photos will be kept in your library.
-        </v-card-text>
-        <v-card-actions>
-          <v-spacer />
-          <v-btn variant="text" @click="keepBothDialogOpen = false">Cancel</v-btn>
-          <v-btn
-            variant="flat"
-            color="primary"
-            :loading="purging"
-            data-testid="confirm-keep-both-btn"
-            @click="confirmKeepBoth"
-          >
-            Keep Both
-          </v-btn>
-        </v-card-actions>
-      </v-card>
-    </v-dialog>
+    <AppDialog
+      v-model="keepBothDialogOpen"
+      title="Keep both photos?"
+      :max-width="480"
+      close-label="Cancel"
+      close-aria-label="Close keep both dialog"
+      test-id="keep-both-dialog"
+      close-icon-test-id="close-keep-both-icon-btn"
+      body-class="text-body-2 text-medium-emphasis"
+    >
+      Restore <strong>{{ pendingActionPair?.loser.original_filename }}</strong> from
+      <code class="mono-code">/dupes_review/</code> into its chronological folder under
+      <code class="mono-code">/photos/</code> and mark it active in
+      <code class="mono-code">/data/sync.db</code>? Both photos will be kept in your library.
+      <template #actions>
+        <v-btn
+          variant="flat"
+          color="primary"
+          :loading="purging"
+          data-testid="confirm-keep-both-btn"
+          @click="confirmKeepBoth"
+        >
+          Keep Both
+        </v-btn>
+      </template>
+    </AppDialog>
 
     <!-- Confirm Swap Winner Dialog -->
-    <v-dialog v-model="swapWinnerDialogOpen" max-width="480">
-      <v-card class="pa-2">
-        <v-card-title class="text-h6">Swap quarantined photo with winner?</v-card-title>
-        <v-card-text class="text-body-2 text-medium-emphasis">
-          Promote <strong>{{ pendingActionPair?.loser.original_filename }}</strong> into
-          <code class="mono-code">/photos/</code> and move the current winner
-          (<strong>{{ pendingActionPair?.winner?.filename }}</strong>) to
-          <code class="mono-code">/dupes_review/</code>? Neither file is deleted — you can purge the
-          old winner afterward if you wish.
-        </v-card-text>
-        <v-card-actions>
-          <v-spacer />
-          <v-btn variant="text" @click="swapWinnerDialogOpen = false">Cancel</v-btn>
-          <v-btn
-            variant="flat"
-            color="primary"
-            :loading="purging"
-            data-testid="confirm-swap-winner-btn"
-            @click="confirmSwapWinner"
-          >
-            Swap Winner
-          </v-btn>
-        </v-card-actions>
-      </v-card>
-    </v-dialog>
+    <AppDialog
+      v-model="swapWinnerDialogOpen"
+      title="Swap quarantined photo with winner?"
+      :max-width="480"
+      close-label="Cancel"
+      close-aria-label="Close swap winner dialog"
+      test-id="swap-winner-dialog"
+      close-icon-test-id="close-swap-winner-icon-btn"
+      body-class="text-body-2 text-medium-emphasis"
+    >
+      Promote <strong>{{ pendingActionPair?.loser.original_filename }}</strong> into
+      <code class="mono-code">/photos/</code> and move the current winner
+      (<strong>{{ pendingActionPair?.winner?.filename }}</strong>) to
+      <code class="mono-code">/dupes_review/</code>? Neither file is deleted — you can purge the
+      old winner afterward if you wish.
+      <template #actions>
+        <v-btn
+          variant="flat"
+          color="primary"
+          :loading="purging"
+          data-testid="confirm-swap-winner-btn"
+          @click="confirmSwapWinner"
+        >
+          Swap Winner
+        </v-btn>
+      </template>
+    </AppDialog>
 
     <!-- Confirm Purge Both Dialog -->
-    <v-dialog v-model="purgeBothDialogOpen" max-width="480">
-      <v-card class="pa-2">
-        <v-card-title class="text-h6 text-error">Permanently delete both photos?</v-card-title>
-        <v-card-text class="text-body-2 text-medium-emphasis">
-          This will permanently delete <strong>both</strong> files from disk:
-          <ul class="mt-2 ml-4">
-            <li>
-              <strong>{{ pendingActionPair?.loser.original_filename }}</strong> in
-              <code class="mono-code">/dupes_review/</code>
-            </li>
-            <li>
-              <strong>{{ pendingActionPair?.winner?.filename }}</strong> in
-              <code class="mono-code">/photos/</code>
-            </li>
-          </ul>
-          <div class="mt-2">
-            Both hashes remain in <code class="mono-code">/data/sync.db</code> so future yearly
-            Takeout exports automatically skip them.
-          </div>
-        </v-card-text>
-        <v-card-actions>
-          <v-spacer />
-          <v-btn variant="text" @click="purgeBothDialogOpen = false">Cancel</v-btn>
-          <v-btn
-            variant="flat"
-            color="error"
-            :loading="purging"
-            data-testid="confirm-purge-both-btn"
-            @click="confirmPurgeBoth"
-          >
-            Purge Both
-          </v-btn>
-        </v-card-actions>
-      </v-card>
-    </v-dialog>
+    <AppDialog
+      v-model="purgeBothDialogOpen"
+      title="Permanently delete both photos?"
+      title-class="text-error"
+      :max-width="480"
+      close-label="Cancel"
+      close-aria-label="Close purge both dialog"
+      test-id="purge-both-dialog"
+      close-icon-test-id="close-purge-both-icon-btn"
+      body-class="text-body-2 text-medium-emphasis"
+    >
+      This will permanently delete <strong>both</strong> files from disk:
+      <ul class="mt-2 ml-4">
+        <li>
+          <strong>{{ pendingActionPair?.loser.original_filename }}</strong> in
+          <code class="mono-code">/dupes_review/</code>
+        </li>
+        <li>
+          <strong>{{ pendingActionPair?.winner?.filename }}</strong> in
+          <code class="mono-code">/photos/</code>
+        </li>
+      </ul>
+      <div class="mt-2">
+        Both hashes remain in <code class="mono-code">/data/sync.db</code> so future yearly
+        Takeout exports automatically skip them.
+      </div>
+      <template #actions>
+        <v-btn
+          variant="flat"
+          color="error"
+          :loading="purging"
+          data-testid="confirm-purge-both-btn"
+          @click="confirmPurgeBoth"
+        >
+          Purge Both
+        </v-btn>
+      </template>
+    </AppDialog>
 
     <!-- Confirm Purge Loaded Dialog -->
-    <v-dialog v-model="purgeLoadedDialogOpen" max-width="460">
-      <v-card class="pa-2">
-        <v-card-title class="text-h6">
-          Purge {{ dupes.length }} loaded file(s)?
-        </v-card-title>
-        <v-card-text class="text-body-2 text-medium-emphasis">
-          Only the <strong>{{ dupes.length }}</strong> quarantined duplicates currently loaded on
-          screen will be deleted from <code class="mono-code">/dupes_review/</code>. Winning files
-          in <code class="mono-code">/photos/</code> will not be touched.
-        </v-card-text>
-        <v-card-actions>
-          <v-spacer />
-          <v-btn variant="text" @click="purgeLoadedDialogOpen = false">Cancel</v-btn>
-          <v-btn variant="flat" color="error" :loading="purging" @click="confirmPurgeLoaded">
-            Purge Loaded
-          </v-btn>
-        </v-card-actions>
-      </v-card>
-    </v-dialog>
+    <AppDialog
+      v-model="purgeLoadedDialogOpen"
+      :title="`Purge ${dupes.length} loaded file(s)?`"
+      :max-width="460"
+      close-label="Cancel"
+      close-aria-label="Close purge loaded dialog"
+      test-id="purge-loaded-dialog"
+      close-icon-test-id="close-purge-loaded-icon-btn"
+      body-class="text-body-2 text-medium-emphasis"
+    >
+      Only the <strong>{{ dupes.length }}</strong> quarantined duplicates currently loaded on
+      screen will be deleted from <code class="mono-code">/dupes_review/</code>. Winning files
+      in <code class="mono-code">/photos/</code> will not be touched.
+      <template #actions>
+        <v-btn variant="flat" color="error" :loading="purging" @click="confirmPurgeLoaded">
+          Purge Loaded
+        </v-btn>
+      </template>
+    </AppDialog>
 
     <!-- Confirm Purge All / Filtered Dialog -->
-    <v-dialog v-model="purgeAllDialogOpen" max-width="480">
-      <v-card class="pa-2">
-        <v-card-title class="text-h6">
-          <template v-if="hasActiveFilters">
-            Purge {{ purgeBulkTargetCount.toLocaleString() }} filtered file(s)?
-          </template>
-          <template v-else>
-            Purge all {{ purgeBulkTargetCount.toLocaleString() }} quarantined file(s)?
-          </template>
-        </v-card-title>
-        <v-card-text class="text-body-2 text-medium-emphasis">
-          <template v-if="hasActiveFilters">
-            Permanently delete only the
-            <strong>{{ purgeBulkTargetCount.toLocaleString() }}</strong> quarantined duplicates
-            matching <strong>{{ activeFilterSummary }}</strong> from
-            <code class="mono-code">/dupes_review/</code> while preserving their hashes in
-            <code class="mono-code">/data/sync.db</code>. Other quarantined items outside this
-            filter and all winning files in <code class="mono-code">/photos/</code> will not be
-            touched.
-          </template>
-          <template v-else>
-            All files in <code class="mono-code">/dupes_review/</code> will be permanently deleted
-            while preserving their hashes in <code class="mono-code">/data/sync.db</code>. Winning
-            files in <code class="mono-code">/photos/</code> will not be touched.
-          </template>
-        </v-card-text>
-        <v-card-actions>
-          <v-spacer />
-          <v-btn variant="text" @click="purgeAllDialogOpen = false">Cancel</v-btn>
-          <v-btn variant="flat" color="error" :loading="purging" @click="confirmPurgeAll">
-            {{ hasActiveFilters ? 'Purge Filtered' : 'Purge All' }}
-          </v-btn>
-        </v-card-actions>
-      </v-card>
-    </v-dialog>
+    <AppDialog
+      v-model="purgeAllDialogOpen"
+      :title="
+        hasActiveFilters
+          ? `Purge ${purgeBulkTargetCount.toLocaleString()} filtered file(s)?`
+          : `Purge all ${purgeBulkTargetCount.toLocaleString()} quarantined file(s)?`
+      "
+      :max-width="480"
+      close-label="Cancel"
+      close-aria-label="Close purge all dialog"
+      test-id="purge-all-dialog"
+      close-icon-test-id="close-purge-all-icon-btn"
+      body-class="text-body-2 text-medium-emphasis"
+    >
+      <template v-if="hasActiveFilters">
+        Permanently delete only the
+        <strong>{{ purgeBulkTargetCount.toLocaleString() }}</strong> quarantined duplicates
+        matching <strong>{{ activeFilterSummary }}</strong> from
+        <code class="mono-code">/dupes_review/</code> while preserving their hashes in
+        <code class="mono-code">/data/sync.db</code>. Other quarantined items outside this
+        filter and all winning files in <code class="mono-code">/photos/</code> will not be
+        touched.
+      </template>
+      <template v-else>
+        All files in <code class="mono-code">/dupes_review/</code> will be permanently deleted
+        while preserving their hashes in <code class="mono-code">/data/sync.db</code>. Winning
+        files in <code class="mono-code">/photos/</code> will not be touched.
+      </template>
+      <template #actions>
+        <v-btn variant="flat" color="error" :loading="purging" @click="confirmPurgeAll">
+          {{ hasActiveFilters ? 'Purge Filtered' : 'Purge All' }}
+        </v-btn>
+      </template>
+    </AppDialog>
 
     <!-- Retroactive Google Photos Edit Cleanup Preview & Confirm Dialog -->
-    <v-dialog v-model="reconcileDialogOpen" max-width="600" scrollable>
-      <v-card data-testid="reconcile-edits-dialog">
-        <v-card-title
-          class="d-flex flex-wrap align-center justify-space-between ga-2 px-5 pt-4 pb-2 text-h6"
-          data-testid="reconcile-dialog-header"
+    <AppDialog
+      v-model="reconcileDialogOpen"
+      title="Clean Up Google Photos Edits"
+      :max-width="600"
+      scrollable
+      fullscreen-on-mobile
+      :close-label="reconcilePreview && reconcilePreview.total_actions > 0 ? 'Cancel' : 'Close'"
+      close-aria-label="Close edit cleanup dialog"
+      test-id="reconcile-edits-dialog"
+      header-test-id="reconcile-dialog-header"
+      close-icon-test-id="close-reconcile-edits-icon-btn"
+      close-button-test-id="close-reconcile-edits-footer-btn"
+      body-class="text-body-2 text-medium-emphasis"
+    >
+      <template #header-meta>
+        <v-chip
+          v-if="reconcilePreview"
+          size="x-small"
+          color="primary"
+          variant="tonal"
+          class="mono-code flex-shrink-0"
+          data-testid="reconcile-policy-chip"
         >
-          <span class="text-wrap">Clean Up Google Photos Edits</span>
-          <v-chip
-            v-if="reconcilePreview"
-            size="x-small"
-            color="primary"
-            variant="tonal"
-            class="mono-code flex-shrink-0"
-            data-testid="reconcile-policy-chip"
-          >
-            EDIT_POLICY={{ reconcilePreview.edit_policy }}
-          </v-chip>
-        </v-card-title>
+          EDIT_POLICY={{ reconcilePreview.edit_policy }}
+        </v-chip>
+      </template>
 
-        <v-divider />
+      <template v-if="reconcilePreview">
+        <template v-if="reconcilePreview.edit_policy === 'keep_both'">
+          <v-alert type="info" variant="tonal" rounded="lg">
+            Your container is configured with <code class="mono-code">EDIT_POLICY=keep_both</code>,
+            so originals and edited variants are kept side-by-side. Set
+            <code class="mono-code">EDIT_POLICY=prefer_skip</code> (default) or
+            <code class="mono-code">prefer_quarantine</code> to clean up superseded originals.
+          </v-alert>
+        </template>
 
-        <v-card-text v-if="reconcilePreview" class="px-5 py-4 text-body-2 text-medium-emphasis">
-          <template v-if="reconcilePreview.edit_policy === 'keep_both'">
-            <v-alert type="info" variant="tonal" rounded="lg">
-              Your container is configured with <code class="mono-code">EDIT_POLICY=keep_both</code>,
-              so originals and edited variants are kept side-by-side. Set
-              <code class="mono-code">EDIT_POLICY=prefer_skip</code> (default) or
-              <code class="mono-code">prefer_quarantine</code> to clean up superseded originals.
-            </v-alert>
-          </template>
-
-          <template v-else-if="reconcilePreview.total_actions === 0">
-            <div class="d-flex align-center ga-3 py-2">
-              <v-icon icon="mdi-check-circle-outline" color="success" size="28" />
-              <div>
-                <div class="text-body-1 font-weight-medium text-high-emphasis">
-                  Your library is already clean!
-                </div>
-                <div class="text-caption text-medium-emphasis">
-                  No same-account Google Photos edits or Pixel Portrait pairs need cleanup.
-                </div>
+        <template v-else-if="reconcilePreview.total_actions === 0">
+          <div class="d-flex align-center ga-3 py-2">
+            <v-icon icon="mdi-check-circle-outline" color="success" size="28" />
+            <div>
+              <div class="text-body-1 font-weight-medium text-high-emphasis">
+                Your library is already clean!
+              </div>
+              <div class="text-caption text-medium-emphasis">
+                No same-account Google Photos edits or Pixel Portrait pairs need cleanup.
               </div>
             </div>
-          </template>
+          </div>
+        </template>
 
-          <template v-else>
-            <p class="mb-3">
-              Dry-run scan found <strong>{{ reconcilePreview.groups_matched.toLocaleString() }}</strong>
-              same-account edit {{ reconcilePreview.groups_matched === 1 ? 'pair' : 'pairs' }}
-              ready to clean up:
-            </p>
-            <div class="d-flex flex-column ga-2 mb-4" data-testid="reconcile-summary-list">
-              <div
-                v-if="reconcilePreview.edits_promoted_from_quarantine > 0"
-                class="d-flex align-start ga-2 text-body-2 text-high-emphasis"
-              >
-                <v-icon
-                  icon="mdi-arrow-up-bold-circle-outline"
-                  size="18"
-                  class="mt-1 flex-shrink-0 text-medium-emphasis"
-                />
-                <span>
-                  Promote <strong>{{ reconcilePreview.edits_promoted_from_quarantine.toLocaleString() }}</strong>
-                  edit(s) from <code class="mono-code">/dupes_review/</code> into
-                  <code class="mono-code">/photos/</code>
-                </span>
-              </div>
-              <div
-                v-if="reconcilePreview.photos_originals_removed > 0"
-                class="d-flex align-start ga-2 text-body-2 text-high-emphasis"
-              >
-                <v-icon
-                  icon="mdi-delete-outline"
-                  size="18"
-                  class="mt-1 flex-shrink-0 text-medium-emphasis"
-                />
-                <span>
-                  Remove <strong>{{ reconcilePreview.photos_originals_removed.toLocaleString() }}</strong>
-                  superseded original(s) from <code class="mono-code">/photos/</code>
-                </span>
-              </div>
-              <div
-                v-if="reconcilePreview.photos_originals_quarantined > 0"
-                class="d-flex align-start ga-2 text-body-2 text-high-emphasis"
-              >
-                <v-icon
-                  icon="mdi-folder-move-outline"
-                  size="18"
-                  class="mt-1 flex-shrink-0 text-medium-emphasis"
-                />
-                <span>
-                  Move <strong>{{ reconcilePreview.photos_originals_quarantined.toLocaleString() }}</strong>
-                  superseded original(s) from <code class="mono-code">/photos/</code> to
-                  <code class="mono-code">/dupes_review/</code>
-                </span>
-              </div>
-              <div
-                v-if="reconcilePreview.dupes_originals_cleared > 0"
-                class="d-flex align-start ga-2 text-body-2 text-high-emphasis"
-              >
-                <v-icon
-                  icon="mdi-broom"
-                  size="18"
-                  class="mt-1 flex-shrink-0 text-medium-emphasis"
-                />
-                <span>
-                  Clear <strong>{{ reconcilePreview.dupes_originals_cleared.toLocaleString() }}</strong>
-                  superseded original(s) from <code class="mono-code">/dupes_review/</code>
-                </span>
-              </div>
-              <div
-                v-if="reconcilePreview.dupes_tagged_as_edit > 0"
-                class="d-flex align-start ga-2 text-body-2 text-high-emphasis"
-              >
-                <v-icon
-                  icon="mdi-tag-outline"
-                  size="18"
-                  class="mt-1 flex-shrink-0 text-medium-emphasis"
-                />
-                <span>
-                  Tag <strong>{{ reconcilePreview.dupes_tagged_as_edit.toLocaleString() }}</strong>
-                  quarantined pair(s) as Google Photos Edits
-                </span>
-              </div>
-              <div
-                v-if="reconcilePreview.metadata_rescued > 0"
-                class="d-flex align-start ga-2 text-body-2 text-high-emphasis"
-              >
-                <v-icon
-                  icon="mdi-map-marker-check-outline"
-                  size="18"
-                  class="mt-1 flex-shrink-0 text-medium-emphasis"
-                />
-                <span>
-                  Rescue missing GPS/captions into <strong>{{ reconcilePreview.metadata_rescued.toLocaleString() }}</strong>
-                  winning edit(s)
-                </span>
-              </div>
+        <template v-else>
+          <p class="mt-0 mb-3">
+            Dry-run scan found <strong>{{ reconcilePreview.groups_matched.toLocaleString() }}</strong>
+            same-account edit {{ reconcilePreview.groups_matched === 1 ? 'pair' : 'pairs' }}
+            ready to clean up:
+          </p>
+          <div class="d-flex flex-column ga-2 mb-4" data-testid="reconcile-summary-list">
+            <div
+              v-if="reconcilePreview.edits_promoted_from_quarantine > 0"
+              class="d-flex align-start ga-2 text-body-2 text-high-emphasis"
+            >
+              <v-icon
+                icon="mdi-arrow-up-bold-circle-outline"
+                size="18"
+                class="mt-1 flex-shrink-0 text-medium-emphasis"
+              />
+              <span>
+                Promote <strong>{{ reconcilePreview.edits_promoted_from_quarantine.toLocaleString() }}</strong>
+                edit(s) from <code class="mono-code">/dupes_review/</code> into
+                <code class="mono-code">/photos/</code>
+              </span>
             </div>
+            <div
+              v-if="reconcilePreview.photos_originals_removed > 0"
+              class="d-flex align-start ga-2 text-body-2 text-high-emphasis"
+            >
+              <v-icon
+                icon="mdi-delete-outline"
+                size="18"
+                class="mt-1 flex-shrink-0 text-medium-emphasis"
+              />
+              <span>
+                Remove <strong>{{ reconcilePreview.photos_originals_removed.toLocaleString() }}</strong>
+                superseded original(s) from <code class="mono-code">/photos/</code>
+              </span>
+            </div>
+            <div
+              v-if="reconcilePreview.photos_originals_quarantined > 0"
+              class="d-flex align-start ga-2 text-body-2 text-high-emphasis"
+            >
+              <v-icon
+                icon="mdi-folder-move-outline"
+                size="18"
+                class="mt-1 flex-shrink-0 text-medium-emphasis"
+              />
+              <span>
+                Move <strong>{{ reconcilePreview.photos_originals_quarantined.toLocaleString() }}</strong>
+                superseded original(s) from <code class="mono-code">/photos/</code> to
+                <code class="mono-code">/dupes_review/</code>
+              </span>
+            </div>
+            <div
+              v-if="reconcilePreview.dupes_originals_cleared > 0"
+              class="d-flex align-start ga-2 text-body-2 text-high-emphasis"
+            >
+              <v-icon
+                icon="mdi-broom"
+                size="18"
+                class="mt-1 flex-shrink-0 text-medium-emphasis"
+              />
+              <span>
+                Clear <strong>{{ reconcilePreview.dupes_originals_cleared.toLocaleString() }}</strong>
+                superseded original(s) from <code class="mono-code">/dupes_review/</code>
+              </span>
+            </div>
+            <div
+              v-if="reconcilePreview.dupes_tagged_as_edit > 0"
+              class="d-flex align-start ga-2 text-body-2 text-high-emphasis"
+            >
+              <v-icon
+                icon="mdi-tag-outline"
+                size="18"
+                class="mt-1 flex-shrink-0 text-medium-emphasis"
+              />
+              <span>
+                Tag <strong>{{ reconcilePreview.dupes_tagged_as_edit.toLocaleString() }}</strong>
+                quarantined pair(s) as Google Photos Edits
+              </span>
+            </div>
+            <div
+              v-if="reconcilePreview.metadata_rescued > 0"
+              class="d-flex align-start ga-2 text-body-2 text-high-emphasis"
+            >
+              <v-icon
+                icon="mdi-map-marker-check-outline"
+                size="18"
+                class="mt-1 flex-shrink-0 text-medium-emphasis"
+              />
+              <span>
+                Rescue missing GPS/captions into <strong>{{ reconcilePreview.metadata_rescued.toLocaleString() }}</strong>
+                winning edit(s)
+              </span>
+            </div>
+          </div>
 
-            <div v-if="reconcilePreview.sample_actions.length" class="mt-2">
-              <div class="text-caption font-weight-medium text-high-emphasis mb-1">
-                Sample changes ({{ reconcilePreview.sample_actions.length }} shown):
-              </div>
+          <div v-if="reconcilePreview.sample_actions.length" class="mt-2">
+            <div class="text-caption font-weight-medium text-high-emphasis mb-1">
+              Sample changes ({{ reconcilePreview.sample_actions.length }} shown):
+            </div>
+            <div
+              class="rounded-lg border px-3 py-1 mono-code text-caption overflow-y-auto"
+              style="max-height: 240px"
+              data-testid="reconcile-samples-list"
+            >
               <div
-                class="rounded-lg border px-3 py-1 mono-code text-caption overflow-y-auto"
-                style="max-height: 210px"
-                data-testid="reconcile-samples-list"
+                v-for="(sample, idx) in reconcilePreview.sample_actions"
+                :key="idx"
+                class="py-2"
+                :class="{ 'border-t': idx > 0 }"
               >
-                <div
-                  v-for="(sample, idx) in reconcilePreview.sample_actions"
-                  :key="idx"
-                  class="py-2"
-                  :class="{ 'border-t': idx > 0 }"
-                >
-                  <div class="text-success text-break">Keep {{ sample.winner_filename }}</div>
-                  <div class="d-flex align-start ga-1 text-warning pl-2">
-                    <span class="flex-shrink-0">↳</span>
-                    <span class="text-break">{{ sample.loser_filename }}</span>
-                  </div>
+                <div class="text-success text-break">Keep {{ sample.winner_filename }}</div>
+                <div class="d-flex align-start ga-1 text-warning pl-2">
+                  <span class="flex-shrink-0">↳</span>
+                  <span class="text-break">{{ sample.loser_filename }}</span>
                 </div>
               </div>
             </div>
+          </div>
 
-            <div class="text-caption mt-3">
-              Superseded originals keep their <code class="mono-code">raw_sha256</code> in
-              <code class="mono-code">/data/sync.db</code> so future full Takeout exports continue
-              skipping them automatically.
-            </div>
-          </template>
-        </v-card-text>
+          <div class="text-caption mt-3">
+            Superseded originals keep their <code class="mono-code">raw_sha256</code> in
+            <code class="mono-code">/data/sync.db</code> so future full Takeout exports continue
+            skipping them automatically.
+          </div>
+        </template>
+      </template>
 
-        <v-divider />
-
-        <v-card-actions class="px-5 py-3">
-          <v-spacer />
-          <v-btn variant="text" @click="reconcileDialogOpen = false">
-            {{ reconcilePreview && reconcilePreview.total_actions > 0 ? 'Cancel' : 'Close' }}
-          </v-btn>
-          <v-btn
-            v-if="reconcilePreview && reconcilePreview.total_actions > 0"
-            variant="flat"
-            color="primary"
-            prepend-icon="mdi-auto-fix"
-            :loading="reconciling"
-            data-testid="confirm-reconcile-edits-btn"
-            @click="confirmReconcileEdits"
-          >
-            Run Cleanup
-          </v-btn>
-        </v-card-actions>
-      </v-card>
-    </v-dialog>
+      <template #actions>
+        <v-btn
+          v-if="reconcilePreview && reconcilePreview.total_actions > 0"
+          variant="flat"
+          color="primary"
+          prepend-icon="mdi-auto-fix"
+          :loading="reconciling"
+          data-testid="confirm-reconcile-edits-btn"
+          @click="confirmReconcileEdits"
+        >
+          Run Cleanup
+        </v-btn>
+      </template>
+    </AppDialog>
   </div>
 </template>
 
 <script setup lang="ts">
 import { useWindowVirtualizer } from '@tanstack/vue-virtual'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch, type ComponentPublicInstance } from 'vue'
+import AppDialog from '../components/AppDialog.vue'
 import { useDisplay } from 'vuetify'
 import {
   api,

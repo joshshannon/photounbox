@@ -157,7 +157,9 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     })
     await page.getByTestId('run-log-level-error').click()
     await page.getByTestId('run-log-level-all').click()
-    await page.getByTestId('close-run-logs-btn').click()
+    await expect(page.getByTestId('close-run-logs-btn')).toBeVisible()
+    await expect(page.getByTestId('close-run-logs-footer-btn')).toBeVisible()
+    await page.getByTestId('close-run-logs-footer-btn').click()
     await expect(page.getByTestId('run-logs-dialog')).toBeHidden()
 
     await page.getByTestId('local-dry-run-btn').click()
@@ -249,6 +251,7 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     expect(metrics.closeLeft).toBeGreaterThanOrEqual(metrics.metaRight - 2)
     expect(metrics.closeRight).toBeLessThanOrEqual(metrics.cardRight + 1)
 
+    await expect(page.getByTestId('close-run-logs-footer-btn')).toBeVisible()
     await page.screenshot({
       path: path.join(SCREENSHOT_DIR, 'vuetify-13-run-logs-dialog-mobile-dark.png'),
     })
@@ -344,14 +347,68 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await page.getByTestId('close-lightbox-btn').click()
     await expect(page.getByTestId('close-lightbox-btn')).toBeHidden()
 
-    // Verify Match Type filter and Clean Up Edits dry-run preview dialog
+    // Verify Match Type filter and Clean Up Edits dry-run preview dialog (desktop + both close controls)
     await expect(page.getByTestId('dupes-reason-select')).toBeVisible()
+    await page.getByTestId('theme-switcher').click()
+    await page.getByTestId('theme-option-dark').click()
+
+    const mockReconcilePayload = {
+      dry_run: true,
+      edit_policy: 'prefer_skip',
+      groups_matched: 1585,
+      lineage_backfilled: 120,
+      edits_promoted_from_quarantine: 58,
+      photos_originals_removed: 1366,
+      photos_originals_quarantined: 0,
+      dupes_originals_cleared: 398,
+      dupes_tagged_as_edit: 0,
+      metadata_rescued: 42,
+      errors: 0,
+      total_actions: 1822,
+      sample_actions: [
+        {
+          action: 'remove_duplicate_original_from_photos',
+          account: 'alice',
+          winner_filename: 'PXL_20220513_232128071~2.jpg',
+          loser_filename: 'PXL_20220513_232128071.jpg',
+          loser_status: 'active',
+        },
+        {
+          action: 'remove_duplicate_original_from_photos',
+          account: 'alice',
+          winner_filename: 'PXL_20240704_180000000.PORTRAIT.jpg',
+          loser_filename: 'PXL_20240704_180000000.PORTRAIT.ORIGINAL.jpg',
+          loser_status: 'active',
+        },
+      ],
+    }
+
     await page.getByTestId('reconcile-edits-btn').click()
     const reconcileDialog = page.getByTestId('reconcile-edits-dialog')
     await expect(reconcileDialog).toBeVisible()
     await expect(reconcileDialog).toContainText('EDIT_POLICY=prefer_skip')
-    await reconcileDialog.getByRole('button', { name: /^(Close|Cancel)$/ }).click()
+    await expect(page.getByTestId('close-reconcile-edits-icon-btn')).toBeVisible()
+    await expect(page.getByTestId('close-reconcile-edits-footer-btn')).toBeVisible()
+    await page.getByTestId('close-reconcile-edits-icon-btn').click()
     await expect(reconcileDialog).toBeHidden()
+
+    // Capture desktop Clean Up Edits dialog screenshot with populated sample changes
+    await page.route('**/api/library/reconcile-edits', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(mockReconcilePayload),
+      })
+    })
+    await page.getByTestId('reconcile-edits-btn').click()
+    await expect(reconcileDialog).toBeVisible()
+    await page.waitForTimeout(250)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-15-reconcile-dialog-desktop-dark.png'),
+    })
+    await page.getByTestId('close-reconcile-edits-footer-btn').click()
+    await expect(reconcileDialog).toBeHidden()
+    await page.unroute('**/api/library/reconcile-edits')
 
     // Filter by Max pHash Distance <= 1 and confirm button switches to Purge Filtered (1)
     await page.getByTestId('dupes-distance-select').click()
@@ -379,11 +436,33 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await expect(page.locator('[data-testid^="purge-both-btn-"]').first()).toBeVisible()
     await expect(page.locator('[data-testid^="dupe-actions-menu-"]').first()).toBeHidden()
 
+    // Verify desktop confirmation dialog has top-right close X and bottom-right Cancel, then test round-trip Swap Winner
+    await page.locator('[data-testid^="swap-winner-btn-"]').first().click()
+    await expect(page.getByTestId('swap-winner-dialog')).toBeVisible()
+    await expect(page.getByTestId('close-swap-winner-icon-btn')).toBeVisible()
+    await page.waitForTimeout(250)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-16-confirm-dialog-desktop-dark.png'),
+    })
+    await page.getByTestId('close-swap-winner-icon-btn').click()
+    await expect(page.getByTestId('swap-winner-dialog')).toBeHidden()
+
     await page.locator('[data-testid^="swap-winner-btn-"]').first().click()
     await page.getByTestId('confirm-swap-winner-btn').click()
     await expect(page.getByTestId('app-snackbar')).toContainText('Promoted')
 
     // Swap back so demo state stays clean for repeated runs
+    // Verify desktop confirmation dialog has top-right close X and bottom-right Cancel, then test round-trip Swap Winner
+    await page.locator('[data-testid^="swap-winner-btn-"]').first().click()
+    await expect(page.getByTestId('swap-winner-dialog')).toBeVisible()
+    await expect(page.getByTestId('close-swap-winner-icon-btn')).toBeVisible()
+    await page.waitForTimeout(250)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-16-confirm-dialog-desktop-dark.png'),
+    })
+    await page.getByTestId('close-swap-winner-icon-btn').click()
+    await expect(page.getByTestId('swap-winner-dialog')).toBeHidden()
+
     await page.locator('[data-testid^="swap-winner-btn-"]').first().click()
     await page.getByTestId('confirm-swap-winner-btn').click()
     await expect(page.getByTestId('app-snackbar')).toContainText('Promoted')
@@ -411,41 +490,12 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
       })
       .toBe(true)
 
-    // Verify Clean Up Edits dialog wraps cleanly on mobile (390x844) with zero clipped chips or truncated lines
+    // Verify Clean Up Edits dialog opens full-screen on mobile (390x844) with top-right X and bottom-right Cancel
     await page.route('**/api/library/reconcile-edits', async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({
-          dry_run: true,
-          edit_policy: 'prefer_skip',
-          groups_matched: 1585,
-          lineage_backfilled: 120,
-          edits_promoted_from_quarantine: 58,
-          photos_originals_removed: 1366,
-          photos_originals_quarantined: 0,
-          dupes_originals_cleared: 398,
-          dupes_tagged_as_edit: 0,
-          metadata_rescued: 42,
-          errors: 0,
-          total_actions: 1822,
-          sample_actions: [
-            {
-              action: 'remove_duplicate_original_from_photos',
-              account: 'alice',
-              winner_filename: 'PXL_20220513_232128071~2.jpg',
-              loser_filename: 'PXL_20220513_232128071.jpg',
-              loser_status: 'active',
-            },
-            {
-              action: 'remove_duplicate_original_from_photos',
-              account: 'alice',
-              winner_filename: 'PXL_20240704_180000000.PORTRAIT.jpg',
-              loser_filename: 'PXL_20240704_180000000.PORTRAIT.ORIGINAL.jpg',
-              loser_status: 'active',
-            },
-          ],
-        }),
+        body: JSON.stringify(mockReconcilePayload),
       })
     })
     await page.getByTestId('theme-switcher').click()
@@ -453,6 +503,8 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await page.getByTestId('reconcile-edits-btn').click()
     const mobileReconcileDialog = page.getByTestId('reconcile-edits-dialog')
     await expect(mobileReconcileDialog).toBeVisible()
+    await expect(page.getByTestId('close-reconcile-edits-icon-btn')).toBeVisible()
+    await expect(page.getByTestId('close-reconcile-edits-footer-btn')).toBeVisible()
     await expect(page.getByTestId('reconcile-summary-list')).toContainText('1,366')
     await expect(page.getByTestId('reconcile-summary-list')).toContainText('42')
     await expect(page.getByTestId('reconcile-samples-list')).toContainText(
@@ -463,25 +515,55 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     const mobileDialogMetrics = await page.evaluate(() => {
       const card = document.querySelector('[data-testid="reconcile-edits-dialog"]') as HTMLElement
       const chip = document.querySelector('[data-testid="reconcile-policy-chip"]') as HTMLElement
+      const closeBtn = document.querySelector(
+        '[data-testid="close-reconcile-edits-icon-btn"]',
+      ) as HTMLElement
       const cardRect = card.getBoundingClientRect()
       const chipRect = chip.getBoundingClientRect()
+      const closeRect = closeBtn.getBoundingClientRect()
       return {
         pageOverflow: document.documentElement.scrollWidth > window.innerWidth,
         cardOverflow: card.scrollWidth > card.clientWidth + 1,
+        cardWidth: cardRect.width,
+        cardHeight: cardRect.height,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
         chipRight: chipRect.right,
+        closeRight: closeRect.right,
         cardRight: cardRect.right,
       }
     })
     expect(mobileDialogMetrics.pageOverflow).toBe(false)
     expect(mobileDialogMetrics.cardOverflow).toBe(false)
+    expect(mobileDialogMetrics.cardWidth).toBeGreaterThanOrEqual(
+      mobileDialogMetrics.viewportWidth - 2,
+    )
+    expect(mobileDialogMetrics.cardHeight).toBeGreaterThanOrEqual(
+      mobileDialogMetrics.viewportHeight - 2,
+    )
     expect(mobileDialogMetrics.chipRight).toBeLessThanOrEqual(mobileDialogMetrics.cardRight + 1)
+    expect(mobileDialogMetrics.closeRight).toBeLessThanOrEqual(mobileDialogMetrics.cardRight + 1)
 
     await page.screenshot({
       path: path.join(SCREENSHOT_DIR, 'vuetify-14-reconcile-dialog-mobile-dark.png'),
     })
-    await mobileReconcileDialog.getByRole('button', { name: 'Cancel' }).click()
+    await page.getByTestId('close-reconcile-edits-footer-btn').click()
     await expect(mobileReconcileDialog).toBeHidden()
     await page.unroute('**/api/library/reconcile-edits')
+
+    // Verify small confirmation dialog stays a compact modal on mobile with top-right X and bottom-right Cancel
+    await page.getByTestId('purge-all-btn').click()
+    const mobileConfirmDialog = page.getByTestId('purge-all-dialog')
+    await expect(mobileConfirmDialog).toBeVisible()
+    await expect(page.getByTestId('close-purge-all-icon-btn')).toBeVisible()
+    await page.waitForTimeout(250)
+    const confirmRect = await mobileConfirmDialog.boundingBox()
+    expect(confirmRect?.height ?? 0).toBeLessThan(600)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-17-confirm-dialog-mobile-dark.png'),
+    })
+    await page.getByTestId('close-purge-all-icon-btn').click()
+    await expect(mobileConfirmDialog).toBeHidden()
   })
 
   test('renders Google OIDC Sign-In gate and top-bar user profile menu when auth is enabled', async ({

@@ -61,33 +61,38 @@ body {
   min-height: 200px;
 }
 
-.run-logs-dialog-fullscreen {
+.app-dialog-fullscreen {
   border: none !important;
 }
 
-.run-logs-header {
+.app-dialog-header {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: 'meta close';
+  align-items: center;
+  column-gap: 8px;
+  flex-shrink: 0;
+}
+
+.app-dialog-header--with-actions {
   grid-template-areas:
     'meta close'
     'actions actions';
   align-items: start;
-  column-gap: 8px;
   row-gap: 10px;
-  flex-shrink: 0;
 }
 
-.run-logs-header-meta {
+.app-dialog-header-meta {
   grid-area: meta;
   min-width: 0;
 }
 
-.run-logs-header-actions {
+.app-dialog-header-actions {
   grid-area: actions;
   min-width: 0;
 }
 
-.run-logs-header-close {
+.app-dialog-header-close {
   grid-area: close;
 }
 
@@ -101,7 +106,7 @@ body {
 }
 
 @media (min-width: 960px) {
-  .run-logs-header {
+  .app-dialog-header--with-actions {
     grid-template-columns: minmax(0, 1fr) auto auto;
     grid-template-areas: 'meta actions close';
     align-items: center;

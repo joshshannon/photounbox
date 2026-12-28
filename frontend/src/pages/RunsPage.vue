@@ -200,175 +200,156 @@
     </v-card>
 
     <!-- Per-Run Log Viewer Dialog -->
-    <v-dialog
+    <AppDialog
       v-model="runLogsDialogOpen"
-      max-width="1040"
-      :fullscreen="xs"
+      :title="`Run #${selectedRun?.id ?? ''} Logs`"
+      :max-width="1040"
       scrollable
+      fullscreen-on-mobile
+      close-label="Close"
+      close-aria-label="Close run logs"
+      test-id="run-logs-dialog"
+      header-test-id="run-logs-dialog-header"
+      header-meta-test-id="run-logs-header-meta"
+      header-actions-test-id="run-logs-header-actions"
+      close-icon-test-id="close-run-logs-btn"
+      close-button-test-id="close-run-logs-footer-btn"
+      body-class="d-flex flex-column"
     >
-      <v-card
-        :class="['md3-card', { 'run-logs-dialog-fullscreen': xs }]"
-        :rounded="xs ? '0' : 'xl'"
-        data-testid="run-logs-dialog"
+      <template #header-meta>
+        <v-chip
+          v-if="selectedRun"
+          size="x-small"
+          variant="tonal"
+          :color="
+            selectedRun.status === 'completed'
+              ? 'success'
+              : selectedRun.status === 'running'
+                ? 'warning'
+                : selectedRun.status === 'cancelled' || selectedRun.status === 'interrupted'
+                  ? 'secondary'
+                  : 'error'
+          "
+        >
+          {{ selectedRun.status }}
+        </v-chip>
+        <v-chip v-if="selectedRun" size="x-small" variant="tonal" prepend-icon="mdi-timer-outline">
+          {{ runDurationLabel(selectedRun) }}
+        </v-chip>
+        <v-chip v-if="runLogsData" size="x-small" variant="tonal">
+          {{ formatBytes(runLogsData.size_bytes) }}
+        </v-chip>
+        <span v-if="selectedRun" class="text-caption text-medium-emphasis">
+          {{ formatDateTime(selectedRun.started_at) }}
+        </span>
+      </template>
+
+      <template #header-actions>
+        <v-btn
+          variant="text"
+          size="small"
+          prepend-icon="mdi-refresh"
+          :loading="runLogsLoading"
+          @click="refreshSelectedRunLogs"
+        >
+          Refresh
+        </v-btn>
+        <v-btn
+          variant="text"
+          size="small"
+          prepend-icon="mdi-content-copy"
+          :disabled="!filteredRunLogText"
+          @click="copySelectedRunLogs"
+        >
+          Copy
+        </v-btn>
+        <v-btn
+          v-if="selectedRun"
+          variant="tonal"
+          color="primary"
+          size="small"
+          prepend-icon="mdi-download-outline"
+          :href="`/api/runs/${selectedRun.id}/logs?download=true`"
+          data-testid="download-run-log-btn"
+        >
+          Download
+        </v-btn>
+      </template>
+
+      <div class="d-flex flex-wrap align-center ga-3 mb-3 flex-shrink-0">
+        <v-text-field
+          v-model="runLogSearch"
+          density="compact"
+          variant="outlined"
+          hide-details
+          clearable
+          prepend-inner-icon="mdi-magnify"
+          placeholder="Filter log lines (filename, account, error...)"
+          class="run-logs-search-field flex-grow-1"
+          data-testid="run-log-search"
+        />
+        <v-btn-toggle
+          v-model="runLogLevel"
+          mandatory
+          density="compact"
+          rounded="pill"
+          variant="outlined"
+          color="primary"
+          class="run-logs-level-toggle flex-shrink-0"
+        >
+          <v-btn value="all" size="small" data-testid="run-log-level-all">All</v-btn>
+          <v-btn value="warn" size="small" data-testid="run-log-level-warn">
+            Warn &amp; Error
+          </v-btn>
+          <v-btn value="error" size="small" data-testid="run-log-level-error">Errors</v-btn>
+        </v-btn-toggle>
+      </div>
+
+      <v-alert
+        v-if="runLogsData?.truncated"
+        type="info"
+        variant="tonal"
+        density="compact"
+        rounded="lg"
+        class="mb-3 flex-shrink-0"
       >
-        <div class="run-logs-header py-3 px-4 px-sm-5" data-testid="run-logs-dialog-header">
-          <div
-            class="run-logs-header-meta d-flex flex-wrap align-center ga-2"
-            data-testid="run-logs-header-meta"
-          >
-            <span class="text-subtitle-1 font-weight-bold text-no-wrap">
-              Run #{{ selectedRun?.id }} Logs
-            </span>
-            <v-chip
-              v-if="selectedRun"
-              size="x-small"
-              variant="tonal"
-              :color="
-                selectedRun.status === 'completed'
-                  ? 'success'
-                  : selectedRun.status === 'running'
-                    ? 'warning'
-                    : selectedRun.status === 'cancelled' || selectedRun.status === 'interrupted'
-                      ? 'secondary'
-                      : 'error'
-              "
-            >
-              {{ selectedRun.status }}
-            </v-chip>
-            <v-chip v-if="selectedRun" size="x-small" variant="tonal" prepend-icon="mdi-timer-outline">
-              {{ runDurationLabel(selectedRun) }}
-            </v-chip>
-            <v-chip v-if="runLogsData" size="x-small" variant="tonal">
-              {{ formatBytes(runLogsData.size_bytes) }}
-            </v-chip>
-            <span v-if="selectedRun" class="text-caption text-medium-emphasis">
-              {{ formatDateTime(selectedRun.started_at) }}
-            </span>
-          </div>
+        Showing the trailing 512 KB of this run log. Click <strong>Download</strong> for the
+        complete file.
+      </v-alert>
 
-          <div
-            class="run-logs-header-actions d-flex flex-wrap align-center ga-1"
-            data-testid="run-logs-header-actions"
-          >
-            <v-btn
-              variant="text"
-              size="small"
-              prepend-icon="mdi-refresh"
-              :loading="runLogsLoading"
-              @click="refreshSelectedRunLogs"
-            >
-              Refresh
-            </v-btn>
-            <v-btn
-              variant="text"
-              size="small"
-              prepend-icon="mdi-content-copy"
-              :disabled="!filteredRunLogText"
-              @click="copySelectedRunLogs"
-            >
-              Copy
-            </v-btn>
-            <v-btn
-              v-if="selectedRun"
-              variant="tonal"
-              color="primary"
-              size="small"
-              prepend-icon="mdi-download-outline"
-              :href="`/api/runs/${selectedRun.id}/logs?download=true`"
-              data-testid="download-run-log-btn"
-            >
-              Download
-            </v-btn>
-          </div>
+      <v-progress-linear
+        v-if="runLogsLoading && !runLogsData"
+        indeterminate
+        color="primary"
+        rounded
+        class="mb-3 flex-shrink-0"
+      />
 
-          <v-btn
-            icon="mdi-close"
-            variant="text"
-            size="small"
-            class="run-logs-header-close"
-            aria-label="Close run logs"
-            data-testid="close-run-logs-btn"
-            @click="runLogsDialogOpen = false"
-          />
-        </div>
-        <v-divider />
+      <div
+        ref="runLogsEl"
+        :class="['logs-terminal', 'logs-terminal-dialog', { 'logs-terminal-dialog-fullscreen': xs }]"
+        data-testid="run-logs-terminal"
+      >
+        {{ filteredRunLogText || (runLogsLoading ? 'Loading run log...' : 'No matching log lines.') }}
+      </div>
 
-        <v-card-text class="pa-4 pa-sm-5 d-flex flex-column">
-          <div class="d-flex flex-wrap align-center ga-3 mb-3 flex-shrink-0">
-            <v-text-field
-              v-model="runLogSearch"
-              density="compact"
-              variant="outlined"
-              hide-details
-              clearable
-              prepend-inner-icon="mdi-magnify"
-              placeholder="Filter log lines (filename, account, error...)"
-              class="run-logs-search-field flex-grow-1"
-              data-testid="run-log-search"
-            />
-            <v-btn-toggle
-              v-model="runLogLevel"
-              mandatory
-              density="compact"
-              rounded="pill"
-              variant="outlined"
-              color="primary"
-              class="run-logs-level-toggle flex-shrink-0"
-            >
-              <v-btn value="all" size="small" data-testid="run-log-level-all">All</v-btn>
-              <v-btn value="warn" size="small" data-testid="run-log-level-warn">
-                Warn &amp; Error
-              </v-btn>
-              <v-btn value="error" size="small" data-testid="run-log-level-error">Errors</v-btn>
-            </v-btn-toggle>
-          </div>
-
-          <v-alert
-            v-if="runLogsData?.truncated"
-            type="info"
-            variant="tonal"
-            density="compact"
-            rounded="lg"
-            class="mb-3 flex-shrink-0"
-          >
-            Showing the trailing 512 KB of this run log. Click <strong>Download</strong> for the
-            complete file.
-          </v-alert>
-
-          <v-progress-linear
-            v-if="runLogsLoading && !runLogsData"
-            indeterminate
-            color="primary"
-            rounded
-            class="mb-3 flex-shrink-0"
-          />
-
-          <div
-            ref="runLogsEl"
-            :class="['logs-terminal', 'logs-terminal-dialog', { 'logs-terminal-dialog-fullscreen': xs }]"
-            data-testid="run-logs-terminal"
-          >
-            {{ filteredRunLogText || (runLogsLoading ? 'Loading run log...' : 'No matching log lines.') }}
-          </div>
-
-          <div class="d-flex flex-wrap align-center justify-space-between ga-2 mt-2 text-caption text-medium-emphasis flex-shrink-0">
-            <span data-testid="run-log-line-count">
-              Showing {{ filteredRunLogLines.length.toLocaleString() }} of
-              {{ allRunLogLines.length.toLocaleString() }} lines
-            </span>
-            <span v-if="status?.config.run_log_retention_days">
-              Per-run logs are retained in /data/logs/ for {{ status.config.run_log_retention_days }} days
-            </span>
-          </div>
-        </v-card-text>
-      </v-card>
-    </v-dialog>
+      <div class="d-flex flex-wrap align-center justify-space-between ga-2 mt-2 text-caption text-medium-emphasis flex-shrink-0">
+        <span data-testid="run-log-line-count">
+          Showing {{ filteredRunLogLines.length.toLocaleString() }} of
+          {{ allRunLogLines.length.toLocaleString() }} lines
+        </span>
+        <span v-if="status?.config.run_log_retention_days">
+          Per-run logs are retained in /data/logs/ for {{ status.config.run_log_retention_days }} days
+        </span>
+      </div>
+    </AppDialog>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useDisplay } from 'vuetify'
+import AppDialog from '../components/AppDialog.vue'
 import {
   api,
   formatBytes,

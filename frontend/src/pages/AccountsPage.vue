@@ -218,26 +218,29 @@
     </v-card>
 
     <!-- Confirm Delete Account Dialog -->
-    <v-dialog v-model="deleteDialogOpen" max-width="440">
-      <v-card class="pa-2">
-        <v-card-title class="text-h6">Remove '{{ pendingDelete?.name }}'?</v-card-title>
-        <v-card-text class="text-body-2 text-medium-emphasis">
-          This removes the OAuth credentials from <code class="mono-code">/data/sync.db</code>.
-          All previously imported photos in <code class="mono-code">/photos</code> and deduplication
-          records remain untouched.
-        </v-card-text>
-        <v-card-actions>
-          <v-spacer />
-          <v-btn variant="text" @click="deleteDialogOpen = false">Cancel</v-btn>
-          <v-btn variant="flat" color="error" @click="confirmDelete">Remove</v-btn>
-        </v-card-actions>
-      </v-card>
-    </v-dialog>
+    <AppDialog
+      v-model="deleteDialogOpen"
+      :title="`Remove '${pendingDelete?.name ?? ''}'?`"
+      :max-width="440"
+      close-label="Cancel"
+      close-aria-label="Close remove account dialog"
+      test-id="delete-account-dialog"
+      close-icon-test-id="close-delete-account-icon-btn"
+      body-class="text-body-2 text-medium-emphasis"
+    >
+      This removes the OAuth credentials from <code class="mono-code">/data/sync.db</code>.
+      All previously imported photos in <code class="mono-code">/photos</code> and deduplication
+      records remain untouched.
+      <template #actions>
+        <v-btn variant="flat" color="error" @click="confirmDelete">Remove</v-btn>
+      </template>
+    </AppDialog>
   </div>
 </template>
 
 <script setup lang="ts">
 import { reactive, ref, watch } from 'vue'
+import AppDialog from '../components/AppDialog.vue'
 import { api, formatDateTime, type AccountItem } from '../api/client'
 import { useAppState } from '../composables/useAppState'
 import { useNotifications } from '../composables/useNotifications'
