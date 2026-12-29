@@ -30,6 +30,7 @@ from .backup_db import BACKUP_PREFIX, create_hot_sqlite_copy, list_db_backups
 from .config import AppConfig
 from .coordinator import SyncAlreadyRunningError, SyncCoordinator
 from .dedupe_db import DedupeDB, MediaRecord
+from .drive_fetcher import DriveAuthError, DriveFetchError, GoogleDriveFetcher
 from .exif_writer import ExifToolError, ExifToolWrapper
 from .extractor import VIDEO_EXTENSIONS
 from .google_oauth import GoogleOAuthManager, OAuthFlowError
@@ -593,8 +594,58 @@ def create_web_app(
         )
 
     # ------------------------------------------------------------------
-    # Accounts & Google OAuth 2.0
+    # Accounts, Google OAuth 2.0 & On-Demand Drive Quota / Pending Batches
     # ------------------------------------------------------------------
+
+    drive_status_cache: dict[int, dict[str, Any]] = {}
+    drive_status_lock = threading.Lock()
+
+    def _build_drive_fetcher() -> GoogleDriveFetcher:
+        if coordinator._drive_fetcher_factory is not None:
+            return coordinator._drive_fetcher_factory(config)
+        return GoogleDriveFetcher(config)
+
+    def _inspect_single_account(db: DedupeDB, acc_id: int) -> Optional[dict[str, Any]]:
+        acc = db.get_account_by_id(acc_id)
+        if acc is None:
+            return None
+        checked_at = datetime.now(timezone.utc).isoformat()
+        fetcher = _build_drive_fetcher()
+        try:
+            result = fetcher.inspect_account_drive(acc, db=db)
+        except DriveAuthError as exc:
+            logger.warning("Drive check flagged account %s as needs_reauth: %s", acc.name, exc)
+            if acc.id is not None:
+                db.update_account_status(acc.id, status="needs_reauth", last_error=str(exc))
+            result = {
+                "account_id": acc.id,
+                "account_name": acc.name,
+                "ok": False,
+                "error": str(exc),
+                "error_kind": "needs_reauth",
+                "checked_at": checked_at,
+                "quota": None,
+                "folder": None,
+                "summary": None,
+                "batches": [],
+            }
+        except (DriveFetchError, Exception) as exc:
+            logger.warning("Drive check failed for account %s: %s", acc.name, exc)
+            result = {
+                "account_id": acc.id,
+                "account_name": acc.name,
+                "ok": False,
+                "error": str(exc),
+                "error_kind": "error",
+                "checked_at": checked_at,
+                "quota": None,
+                "folder": None,
+                "summary": None,
+                "batches": [],
+            }
+        with drive_status_lock:
+            drive_status_cache[acc_id] = result
+        return result
 
     @app.get("/api/accounts")
     def list_accounts() -> dict[str, Any]:
@@ -608,6 +659,43 @@ def create_web_app(
                 for a in db.list_accounts()
             ]
         return {"accounts": accounts}
+
+    @app.get("/api/accounts/drive-status")
+    def get_cached_accounts_drive_status() -> dict[str, Any]:
+        with DedupeDB(config.db_path) as db:
+            valid_ids = {a.id for a in db.list_accounts() if a.id is not None}
+        with drive_status_lock:
+            # Prune removed accounts from cache
+            for stale_id in list(drive_status_cache.keys()):
+                if stale_id not in valid_ids:
+                    drive_status_cache.pop(stale_id, None)
+            statuses = {str(k): v for k, v in drive_status_cache.items()}
+        return {"statuses": statuses}
+
+    @app.post("/api/accounts/drive-status/refresh")
+    def refresh_all_accounts_drive_status(
+        include_disabled: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        with DedupeDB(config.db_path) as db:
+            accounts = db.list_accounts(enabled_only=not include_disabled)
+            for acc in accounts:
+                if acc.id is not None:
+                    _inspect_single_account(db, acc.id)
+            valid_ids = {a.id for a in db.list_accounts() if a.id is not None}
+        with drive_status_lock:
+            for stale_id in list(drive_status_cache.keys()):
+                if stale_id not in valid_ids:
+                    drive_status_cache.pop(stale_id, None)
+            statuses = {str(k): v for k, v in drive_status_cache.items()}
+        return {"statuses": statuses}
+
+    @app.post("/api/accounts/{account_id}/drive-status")
+    def refresh_single_account_drive_status(account_id: int) -> dict[str, Any]:
+        with DedupeDB(config.db_path) as db:
+            result = _inspect_single_account(db, account_id)
+        if result is None:
+            raise HTTPException(status_code=404, detail="Account not found")
+        return {"status": result}
 
     @app.post("/api/accounts/oauth/start")
     def oauth_start(payload: OAuthStartRequest) -> dict[str, Any]:
@@ -753,6 +841,9 @@ def create_web_app(
             latest_exports = db.get_latest_export_timestamps() if updated is not None else {}
         if updated is None:
             raise HTTPException(status_code=404, detail="Account not found")
+        if payload.drive_folder is not None:
+            with drive_status_lock:
+                drive_status_cache.pop(account_id, None)
         return {
             "account": updated.to_public_dict(
                 last_export_at=latest_exports.get(updated.name),
@@ -766,6 +857,8 @@ def create_web_app(
             deleted = db.delete_account(account_id)
         if not deleted:
             raise HTTPException(status_code=404, detail="Account not found")
+        with drive_status_lock:
+            drive_status_cache.pop(account_id, None)
         return {"deleted": True}
 
     # ------------------------------------------------------------------

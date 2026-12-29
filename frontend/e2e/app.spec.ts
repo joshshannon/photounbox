@@ -153,6 +153,106 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await folderInput.fill('Takeout')
     await page.getByTestId('folder-save-alice').click()
     await expect(folderInput).toHaveValue('Takeout')
+
+    // Verify Google Drive Quota & Pending Exports panel renders unchecked state and live refresh results
+    await expect(page.getByTestId('drive-status-card')).toBeVisible()
+    await expect(page.getByTestId('drive-unchecked-alice')).toBeVisible()
+
+    const accountsResp = await page.request.get('/api/accounts')
+    const accountsJson = (await accountsResp.json()) as {
+      accounts: Array<{ id: number; name: string }>
+    }
+    const aliceAcc = accountsJson.accounts.find((a) => a.name === 'alice')!
+    const bobAcc = accountsJson.accounts.find((a) => a.name === 'bob')!
+    const nowIso = new Date().toISOString()
+
+    await page.route('**/api/accounts/drive-status/refresh*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          statuses: {
+            [String(aliceAcc.id)]: {
+              account_id: aliceAcc.id,
+              account_name: 'alice',
+              ok: true,
+              error: null,
+              error_kind: null,
+              checked_at: nowIso,
+              quota: {
+                limit_bytes: 200 * 1024 ** 3,
+                usage_bytes: 164 * 1024 ** 3,
+                drive_bytes: 112 * 1024 ** 3,
+                trash_bytes: 2.5 * 1024 ** 3,
+                free_bytes: 36 * 1024 ** 3,
+                used_percent: 82.0,
+                status: 'warning',
+              },
+              folder: {
+                path: 'Takeout',
+                found: true,
+                total_files: 4,
+                total_bytes: 18.6 * 1024 ** 3,
+                zip_count: 3,
+                zip_bytes: 18.6 * 1024 ** 3,
+              },
+              summary: {
+                pending_batches: 2,
+                pending_bytes: 18.6 * 1024 ** 3,
+                ready_batches: 1,
+                settling_batches: 1,
+                incomplete_batches: 0,
+                completed_batches: 0,
+              },
+              batches: [
+                {
+                  batch_id: 'takeout-20261229T030000Z',
+                  state: 'ready',
+                  parts_count: 2,
+                  part_numbers: [1, 2],
+                  total_bytes: 14.2 * 1024 ** 3,
+                  newest_modified_at: nowIso,
+                  settle_remaining_seconds: null,
+                },
+                {
+                  batch_id: 'takeout-20261229T145000Z',
+                  state: 'settling',
+                  parts_count: 1,
+                  part_numbers: [1],
+                  total_bytes: 4.4 * 1024 ** 3,
+                  newest_modified_at: nowIso,
+                  settle_remaining_seconds: 180,
+                },
+              ],
+            },
+            [String(bobAcc.id)]: {
+              account_id: bobAcc.id,
+              account_name: 'bob',
+              ok: false,
+              error: 'OAuth refresh token expired or revoked — reconnect this account.',
+              error_kind: 'needs_reauth',
+              checked_at: nowIso,
+              quota: null,
+              folder: null,
+              summary: null,
+              batches: [],
+            },
+          },
+        }),
+      })
+    })
+
+    await page.getByTestId('check-all-drive-btn').click()
+    await expect(page.getByTestId('drive-quota-alice')).toContainText('82% used')
+    await expect(page.getByTestId('drive-folder-bytes-alice')).toContainText('18.6 GB')
+    await expect(
+      page.getByTestId('drive-batch-alice-takeout-20261229T030000Z'),
+    ).toContainText('Ready')
+    await expect(
+      page.getByTestId('drive-batch-alice-takeout-20261229T145000Z'),
+    ).toContainText('Settling (3m left)')
+    await expect(page.getByTestId('drive-error-bob')).toContainText('expired or revoked')
+    await page.unroute('**/api/accounts/drive-status/refresh*')
   })
 
   test('navigates Sync Runs History and Container Logs pages, deletes a run, and triggers a local-only dry-run', async ({ page }) => {

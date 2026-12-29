@@ -1415,3 +1415,275 @@ def test_web_ui_storage_and_disk_space_telemetry(app_config: AppConfig) -> None:
     assert standalone_data["library"]["active_bytes"] == 11_500_000
     assert standalone_data["by_account"] == storage["by_account"]
     assert len(standalone_data["volumes"]) == 5
+
+
+def test_drive_quota_and_pending_batches_inspection_and_web_api(
+    app_config: AppConfig,
+) -> None:
+    """Verify GoogleDriveFetcher.inspect_account_drive and /api/accounts/drive-status endpoints
+    return Drive storage quota, /Takeout folder size, classified batch states, and handle auth errors."""
+    from datetime import datetime, timedelta, timezone
+    from unittest.mock import MagicMock
+    from photounbox.drive_fetcher import DriveAuthError, GoogleDriveFetcher
+
+    app_config.google_client_id = "cid"
+    app_config.google_client_secret = "csec"
+    app_config.drive_settle_seconds = 300
+    app_config.data_dir.mkdir(parents=True, exist_ok=True)
+
+    now = datetime(2026, 12, 29, 18, 0, 0, tzinfo=timezone.utc)
+    settled_iso = (now - timedelta(minutes=20)).isoformat().replace("+00:00", "Z")
+    settling_iso = (now - timedelta(seconds=90)).isoformat().replace("+00:00", "Z")
+
+    with DedupeDB(app_config.db_path) as db:
+        alice = db.upsert_account(
+            name="alice",
+            email="alice@example.com",
+            drive_folder="Takeout",
+            access_token="tok-a",
+            refresh_token="ref-a",
+            token_expiry=(now + timedelta(hours=1)).isoformat(),
+            enabled=True,
+        )
+        bob = db.upsert_account(
+            name="bob",
+            email="bob@example.com",
+            drive_folder="Takeout",
+            access_token="tok-b",
+            refresh_token="ref-b",
+            token_expiry=(now + timedelta(hours=1)).isoformat(),
+            enabled=True,
+        )
+        archive = db.upsert_account(
+            name="archive",
+            email="archive@example.com",
+            drive_folder="Legacy",
+            access_token="tok-c",
+            refresh_token="ref-c",
+            token_expiry=(now + timedelta(hours=1)).isoformat(),
+            enabled=False,
+        )
+        # Mark one Takeout batch as already completed in SQLite
+        db.record_batch("alice", "takeout-20261101T030000Z", "completed", {"new_imported": 50})
+
+    class _FakeExec:
+        def __init__(self, payload: dict) -> None:
+            self._payload = payload
+
+        def execute(self) -> dict:
+            return self._payload
+
+    class _FakeDriveService:
+        def __init__(self, *, quota: dict, folder_found: bool, files: list[dict]) -> None:
+            self._quota = quota
+            self._folder_found = folder_found
+            self._files = files
+
+        def about(self) -> Any:
+            svc = self
+
+            class _About:
+                def get(self, **_kwargs: Any) -> _FakeExec:
+                    return _FakeExec({"storageQuota": svc._quota})
+
+            return _About()
+
+        def files(self) -> Any:
+            svc = self
+
+            class _Files:
+                def list(self, **kwargs: Any) -> _FakeExec:
+                    q = kwargs.get("q", "")
+                    if "mimeType = 'application/vnd.google-apps.folder'" in q:
+                        if svc._folder_found:
+                            return _FakeExec({"files": [{"id": "fld-1", "name": "Takeout"}]})
+                        return _FakeExec({"files": []})
+                    return _FakeExec({"files": svc._files})
+
+            return _Files()
+
+    alice_service = _FakeDriveService(
+        quota={
+            "limit": str(150 * 1024**3),
+            "usage": str(126 * 1024**3),
+            "usageInDrive": str(90 * 1024**3),
+            "usageInDriveTrash": str(4 * 1024**3),
+        },
+        folder_found=True,
+        files=[
+            # Ready multi-part batch (2 parts, settled)
+            {
+                "id": "f1",
+                "name": "takeout-20261229T030000Z-001.zip",
+                "size": str(2 * 1024**3),
+                "modifiedTime": settled_iso,
+                "mimeType": "application/zip",
+            },
+            {
+                "id": "f2",
+                "name": "takeout-20261229T030000Z-002.zip",
+                "size": str(1 * 1024**3),
+                "modifiedTime": settled_iso,
+                "mimeType": "application/zip",
+            },
+            # Settling batch (modified 90s ago < 300s)
+            {
+                "id": "f3",
+                "name": "takeout-20261229T175800Z-001.zip",
+                "size": str(500 * 1024**2),
+                "modifiedTime": settling_iso,
+                "mimeType": "application/zip",
+            },
+            # Incomplete batch (part 2 missing)
+            {
+                "id": "f4",
+                "name": "takeout-20261228T030000Z-001.zip",
+                "size": str(400 * 1024**2),
+                "modifiedTime": settled_iso,
+                "mimeType": "application/zip",
+            },
+            {
+                "id": "f5",
+                "name": "takeout-20261228T030000Z-003.zip",
+                "size": str(300 * 1024**2),
+                "modifiedTime": settled_iso,
+                "mimeType": "application/zip",
+            },
+            # Already completed batch
+            {
+                "id": "f6",
+                "name": "takeout-20261101T030000Z-001.zip",
+                "size": str(800 * 1024**2),
+                "modifiedTime": settled_iso,
+                "mimeType": "application/zip",
+            },
+            # Non-zip file inside /Takeout (counted in folder total bytes/files, not zip count)
+            {
+                "id": "f7",
+                "name": "readme.txt",
+                "size": "4096",
+                "modifiedTime": settled_iso,
+                "mimeType": "text/plain",
+            },
+        ],
+    )
+
+    real_fetcher = GoogleDriveFetcher(app_config, service_factory=lambda _creds: alice_service)
+    # Bypass live OAuth refresh in unit test
+    real_fetcher._build_credentials = lambda acc, db=None: MagicMock()  # type: ignore[method-assign]
+
+    with DedupeDB(app_config.db_path) as db:
+        alice_rec = db.get_account_by_name("alice")
+        assert alice_rec is not None
+        inspected = real_fetcher.inspect_account_drive(alice_rec, db=db, now_utc=now)
+
+    assert inspected["ok"] is True
+    assert inspected["quota"]["limit_bytes"] == 150 * 1024**3
+    assert inspected["quota"]["free_bytes"] == 24 * 1024**3
+    assert inspected["quota"]["used_percent"] == 84.0
+    assert inspected["quota"]["status"] == "warning"
+    assert inspected["quota"]["trash_bytes"] == 4 * 1024**3
+
+    assert inspected["folder"]["found"] is True
+    assert inspected["folder"]["path"] == "Takeout"
+    assert inspected["folder"]["total_files"] == 7
+    assert inspected["folder"]["zip_count"] == 6
+    expected_zip_bytes = (3 * 1024**3) + (500 + 400 + 300 + 800) * 1024**2
+    assert inspected["folder"]["zip_bytes"] == expected_zip_bytes
+    assert inspected["folder"]["total_bytes"] == expected_zip_bytes + 4096
+
+    assert inspected["summary"]["ready_batches"] == 1
+    assert inspected["summary"]["settling_batches"] == 1
+    assert inspected["summary"]["incomplete_batches"] == 1
+    assert inspected["summary"]["completed_batches"] == 1
+    assert inspected["summary"]["pending_batches"] == 3
+
+    by_id = {b["batch_id"]: b for b in inspected["batches"]}
+    assert by_id["takeout-20261229T030000Z"]["state"] == "ready"
+    assert by_id["takeout-20261229T030000Z"]["parts_count"] == 2
+    assert by_id["takeout-20261229T175800Z"]["state"] == "settling"
+    assert by_id["takeout-20261229T175800Z"]["settle_remaining_seconds"] == 210
+    assert by_id["takeout-20261228T030000Z"]["state"] == "incomplete"
+    assert by_id["takeout-20261228T030000Z"]["part_numbers"] == [1, 3]
+    assert by_id["takeout-20261101T030000Z"]["state"] == "completed"
+
+    # Now verify the Web API endpoints with per-account failure isolation & cache eviction
+    def _inspect_for_api(acc: Any, *, db: Any = None, now_utc: Any = None) -> dict[str, Any]:
+        if acc.name == "bob":
+            raise DriveAuthError("OAuth refresh token revoked")
+        if acc.name == "archive":
+            return {
+                "account_id": acc.id,
+                "account_name": acc.name,
+                "ok": True,
+                "error": None,
+                "error_kind": None,
+                "checked_at": now.isoformat(),
+                "quota": {
+                    "limit_bytes": None,
+                    "usage_bytes": 10 * 1024**3,
+                    "drive_bytes": 10 * 1024**3,
+                    "trash_bytes": 0,
+                    "free_bytes": None,
+                    "used_percent": None,
+                    "status": "unlimited",
+                },
+                "folder": {
+                    "path": acc.drive_folder,
+                    "found": False,
+                    "total_files": 0,
+                    "total_bytes": 0,
+                    "zip_count": 0,
+                    "zip_bytes": 0,
+                },
+                "summary": {
+                    "pending_batches": 0,
+                    "pending_bytes": 0,
+                    "ready_batches": 0,
+                    "settling_batches": 0,
+                    "incomplete_batches": 0,
+                    "completed_batches": 0,
+                },
+                "batches": [],
+            }
+        return inspected
+
+    api_fetcher = MagicMock(spec=GoogleDriveFetcher)
+    api_fetcher.inspect_account_drive.side_effect = _inspect_for_api
+    coordinator = SyncCoordinator(
+        app_config,
+        drive_fetcher_factory=lambda _cfg: api_fetcher,
+    )
+    app = create_web_app(app_config, coordinator)
+    client = TestClient(app)
+
+    # Initially cache is empty (0 live Drive calls on load)
+    assert client.get("/api/accounts/drive-status").json()["statuses"] == {}
+
+    # Refresh all enabled accounts -> inspects alice (ok) & bob (needs_reauth), skips disabled archive
+    refreshed = client.post("/api/accounts/drive-status/refresh").json()["statuses"]
+    assert str(alice.id) in refreshed
+    assert str(bob.id) in refreshed
+    assert str(archive.id) not in refreshed
+    assert refreshed[str(alice.id)]["ok"] is True
+    assert refreshed[str(bob.id)]["ok"] is False
+    assert refreshed[str(bob.id)]["error_kind"] == "needs_reauth"
+
+    # Bob was also flagged needs_reauth in SQLite
+    accounts_map = {a["name"]: a for a in client.get("/api/accounts").json()["accounts"]}
+    assert accounts_map["bob"]["status"] == "needs_reauth"
+
+    # Single-account refresh works even on a disabled account (archive)
+    single_resp = client.post(f"/api/accounts/{archive.id}/drive-status")
+    assert single_resp.status_code == 200
+    assert single_resp.json()["status"]["quota"]["status"] == "unlimited"
+    assert single_resp.json()["status"]["folder"]["found"] is False
+
+    # Updating alice's drive_folder evicts her cached Drive status
+    client.patch(f"/api/accounts/{alice.id}", json={"drive_folder": "Takeout/New"})
+    cached_after_patch = client.get("/api/accounts/drive-status").json()["statuses"]
+    assert str(alice.id) not in cached_after_patch
+    assert str(bob.id) in cached_after_patch
+
+    # 404 on unknown account ID
+    assert client.post("/api/accounts/999999/drive-status").status_code == 404

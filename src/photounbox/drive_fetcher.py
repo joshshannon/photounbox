@@ -106,6 +106,16 @@ def _parts_are_contiguous(part_nums: list[Optional[int]]) -> bool:
     return unique_sorted == list(range(1, len(unique_sorted) + 1))
 
 
+def _parse_optional_nonneg_int(raw: Any) -> Optional[int]:
+    if raw is None or raw == "":
+        return None
+    try:
+        val = int(raw)
+        return val if val >= 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
 def _escape_drive_query_literal(value: str) -> str:
     return value.replace("\\", "\\\\").replace("'", "\\'")
 
@@ -226,6 +236,198 @@ class GoogleDriveFetcher:
             parent_id = files[0]["id"]
         return parent_id
 
+    def _list_folder_entries(self, service: Any, folder_id: str) -> list[dict[str, Any]]:
+        query = f"'{folder_id}' in parents and trashed = false"
+        entries: list[dict[str, Any]] = []
+        page_token: Optional[str] = None
+        while True:
+            resp = (
+                service.files()
+                .list(
+                    q=query,
+                    spaces="drive",
+                    fields="nextPageToken, files(id, name, size, modifiedTime, mimeType)",
+                    pageSize=200,
+                    pageToken=page_token,
+                )
+                .execute()
+            )
+            entries.extend(resp.get("files", []))
+            page_token = resp.get("nextPageToken")
+            if not page_token:
+                break
+        return entries
+
+    def inspect_account_drive(
+        self,
+        account: AccountRecord,
+        *,
+        db: Optional[DedupeDB] = None,
+        now_utc: Optional[datetime] = None,
+    ) -> dict[str, Any]:
+        """Query Google Drive storage quota, registered folder size, and Takeout batch states."""
+        now = now_utc or datetime.now(timezone.utc)
+        service = self._get_service(account, db=db)
+
+        try:
+            about_resp = service.about().get(fields="storageQuota").execute()
+            quota_raw = about_resp.get("storageQuota") if isinstance(about_resp, dict) else {}
+            if not isinstance(quota_raw, dict):
+                quota_raw = {}
+
+            folder_id = self._resolve_folder_id(service, account.drive_folder)
+            entries = self._list_folder_entries(service, folder_id) if folder_id is not None else []
+        except HttpError as exc:
+            raise DriveFetchError(
+                f"Google Drive API error inspecting {account.drive_folder!r} for {account.name}: {exc}"
+            ) from exc
+
+        quota_limit = _parse_optional_nonneg_int(quota_raw.get("limit"))
+        quota_usage = _parse_optional_nonneg_int(quota_raw.get("usage"))
+        quota_drive = _parse_optional_nonneg_int(quota_raw.get("usageInDrive"))
+        quota_trash = _parse_optional_nonneg_int(quota_raw.get("usageInDriveTrash"))
+
+        quota_free: Optional[int] = None
+        quota_used_percent: Optional[float] = None
+        if quota_limit is not None and quota_limit > 0 and quota_usage is not None:
+            quota_free = max(0, quota_limit - quota_usage)
+            quota_used_percent = round(min(100.0, (quota_usage / quota_limit) * 100.0), 1)
+            if quota_used_percent >= 92.0:
+                quota_status = "critical"
+            elif quota_used_percent >= 80.0:
+                quota_status = "warning"
+            else:
+                quota_status = "ok"
+        elif quota_limit is None and quota_usage is not None:
+            quota_status = "unlimited"
+        else:
+            quota_status = "unknown"
+
+        folder_total_files = 0
+        folder_total_bytes = 0
+        folder_zip_count = 0
+        folder_zip_bytes = 0
+        grouped: dict[str, list[RemoteZipFile]] = {}
+
+        for item in entries:
+            if item.get("mimeType") == "application/vnd.google-apps.folder":
+                continue
+            folder_total_files += 1
+            size_val = _parse_optional_nonneg_int(item.get("size"))
+            if size_val is not None:
+                folder_total_bytes += size_val
+            name = str(item.get("name", ""))
+            if not name.lower().endswith(".zip"):
+                continue
+            folder_zip_count += 1
+            if size_val is not None:
+                folder_zip_bytes += size_val
+            batch_id, part_num = parse_takeout_zip_name(name)
+            mod_time = _parse_iso_time(item.get("modifiedTime"))
+            grouped.setdefault(batch_id, []).append(
+                RemoteZipFile(
+                    file_id=str(item["id"]),
+                    name=name,
+                    size=size_val if size_val is not None else -1,
+                    mod_time=mod_time,
+                    part_num=part_num,
+                )
+            )
+
+        settle = self.config.drive_settle_seconds
+        batches_info: list[dict[str, Any]] = []
+        ready_count = 0
+        settling_count = 0
+        incomplete_count = 0
+        completed_count = 0
+        pending_bytes = 0
+
+        for batch_id in sorted(grouped.keys(), reverse=True):
+            files = sorted(
+                grouped[batch_id],
+                key=lambda f: (f.part_num if f.part_num is not None else 0, f.name),
+            )
+            batch_bytes = sum(max(0, f.size) for f in files)
+            part_numbers = [f.part_num for f in files if f.part_num is not None]
+            mod_times = [f.mod_time for f in files if f.mod_time is not None]
+            newest_mod = max(mod_times) if mod_times else None
+            settle_remaining: Optional[int] = None
+
+            is_completed = bool(db is not None and db.is_batch_completed(account.name, batch_id))
+            if is_completed:
+                state = "completed"
+                completed_count += 1
+            elif not _parts_are_contiguous([f.part_num for f in files]):
+                state = "incomplete"
+                incomplete_count += 1
+                pending_bytes += batch_bytes
+            else:
+                if settle > 0 and newest_mod is not None:
+                    age_sec = (now - newest_mod).total_seconds()
+                    if age_sec < settle:
+                        state = "settling"
+                        settle_remaining = max(1, int(settle - age_sec))
+                        settling_count += 1
+                        pending_bytes += batch_bytes
+                    else:
+                        state = "ready"
+                        ready_count += 1
+                        pending_bytes += batch_bytes
+                else:
+                    state = "ready"
+                    ready_count += 1
+                    pending_bytes += batch_bytes
+
+            batches_info.append(
+                {
+                    "batch_id": batch_id,
+                    "state": state,
+                    "parts_count": len(files),
+                    "part_numbers": part_numbers,
+                    "total_bytes": batch_bytes,
+                    "newest_modified_at": newest_mod.isoformat() if newest_mod else None,
+                    "settle_remaining_seconds": settle_remaining,
+                }
+            )
+
+        state_order = {"ready": 0, "settling": 1, "incomplete": 2, "completed": 3}
+        batches_info.sort(key=lambda b: (state_order.get(b["state"], 9), b["batch_id"]))
+
+        return {
+            "account_id": account.id,
+            "account_name": account.name,
+            "ok": True,
+            "error": None,
+            "error_kind": None,
+            "checked_at": now.isoformat(),
+            "quota": {
+                "limit_bytes": quota_limit,
+                "usage_bytes": quota_usage,
+                "drive_bytes": quota_drive,
+                "trash_bytes": quota_trash,
+                "free_bytes": quota_free,
+                "used_percent": quota_used_percent,
+                "status": quota_status,
+            },
+            "folder": {
+                "path": account.drive_folder,
+                "found": folder_id is not None,
+                "total_files": folder_total_files,
+                "total_bytes": folder_total_bytes,
+                "zip_count": folder_zip_count,
+                "zip_bytes": folder_zip_bytes,
+            },
+            "summary": {
+                "pending_batches": ready_count + settling_count + incomplete_count,
+                "pending_bytes": pending_bytes,
+                "ready_batches": ready_count,
+                "settling_batches": settling_count,
+                "incomplete_batches": incomplete_count,
+                "completed_batches": completed_count,
+            },
+            "batches": batches_info,
+        }
+
     def list_batches(
         self,
         account: AccountRecord,
@@ -245,25 +447,7 @@ class GoogleDriveFetcher:
                 )
                 return []
 
-            query = f"'{folder_id}' in parents and trashed = false"
-            entries: list[dict[str, Any]] = []
-            page_token: Optional[str] = None
-            while True:
-                resp = (
-                    service.files()
-                    .list(
-                        q=query,
-                        spaces="drive",
-                        fields="nextPageToken, files(id, name, size, modifiedTime, mimeType)",
-                        pageSize=200,
-                        pageToken=page_token,
-                    )
-                    .execute()
-                )
-                entries.extend(resp.get("files", []))
-                page_token = resp.get("nextPageToken")
-                if not page_token:
-                    break
+            entries = self._list_folder_entries(service, folder_id)
         except HttpError as exc:
             raise DriveFetchError(
                 f"Google Drive API error listing {account.drive_folder!r} for {account.name}: {exc}"

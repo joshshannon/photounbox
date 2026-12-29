@@ -188,6 +188,57 @@ export interface AccountItem {
   updated_at: string | null
 }
 
+export interface DriveQuotaInfo {
+  limit_bytes: number | null
+  usage_bytes: number | null
+  drive_bytes: number | null
+  trash_bytes: number | null
+  free_bytes: number | null
+  used_percent: number | null
+  status: 'ok' | 'warning' | 'critical' | 'unlimited' | 'unknown' | string
+}
+
+export interface DriveFolderInfo {
+  path: string
+  found: boolean
+  total_files: number
+  total_bytes: number
+  zip_count: number
+  zip_bytes: number
+}
+
+export interface DriveBatchesSummary {
+  pending_batches: number
+  pending_bytes: number
+  ready_batches: number
+  settling_batches: number
+  incomplete_batches: number
+  completed_batches: number
+}
+
+export interface DriveBatchInfo {
+  batch_id: string
+  state: 'ready' | 'settling' | 'incomplete' | 'completed' | string
+  parts_count: number
+  part_numbers: number[]
+  total_bytes: number
+  newest_modified_at: string | null
+  settle_remaining_seconds: number | null
+}
+
+export interface AccountDriveStatus {
+  account_id: number | null
+  account_name: string
+  ok: boolean
+  error: string | null
+  error_kind: 'needs_reauth' | 'error' | null | string
+  checked_at: string
+  quota: DriveQuotaInfo | null
+  folder: DriveFolderInfo | null
+  summary: DriveBatchesSummary | null
+  batches: DriveBatchInfo[]
+}
+
 export interface RunSummaryMetrics {
   accounts_count?: number
   batches_processed?: number
@@ -428,6 +479,26 @@ export const api = {
 
   getAccounts(): Promise<{ accounts: AccountItem[] }> {
     return request<{ accounts: AccountItem[] }>('/api/accounts')
+  },
+
+  getAccountsDriveStatus(): Promise<{ statuses: Record<string, AccountDriveStatus> }> {
+    return request<{ statuses: Record<string, AccountDriveStatus> }>('/api/accounts/drive-status')
+  },
+
+  refreshAllAccountsDriveStatus(
+    includeDisabled = false,
+  ): Promise<{ statuses: Record<string, AccountDriveStatus> }> {
+    const qs = includeDisabled ? '?include_disabled=true' : ''
+    return request<{ statuses: Record<string, AccountDriveStatus> }>(
+      `/api/accounts/drive-status/refresh${qs}`,
+      { method: 'POST' },
+    )
+  },
+
+  refreshAccountDriveStatus(id: number): Promise<{ status: AccountDriveStatus }> {
+    return request<{ status: AccountDriveStatus }>(`/api/accounts/${id}/drive-status`, {
+      method: 'POST',
+    })
   },
 
   startOAuth(payload: {
