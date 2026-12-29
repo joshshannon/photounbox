@@ -311,5 +311,5 @@ jobs:
         with:
           dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.cleanup_dry_run == true }}
           delete-untagged: true
-          keep-n-tagged: 10
+          keep-n-tagged: 3
           exclude-tags: latest
