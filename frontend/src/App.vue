@@ -350,7 +350,7 @@ const navItems = computed(() => [
     badge: needsReauthCount.value,
     badgeColor: 'warning',
   },
-  { name: 'runs', to: '/runs', label: 'Runs & Logs', icon: 'mdi-history', badge: 0, badgeColor: 'primary' },
+  { name: 'runs', to: '/runs', label: 'Sync Runs', icon: 'mdi-history', badge: 0, badgeColor: 'primary' },
   {
     name: 'dupes',
     to: '/dupes',
@@ -358,6 +358,14 @@ const navItems = computed(() => [
     icon: 'mdi-compare',
     badge: status.value?.library.quarantined ?? 0,
     badgeColor: 'warning',
+  },
+  {
+    name: 'logs',
+    to: '/logs',
+    label: 'Logs',
+    icon: 'mdi-console-line',
+    badge: 0,
+    badgeColor: 'primary',
   },
   {
     name: 'config',

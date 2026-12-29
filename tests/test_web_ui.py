@@ -1192,3 +1192,50 @@ def test_web_ui_public_config_endpoint_masks_secrets_and_marks_custom(app_config
     assert by_env["GOOGLE_CLIENT_SECRET"]["is_custom"] is True
     assert by_env["AUTH_SESSION_SECRET"]["value"] == "Configured"
     assert by_env["AUTH_SESSION_SECRET"]["is_custom"] is True
+
+
+def test_web_ui_delete_sync_run_removes_row_and_log_and_blocks_running(
+    app_config: AppConfig,
+) -> None:
+    """Verify DELETE /api/runs/{id} removes finished runs and their log files, but blocks active runs."""
+    app_config.data_dir.mkdir(parents=True, exist_ok=True)
+    app_config.run_logs_dir.mkdir(parents=True, exist_ok=True)
+    with DedupeDB(app_config.db_path) as db:
+        finished_id = db.start_sync_run(
+            trigger="cron", dry_run=False, account_filter=None, local_only=False
+        )
+        db.finish_sync_run(finished_id, status="completed", summary={"batches_processed": 0})
+        running_id = db.start_sync_run(
+            trigger="manual", dry_run=False, account_filter=None, local_only=False
+        )
+
+    finished_log = app_config.run_logs_dir / f"run-{finished_id}.log"
+    finished_log.write_text("2026-12-28 INFO Finished no-op run\n", encoding="utf-8")
+
+    coordinator = SyncCoordinator(app_config)
+    app = create_web_app(app_config, coordinator)
+    # Re-create running row because create_web_app reconciles stale running rows on startup
+    with DedupeDB(app_config.db_path) as db:
+        live_running_id = db.start_sync_run(
+            trigger="manual", dry_run=False, account_filter=None, local_only=False
+        )
+    client = TestClient(app)
+
+    # Deleting a running run is rejected with 409 Conflict
+    resp_running = client.delete(f"/api/runs/{live_running_id}")
+    assert resp_running.status_code == 409
+
+    # Deleting a finished run succeeds and cleans up its per-run log file
+    resp_del = client.delete(f"/api/runs/{finished_id}")
+    assert resp_del.status_code == 200
+    assert resp_del.json() == {"deleted": True, "id": finished_id}
+    assert not finished_log.exists()
+
+    # Deleting again returns 404
+    resp_missing = client.delete(f"/api/runs/{finished_id}")
+    assert resp_missing.status_code == 404
+
+    with DedupeDB(app_config.db_path) as db:
+        assert db.get_sync_run_by_id(finished_id) is None
+        assert db.get_sync_run_by_id(live_running_id) is not None
+        assert db.get_sync_run_by_id(running_id) is not None

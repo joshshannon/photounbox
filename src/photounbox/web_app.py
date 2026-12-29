@@ -778,6 +778,37 @@ def create_web_app(
             "running": bool(active is not None and active.run_id == run_id),
         }
 
+    @app.delete("/api/runs/{run_id}")
+    def delete_run(run_id: int) -> dict[str, Any]:
+        if run_id < 1:
+            raise HTTPException(status_code=400, detail="Invalid run ID")
+        active = coordinator.active_run
+        if active is not None and active.run_id == run_id:
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot delete a sync run while it is currently running.",
+            )
+        with DedupeDB(config.db_path) as db:
+            existing = db.get_sync_run_by_id(run_id)
+            if existing is None:
+                raise HTTPException(status_code=404, detail="Sync run not found")
+            if existing.status == "running":
+                raise HTTPException(
+                    status_code=409,
+                    detail="Cannot delete a sync run marked as running. Stop or clear it first.",
+                )
+            deleted = db.delete_sync_run(run_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Sync run not found")
+
+        log_file = run_log_path(config.run_logs_dir, run_id)
+        if _is_within(log_file, config.run_logs_dir):
+            try:
+                log_file.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning("Could not delete log file for run #%d: %s", run_id, exc)
+        return {"deleted": True, "id": run_id}
+
     # ------------------------------------------------------------------
     # /dupes_review/ Visual Side-by-Side Viewer & Purge
     # ------------------------------------------------------------------

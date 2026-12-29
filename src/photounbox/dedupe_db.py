@@ -1696,6 +1696,23 @@ class DedupeDB:
         )
         return [_row_to_sync_run(r) for r in cur.fetchall()]
 
+    def get_sync_run_by_id(self, run_id: int) -> Optional[SyncRunRecord]:
+        cur = self._conn.execute(
+            "SELECT * FROM sync_runs WHERE id = ? LIMIT 1",
+            (run_id,),
+        )
+        row = cur.fetchone()
+        return _row_to_sync_run(row) if row is not None else None
+
+    def delete_sync_run(self, run_id: int) -> bool:
+        """Delete a non-running sync_runs history row by ID."""
+        cur = self._conn.execute(
+            "DELETE FROM sync_runs WHERE id = ? AND status != 'running'",
+            (run_id,),
+        )
+        self._conn.commit()
+        return cur.rowcount > 0
+
     def count_all(self) -> int:
         cur = self._conn.execute("SELECT COUNT(*) FROM media_files")
         return int(cur.fetchone()[0])

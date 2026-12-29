@@ -455,6 +455,12 @@ export const api = {
     return request<RunLogsResponse>(`/api/runs/${runId}/logs`)
   },
 
+  deleteRun(runId: number): Promise<{ deleted: boolean; id: number }> {
+    return request<{ deleted: boolean; id: number }>(`/api/runs/${runId}`, {
+      method: 'DELETE',
+    })
+  },
+
   getDupes(params?: DupesQueryParams): Promise<DupesPageResponse> {
     const qs = new URLSearchParams()
     if (params?.page) qs.set('page', String(params.page))

@@ -43,8 +43,17 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
       'Unbox, merge & deduplicate Google Photos Takeout archives',
     )
     await expect(page.getByTestId('kpi-active-photos')).toBeVisible()
+    await expect(page.getByTestId('kpi-library-subtitle')).toHaveText('Active unique files in /photos')
+    await expect(page.getByTestId('kpi-library-card')).not.toContainText('Edits:')
     await expect(page.getByTestId('kpi-accounts-count')).toContainText('3')
     await expect(page.getByTestId('kpi-quarantined')).toContainText('2')
+
+    // Clicking the Library Photos KPI card navigates to /library
+    await page.getByTestId('kpi-library-card').click()
+    await expect(page).toHaveURL(/\/library$/)
+    await expect(page).toHaveTitle('PhotoUnbox - Photo Library')
+    await page.getByTestId('nav-dashboard').click()
+    await expect(page).toHaveURL(/\/$/)
 
     // Verify top app bar stays clean (no redundant Dry-Run/Sync Now buttons) and brand stays visible when drawer collapses
     await expect(page.getByTestId('header-dry-run-btn')).toHaveCount(0)
@@ -127,14 +136,14 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await expect(folderInput).toHaveValue('Takeout')
   })
 
-  test('navigates Runs & Logs page and triggers a local-only dry-run', async ({ page }) => {
+  test('navigates Sync Runs History and Container Logs pages, deletes a run, and triggers a local-only dry-run', async ({ page }) => {
     await page.goto('/runs')
-    await expect(page).toHaveTitle('PhotoUnbox - Runs & Logs')
+    await expect(page).toHaveTitle('PhotoUnbox - Sync Runs History')
     await expect(page.getByTestId('runs-table')).toBeVisible()
     await expect(page.getByTestId('runs-table')).toContainText('2m 14s')
     await expect(page.getByTestId('runs-table')).toContainText('51 exact')
     await expect(page.getByTestId('runs-table')).toContainText('2 review · 1 upgraded')
-    await expect(page.getByTestId('logs-terminal')).toContainText('PhotoUnbox')
+    await expect(page.getByTestId('logs-terminal')).toHaveCount(0)
 
     await page.getByTestId('theme-switcher').click()
     await page.getByTestId('theme-option-dark').click()
@@ -143,6 +152,29 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
       path: path.join(SCREENSHOT_DIR, 'vuetify-05-runs-dark.png'),
       fullPage: true,
     })
+
+    // Verify dedicated Container Logs page (/logs) renders live terminal, search, and severity filter
+    await page.getByTestId('nav-logs').click()
+    await expect(page).toHaveURL(/\/logs$/)
+    await expect(page).toHaveTitle('PhotoUnbox - Container Logs')
+    await expect(page.getByTestId('logs-terminal')).toContainText('PhotoUnbox')
+    await expect(page.getByTestId('container-log-search')).toBeVisible()
+    await expect(page.getByTestId('container-log-level-all')).toBeVisible()
+    await page.waitForTimeout(200)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-29-container-logs-dark.png'),
+      fullPage: true,
+    })
+    await page.getByTestId('nav-runs').click()
+    await expect(page).toHaveURL(/\/runs$/)
+
+    // Verify Delete Run button opens confirmation dialog cleanly
+    const firstDeleteBtn = page.locator('[data-testid^="delete-run-btn-"]').first()
+    await expect(firstDeleteBtn).toBeVisible()
+    await firstDeleteBtn.click()
+    await expect(page.getByTestId('delete-run-dialog')).toBeVisible()
+    await page.getByTestId('close-delete-run-icon-btn').click()
+    await expect(page.getByTestId('delete-run-dialog')).toBeHidden()
 
     // Open per-run log viewer dialog on a historical run and verify search + level filter
     const firstLogBtn = page.locator('[data-testid^="view-run-logs-btn-"]').first()
@@ -216,8 +248,17 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await expect(page.getByTestId('run-logs-dialog')).toBeHidden()
     await page.unroute('**/api/runs/*/logs*')
 
+    // Trigger a local-only dry-run and then delete the newly created run entry to verify end-to-end deletion
     await page.getByTestId('local-dry-run-btn').click()
     await expect(page.getByTestId('app-snackbar')).toContainText('Dry-run started')
+    // Wait for the dry-run to finish (no zips in staging -> completes immediately)
+    await expect(page.getByTestId('run-state-chip')).toContainText('Idle', { timeout: 10000 })
+    await page.getByRole('button', { name: 'Refresh' }).click()
+    const newestDeleteBtn = page.locator('[data-testid^="delete-run-btn-"]').first()
+    await expect(newestDeleteBtn).toBeEnabled()
+    await newestDeleteBtn.click()
+    await page.getByTestId('confirm-delete-run-btn').click()
+    await expect(page.getByTestId('app-snackbar')).toContainText('Deleted sync run #')
   })
 
   test('keeps mobile drawer closed on initial load and lays out Run Logs dialog cleanly on mobile', async ({
@@ -231,11 +272,11 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     const navDrawer = page.getByTestId('nav-drawer')
     await expect(navDrawer).not.toHaveClass(/v-navigation-drawer--active/)
 
-    // Scrolling down on Dashboard and clicking "View All & Logs" must reset scroll to top on /runs
-    const viewAllLogsLink = page.getByRole('link', { name: 'View All & Logs' })
-    await viewAllLogsLink.scrollIntoViewIfNeeded()
+    // Scrolling down on Dashboard and clicking "View All Runs" must reset scroll to top on /runs
+    const viewAllRunsLink = page.getByRole('link', { name: 'View All Runs' })
+    await viewAllRunsLink.scrollIntoViewIfNeeded()
     await expect.poll(async () => page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
-    await viewAllLogsLink.click()
+    await viewAllRunsLink.click()
     await expect(page).toHaveURL(/\/runs$/)
     await expect.poll(async () => page.evaluate(() => window.scrollY)).toBe(0)
 

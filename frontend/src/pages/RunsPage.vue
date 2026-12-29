@@ -2,9 +2,9 @@
   <div>
     <div class="d-flex flex-wrap align-center justify-space-between ga-3 mb-5">
       <div>
-        <h1 class="page-heading">Sync Runs &amp; Logs</h1>
+        <h1 class="page-heading">Sync Runs History</h1>
         <div class="text-body-2 text-medium-emphasis">
-          Trigger manual sync passes, inspect per-run metrics, and monitor live container logs
+          Trigger manual sync passes, inspect per-run metrics &amp; logs, and clean up past runs
         </div>
       </div>
       <div class="d-flex flex-wrap ga-2">
@@ -186,53 +186,68 @@
           </div>
         </template>
 
-        <template #item.logs="{ item }">
-          <v-btn
-            v-if="item.has_log"
-            size="x-small"
-            variant="tonal"
-            color="primary"
-            prepend-icon="mdi-text-box-outline"
-            :data-testid="`view-run-logs-btn-${item.id}`"
-            @click="openRunLogs(item)"
-          >
-            Logs
-            <v-tooltip v-if="item.log_size_bytes != null" activator="parent" location="top">
-              View run #{{ item.id }} log ({{ formatBytes(item.log_size_bytes) }})
-            </v-tooltip>
-          </v-btn>
-          <span v-else class="text-caption text-medium-emphasis">—</span>
+        <template #item.actions="{ item }">
+          <div class="d-flex align-center justify-end ga-1">
+            <v-btn
+              v-if="item.has_log"
+              size="x-small"
+              variant="tonal"
+              color="primary"
+              prepend-icon="mdi-text-box-outline"
+              :data-testid="`view-run-logs-btn-${item.id}`"
+              @click="openRunLogs(item)"
+            >
+              Logs
+              <v-tooltip v-if="item.log_size_bytes != null" activator="parent" location="top">
+                View run #{{ item.id }} log ({{ formatBytes(item.log_size_bytes) }})
+              </v-tooltip>
+            </v-btn>
+            <v-btn
+              icon="mdi-delete-outline"
+              size="x-small"
+              variant="text"
+              color="error"
+              :disabled="item.status === 'running' || deletingRun"
+              :aria-label="`Delete run #${item.id}`"
+              :data-testid="`delete-run-btn-${item.id}`"
+              @click="openDeleteRun(item)"
+            >
+              <v-icon icon="mdi-delete-outline" size="18" />
+              <v-tooltip activator="parent" location="top">
+                {{ item.status === 'running' ? 'Cannot delete an active run' : `Delete run #${item.id}` }}
+              </v-tooltip>
+            </v-btn>
+          </div>
         </template>
       </v-data-table>
     </v-card>
 
-    <!-- Live Logs Terminal -->
-    <v-card class="md3-card">
-      <v-card-item class="py-4 px-5">
-        <v-card-title class="text-subtitle-1 font-weight-bold">Container Logs</v-card-title>
-        <template #append>
-          <div class="d-flex ga-1">
-            <v-btn variant="text" size="small" prepend-icon="mdi-content-copy" @click="copyLogs">
-              Copy
-            </v-btn>
-            <v-btn variant="text" size="small" prepend-icon="mdi-refresh" @click="loadStatus">
-              Refresh
-            </v-btn>
-          </div>
-        </template>
-      </v-card-item>
-      <v-divider />
-      <v-card-text class="pa-5">
-        <div
-          ref="logsEl"
-          class="logs-terminal"
-          data-testid="logs-terminal"
-          @scroll="onContainerLogsScroll"
+    <!-- Confirm Delete Run Dialog -->
+    <AppDialog
+      v-model="deleteRunDialogOpen"
+      :title="`Delete sync run #${runPendingDelete?.id ?? ''}?`"
+      :max-width="460"
+      close-label="Cancel"
+      close-aria-label="Close delete run dialog"
+      test-id="delete-run-dialog"
+      close-icon-test-id="close-delete-run-icon-btn"
+      body-class="text-body-2 text-medium-emphasis"
+    >
+      Remove run <strong>#{{ runPendingDelete?.id }}</strong>
+      ({{ runPendingDelete ? formatDateTime(runPendingDelete.started_at) : '' }}) and its saved log
+      file from history? Your imported photos and deduplication records will not be affected.
+      <template #actions>
+        <v-btn
+          variant="flat"
+          color="error"
+          :loading="deletingRun"
+          data-testid="confirm-delete-run-btn"
+          @click="confirmDeleteRun"
         >
-          {{ logText }}
-        </div>
-      </v-card-text>
-    </v-card>
+          Delete Run
+        </v-btn>
+      </template>
+    </AppDialog>
 
     <!-- Per-Run Log Viewer Dialog -->
     <AppDialog
@@ -411,22 +426,19 @@ import { useAppState } from '../composables/useAppState'
 import { useNotifications } from '../composables/useNotifications'
 
 const { xs } = useDisplay()
-const { status, runs, loadStatus, loadRuns, triggerSync, cancelSync } = useAppState()
+const { status, runs, loadRuns, triggerSync, cancelSync } = useAppState()
 const { notify } = useNotifications()
 const SCROLL_BOTTOM_THRESHOLD_PX = 40
 
-const logsEl = ref<HTMLElement | null>(null)
 const runLogsEl = ref<HTMLElement | null>(null)
-const containerLogsAutoFollow = ref(true)
 const runLogsAutoFollow = ref(true)
+const deleteRunDialogOpen = ref(false)
+const runPendingDelete = ref<SyncRunItem | null>(null)
+const deletingRun = ref(false)
 
 function isNearBottom(el: HTMLElement | null): boolean {
   if (!el) return true
   return el.scrollHeight - el.scrollTop - el.clientHeight <= SCROLL_BOTTOM_THRESHOLD_PX
-}
-
-function onContainerLogsScroll(): void {
-  containerLogsAutoFollow.value = isNearBottom(logsEl.value)
 }
 
 function onRunLogsScroll(): void {
@@ -503,11 +515,6 @@ function runProgressInlineLabel(run: SyncRunItem): string {
   return p.percent != null ? `${label} ${Math.round(p.percent)}%` : label
 }
 
-const logText = computed(() => {
-  const lines = status.value?.logs ?? []
-  return lines.length ? lines.join('\n') : 'No container logs captured yet.'
-})
-
 const allRunLogLines = computed(() => {
   const content = runLogsData.value?.content ?? ''
   if (!content) return []
@@ -532,14 +539,6 @@ const filteredRunLogLines = computed(() => {
 })
 
 const filteredRunLogText = computed(() => filteredRunLogLines.value.join('\n'))
-
-watch(logText, async () => {
-  if (!containerLogsAutoFollow.value) return
-  await nextTick()
-  if (logsEl.value && containerLogsAutoFollow.value) {
-    logsEl.value.scrollTop = logsEl.value.scrollHeight
-  }
-})
 
 function stopRunLogPolling(): void {
   if (runLogPollTimer !== null) {
@@ -568,8 +567,34 @@ const headers = [
   { title: 'Imported', key: 'imported', align: 'end' as const, sortable: false },
   { title: 'Duplicates', key: 'duplicates', align: 'end' as const, sortable: false },
   { title: 'Errors', key: 'errors', align: 'end' as const, sortable: false },
-  { title: 'Logs', key: 'logs', align: 'end' as const, sortable: false },
+  { title: 'Actions', key: 'actions', align: 'end' as const, sortable: false },
 ]
+
+function openDeleteRun(run: SyncRunItem): void {
+  runPendingDelete.value = run
+  deleteRunDialogOpen.value = true
+}
+
+async function confirmDeleteRun(): Promise<void> {
+  const target = runPendingDelete.value
+  if (!target) return
+  deletingRun.value = true
+  try {
+    await api.deleteRun(target.id)
+    deleteRunDialogOpen.value = false
+    runPendingDelete.value = null
+    if (selectedRun.value?.id === target.id) {
+      runLogsDialogOpen.value = false
+      selectedRun.value = null
+    }
+    notify(`Deleted sync run #${target.id}`, 'success')
+    await loadRuns()
+  } catch (err) {
+    notify(err instanceof Error ? err.message : 'Failed to delete sync run', 'error')
+  } finally {
+    deletingRun.value = false
+  }
+}
 
 async function fetchSelectedRunLogs(forceScroll = false): Promise<RunLogsResponse | null> {
   if (!selectedRun.value) return null
@@ -627,15 +652,6 @@ async function copySelectedRunLogs(): Promise<void> {
   try {
     await navigator.clipboard.writeText(filteredRunLogText.value)
     notify('Run logs copied to clipboard', 'success')
-  } catch {
-    notify('Unable to access clipboard', 'warning')
-  }
-}
-
-async function copyLogs(): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(logText.value)
-    notify('Logs copied to clipboard', 'success')
   } catch {
     notify('Unable to access clipboard', 'warning')
   }

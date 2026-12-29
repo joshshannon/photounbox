@@ -58,7 +58,7 @@
           class="px-2"
           data-testid="active-run-logs-link"
         >
-          Runs &amp; Logs
+          Sync Runs
         </v-btn>
       </div>
     </div>

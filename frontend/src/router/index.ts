@@ -3,6 +3,7 @@ import DashboardPage from '../pages/DashboardPage.vue'
 import LibraryPage from '../pages/LibraryPage.vue'
 import AccountsPage from '../pages/AccountsPage.vue'
 import RunsPage from '../pages/RunsPage.vue'
+import LogsPage from '../pages/LogsPage.vue'
 import DupesPage from '../pages/DupesPage.vue'
 import ConfigPage from '../pages/ConfigPage.vue'
 
@@ -26,8 +27,9 @@ export const router = createRouter({
       component: AccountsPage,
       meta: { title: 'Google Accounts' },
     },
-    { path: '/runs', name: 'runs', component: RunsPage, meta: { title: 'Runs & Logs' } },
+    { path: '/runs', name: 'runs', component: RunsPage, meta: { title: 'Sync Runs History' } },
     { path: '/dupes', name: 'dupes', component: DupesPage, meta: { title: 'Dupes Review' } },
+    { path: '/logs', name: 'logs', component: LogsPage, meta: { title: 'Container Logs' } },
     { path: '/config', name: 'config', component: ConfigPage, meta: { title: 'Config' } },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],

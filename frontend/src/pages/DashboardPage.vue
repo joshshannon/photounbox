@@ -68,7 +68,11 @@
     <!-- MD3 KPI Row -->
     <v-row class="mb-4">
       <v-col cols="12" sm="6" lg="3">
-        <v-card class="md3-card pa-5 h-100">
+        <v-card
+          class="md3-card md3-card-interactive pa-5 h-100 cursor-pointer"
+          data-testid="kpi-library-card"
+          @click="router.push('/library')"
+        >
           <div class="d-flex align-center justify-space-between mb-3">
             <span class="text-overline text-medium-emphasis">Library Photos</span>
             <v-avatar color="primary" variant="tonal" size="36" rounded="lg">
@@ -78,11 +82,8 @@
           <div class="kpi-value" data-testid="kpi-active-photos">
             {{ status?.library.active ?? '—' }}
           </div>
-          <div class="text-caption text-medium-emphasis mt-1">
+          <div class="text-caption text-medium-emphasis mt-1" data-testid="kpi-library-subtitle">
             Active unique files in /photos
-            <span v-if="status?.config.edit_policy">
-              · Edits: <span class="mono-code">{{ status.config.edit_policy }}</span>
-            </span>
           </div>
         </v-card>
       </v-col>
@@ -235,7 +236,7 @@
             <v-card-title class="text-subtitle-1 font-weight-bold">Recent Sync Runs</v-card-title>
             <template #append>
               <v-btn variant="text" color="primary" size="small" to="/runs">
-                View All &amp; Logs
+                View All Runs
               </v-btn>
             </template>
           </v-card-item>
