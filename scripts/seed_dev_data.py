@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import base64
 from datetime import datetime, timedelta, timezone
 import hashlib
 import math
 import os
 from pathlib import Path
 import shutil
-import subprocess
 
 from PIL import Image, ImageDraw
 import pillow_heif
@@ -163,35 +163,80 @@ def _draw_landscape_scene(width: int, height: int, *, variant: str) -> Image.Ima
     return img
 
 
-def _save_demo_video(path: Path, *, duration: float = 1.2, filter_expr: str = "testsrc2=size=640x360:rate=24") -> bytes:
-    """Create a real playable H.264 MP4/MOV clip via ffmpeg (falls back to tiny stub if ffmpeg absent)."""
+# Embedded tiny (1.4–2.0 KB) VP9-in-MP4 320x180 clips (+faststart) so local dev
+# seeding and Playwright E2E tests produce real browser-decodable video posters
+# without requiring ffmpeg in the container image.
+_DEMO_VP9_CLIPS_B64: dict[str, str] = {
+    "live": (
+        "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"
+    ),
+    "standalone": (
+        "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"
+    ),
+}
+
+
+def _save_demo_video(path: Path, *, variant: str = "standalone") -> bytes:
+    """Write a real browser-playable VP9 MP4 clip without requiring ffmpeg."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-f",
-        "lavfi",
-        "-i",
-        f"{filter_expr}:duration={duration}",
-        "-c:v",
-        "libx264",
-        "-pix_fmt",
-        "yuv420p",
-        "-movflags",
-        "+faststart",
-        str(path),
-    ]
-    try:
-        proc = subprocess.run(cmd, capture_output=True, timeout=20, check=False)
-        if proc.returncode == 0 and path.is_file() and path.stat().st_size > 0:
-            return path.read_bytes()
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        pass
-    path.write_bytes(b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2mp41")
-    return path.read_bytes()
+    raw = base64.b64decode(_DEMO_VP9_CLIPS_B64[variant])
+    path.write_bytes(raw)
+    return raw
 
 
 def _save_photo(path: Path, width: int, height: int, *, variant: str, quality: int = 92) -> bytes:
@@ -383,16 +428,14 @@ def seed_dev_environment(
 
         # Paired Live Photo companion video for IMG_4821.HEIC (same folder & stem)
         w1_live_path = photos_dir / "2025" / "07" / "2025-07-14_15-22-10_IMG_4821.MOV"
-        w1_live_bytes = _save_demo_video(
-            w1_live_path, duration=1.1, filter_expr="smptebars=size=480x320:rate=24"
-        )
+        w1_live_bytes = _save_demo_video(w1_live_path, variant="live")
         db.insert_media(
             MediaRecord(
                 raw_sha256=hashlib.sha256(w1_live_bytes).hexdigest(),
                 final_sha256=hashlib.sha256(w1_live_bytes).hexdigest(),
                 phash=None,
-                width=480,
-                height=320,
+                width=320,
+                height=180,
                 file_size=len(w1_live_bytes),
                 is_edited=False,
                 has_gps=True,
@@ -411,16 +454,14 @@ def seed_dev_environment(
         # Standalone video clip in Aug 2025
         vid_dt = datetime(2025, 8, 9, 18, 15, 0, tzinfo=timezone.utc)
         vid_path = photos_dir / "2025" / "08" / "2025-08-09_14-15-00_VID_20250809.mp4"
-        vid_bytes = _save_demo_video(
-            vid_path, duration=1.5, filter_expr="testsrc2=size=640x360:rate=24"
-        )
+        vid_bytes = _save_demo_video(vid_path, variant="standalone")
         db.insert_media(
             MediaRecord(
                 raw_sha256=hashlib.sha256(vid_bytes).hexdigest(),
                 final_sha256=hashlib.sha256(vid_bytes).hexdigest(),
                 phash=None,
-                width=640,
-                height=360,
+                width=320,
+                height=180,
                 file_size=len(vid_bytes),
                 is_edited=False,
                 has_gps=True,

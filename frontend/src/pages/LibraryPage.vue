@@ -255,8 +255,14 @@
             :data-testid="`library-tile-${item.id}`"
             @click="onTileClick(item, $event)"
           >
+            <VideoPosterTile
+              v-if="item.media_type === 'video' && item.file_url"
+              :src="item.file_url"
+              :alt="item.original_filename"
+              :max-size="320"
+            />
             <img
-              v-if="item.thumb_url && !failedThumbs.has(item.id)"
+              v-else-if="item.thumb_url && !failedThumbs.has(item.id)"
               :src="`${item.thumb_url}?size=320`"
               :alt="item.original_filename"
               loading="lazy"
@@ -498,11 +504,7 @@
             v-if="activeLightboxItem.media_type === 'video' && activeLightboxItem.file_url"
             :key="`vid-${activeLightboxItem.id}`"
             :src="activeLightboxItem.file_url"
-            :poster="
-              activeLightboxItem.thumb_url && !failedThumbs.has(activeLightboxItem.id)
-                ? `${activeLightboxItem.thumb_url}?size=1200`
-                : undefined
-            "
+            :poster="getCachedVideoPoster(activeLightboxItem.file_url) ?? undefined"
             controls
             autoplay
             playsinline
@@ -647,6 +649,8 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useDisplay } from 'vuetify'
 import AppDialog from '../components/AppDialog.vue'
+import VideoPosterTile from '../components/VideoPosterTile.vue'
+import { getCachedVideoPoster } from '../utils/videoPoster'
 import {
   api,
   formatBytes,

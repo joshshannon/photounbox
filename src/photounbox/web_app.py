@@ -9,7 +9,6 @@ import math
 import mimetypes
 import os
 from pathlib import Path
-import subprocess
 import tempfile
 import threading
 from typing import Any, Iterable, Optional
@@ -129,53 +128,6 @@ def _record_local_datetime(rec: MediaRecord, tz_name: str) -> Optional[datetime]
     return None
 
 
-def _generate_video_thumbnail_bytes(file_path: Path, size: int) -> bytes:
-    """Extract a single JPEG poster frame from a video file using ffmpeg."""
-    scale_filter = f"scale='min({size},iw)':'min({size},ih)':force_original_aspect_ratio=decrease"
-    attempts = (
-        ["-ss", "00:00:00.5", "-i", str(file_path)],
-        ["-i", str(file_path)],
-    )
-    last_err = ""
-    for input_args in attempts:
-        cmd = [
-            "ffmpeg",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            *input_args,
-            "-frames:v",
-            "1",
-            "-vf",
-            scale_filter,
-            "-q:v",
-            "4",
-            "-f",
-            "image2pipe",
-            "-vcodec",
-            "mjpeg",
-            "-",
-        ]
-        try:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                timeout=15,
-                check=False,
-            )
-        except FileNotFoundError as exc:
-            raise RuntimeError("ffmpeg is not installed in this environment") from exc
-        except subprocess.TimeoutExpired as exc:
-            raise RuntimeError(f"ffmpeg timed out generating thumbnail for {file_path.name}") from exc
-
-        if proc.returncode == 0 and proc.stdout.startswith(b"\xff\xd8"):
-            return proc.stdout
-        stderr_txt = proc.stderr.decode("utf-8", errors="replace").strip()
-        if stderr_txt:
-            last_err = stderr_txt
-    raise RuntimeError(last_err or f"ffmpeg could not extract a frame from {file_path.name}")
-
-
 def _serialize_library_item(
     rec: MediaRecord,
     tz_name: str,
@@ -210,7 +162,7 @@ def _serialize_library_item(
         "export_batch_id": rec.export_batch_id,
         "processed_at": rec.processed_at,
         "is_edited": rec.is_edited,
-        "thumb_url": f"/api/media/thumb/{rec.id}" if rec.id is not None else None,
+        "thumb_url": None if is_video or rec.id is None else f"/api/media/thumb/{rec.id}",
         "file_url": f"/api/media/file/{rec.id}" if rec.id is not None else None,
         "live_video_id": live_video.id if live_video is not None else None,
         "live_video_filename": Path(live_video.dest_path).name if live_video is not None else None,
@@ -247,7 +199,11 @@ def _serialize_media_summary(rec: Optional[MediaRecord]) -> Optional[dict[str, A
         "edit_rank": rec.edit_rank,
         "base_stem": rec.base_stem,
         "match_reason": rec.match_reason,
-        "thumb_url": f"/api/media/thumb/{rec.id}" if rec.id is not None else None,
+        "thumb_url": (
+            None
+            if p.suffix.lower() in VIDEO_EXTENSIONS or rec.id is None
+            else f"/api/media/thumb/{rec.id}"
+        ),
     }
 
 
@@ -908,33 +864,37 @@ def create_web_app(
         if not file_path.is_file():
             raise HTTPException(status_code=404, detail="Media file not found on disk")
 
+        if file_path.suffix.lower() in VIDEO_EXTENSIONS:
+            raise HTTPException(
+                status_code=415,
+                detail=(
+                    f"Server-side video thumbnails are disabled for {file_path.name}; "
+                    f"render client-side from /api/media/file/{record_id}"
+                ),
+            )
+
         cache_headers = {"Cache-Control": "private, max-age=86400"}
         cache_path = thumb_cache_dir / f"{record_id}_{size}_{src_stat.st_mtime_ns}.jpg"
         if cache_path.is_file():
             return FileResponse(str(cache_path), media_type="image/jpeg", headers=cache_headers)
 
-        is_video = file_path.suffix.lower() in VIDEO_EXTENSIONS
-        if not is_video:
-            ensure_heif_registered()
+        ensure_heif_registered()
         with _THUMB_DECODE_SEMAPHORE:
             # Re-check cache after acquiring semaphore in case a peer request finished it
             if cache_path.is_file():
                 return FileResponse(str(cache_path), media_type="image/jpeg", headers=cache_headers)
             try:
-                if is_video:
-                    jpeg_bytes = _generate_video_thumbnail_bytes(file_path, size)
-                else:
-                    with Image.open(file_path) as img:
-                        if (img.format or "").upper() == "JPEG":
-                            try:
-                                img.draft("RGB", (size, size))
-                            except Exception:
-                                pass
-                        transposed = ImageOps.exif_transpose(img).convert("RGB")
-                        transposed.thumbnail((size, size), Image.Resampling.LANCZOS)
-                        buf = BytesIO()
-                        transposed.save(buf, format="JPEG", quality=80, optimize=True)
-                        jpeg_bytes = buf.getvalue()
+                with Image.open(file_path) as img:
+                    if (img.format or "").upper() == "JPEG":
+                        try:
+                            img.draft("RGB", (size, size))
+                        except Exception:
+                            pass
+                    transposed = ImageOps.exif_transpose(img).convert("RGB")
+                    transposed.thumbnail((size, size), Image.Resampling.LANCZOS)
+                    buf = BytesIO()
+                    transposed.save(buf, format="JPEG", quality=80, optimize=True)
+                    jpeg_bytes = buf.getvalue()
             except Exception as exc:
                 raise HTTPException(
                     status_code=415, detail=f"Cannot render thumbnail for {file_path.name}: {exc}"

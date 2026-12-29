@@ -1,4 +1,4 @@
-"""Tests for Photo Library Browser APIs, ffmpeg video thumbnails, timeline scrubbing, and permanent Live Photo purge."""
+"""Tests for Photo Library Browser APIs, timeline scrubbing, media streaming, and permanent Live Photo purge."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 import hashlib
 from pathlib import Path
 import shutil
-import subprocess
 
 from fastapi.testclient import TestClient
 import pytest
@@ -21,42 +20,10 @@ from photounbox.web_app import create_web_app
 from conftest import make_minimal_video, make_takeout_json, save_image, write_zip
 
 
-def _create_real_mp4(path: Path) -> bool:
-    """Generate a real decodable H.264 video with ffmpeg if installed; returns True on success."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        proc = subprocess.run(
-            [
-                "ffmpeg",
-                "-y",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc2=size=320x240:rate=24:duration=1.0",
-                "-c:v",
-                "libx264",
-                "-pix_fmt",
-                "yuv420p",
-                "-movflags",
-                "+faststart",
-                str(path),
-            ],
-            capture_output=True,
-            timeout=20,
-            check=False,
-        )
-        return proc.returncode == 0 and path.is_file() and path.stat().st_size > 0
-    except FileNotFoundError:
-        return False
-
-
 def test_library_timeline_filters_video_thumbs_and_live_photo_purge(
     app_config: AppConfig, tmp_path: Path
 ) -> None:
-    """Verify timeline buckets, offset pagination, ffmpeg video thumbnails, Range streaming, and paired Live Photo purge."""
+    """Verify timeline buckets, offset pagination, client-side video metadata, Range streaming, and paired Live Photo purge."""
     coordinator = SyncCoordinator(app_config)
     app = create_web_app(app_config, coordinator)
     client = TestClient(app)
@@ -72,14 +39,11 @@ def test_library_timeline_filters_video_thumbs_and_live_photo_purge(
     p_live_img_bytes = save_image(p_live_img, width=640, height=480, seed=102).read_bytes()
 
     p_live_vid = app_config.photos_dir / "2025" / "07" / "2025-07-14_15-00-00_IMG_LIVE.MOV"
-    has_ffmpeg = _create_real_mp4(p_live_vid)
-    if not has_ffmpeg:
-        make_minimal_video(p_live_vid, unique_tag=b"live_mov")
+    make_minimal_video(p_live_vid, unique_tag=b"live_mov")
     p_live_vid_bytes = p_live_vid.read_bytes()
 
     p_vid = app_config.photos_dir / "2024" / "06" / "2024-06-05_08-00-00_VID_VACATION.mp4"
-    if not _create_real_mp4(p_vid):
-        make_minimal_video(p_vid, unique_tag=b"vac_mp4")
+    make_minimal_video(p_vid, unique_tag=b"vac_mp4")
     p_vid_bytes = p_vid.read_bytes()
 
     with DedupeDB(app_config.db_path) as db:
@@ -194,11 +158,17 @@ def test_library_timeline_filters_video_thumbs_and_live_photo_purge(
     assert live_item["live_video_id"] == id_live_vid
     assert live_item["live_video_url"] == f"/api/media/file/{id_live_vid}"
 
-    # 2. Video thumbnail via ffmpeg + Range streaming via /api/media/file/{id}
-    if has_ffmpeg:
-        thumb_resp = client.get(f"/api/media/thumb/{id_vid}?size=320")
-        assert thumb_resp.status_code == 200
-        assert thumb_resp.content.startswith(b"\xff\xd8")
+    # 2. Image thumbnails work via Pillow; videos omit thumb_url (rendered client-side) and stream via /api/media/file/{id}
+    vid_item = next(i for i in all_items if i["id"] == id_vid)
+    assert vid_item["thumb_url"] is None
+    assert vid_item["file_url"] == f"/api/media/file/{id_vid}"
+
+    img_thumb_resp = client.get(f"/api/media/thumb/{id_aug}?size=320")
+    assert img_thumb_resp.status_code == 200
+    assert img_thumb_resp.content.startswith(b"\xff\xd8")
+
+    vid_thumb_resp = client.get(f"/api/media/thumb/{id_vid}?size=320")
+    assert vid_thumb_resp.status_code == 415
 
     file_resp = client.get(f"/api/media/file/{id_vid}", headers={"Range": "bytes=0-15"})
     assert file_resp.status_code in (200, 206)
