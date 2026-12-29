@@ -157,14 +157,20 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract Docker metadata (tags & OCI labels)
+      - name: Extract Docker metadata (tags, OCI labels & annotations)
         id: meta
         uses: docker/metadata-action@v6
+        env:
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=sha,prefix=sha-
+          labels: |
+            org.opencontainers.image.title=PhotoUnbox
+            org.opencontainers.image.description=Unbox, merge, deduplicate, and browse Google Photos Takeout archives
+            org.opencontainers.image.documentation=https://github.com/${{ github.repository }}#readme
 
       - name: Build and push multi-arch image
         uses: docker/build-push-action@v7
@@ -174,6 +180,7 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
           cache-from: |
             type=gha,scope=publish-multiarch
             type=gha,scope=ci-amd64
