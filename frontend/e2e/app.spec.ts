@@ -773,10 +773,13 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
       })
     })
     await page.locator('[data-testid^="dupe-loser-img-"]').first().click()
+    await expect(page.getByTestId('lightbox-side-badge')).toContainText('Quarantined')
     await expect(page.getByTestId('lightbox-pair-counter')).toContainText('1 / 2')
     await page.keyboard.press('s')
     await expect(page.getByTestId('app-snackbar')).toContainText('purged old winner')
     await expect(page.getByTestId('lightbox-pair-counter')).toContainText('1 / 1')
+    // Advancing to the next pair must always land on Kept Winner (not stay on Quarantined)
+    await expect(page.getByTestId('lightbox-side-badge')).toContainText('Kept Winner')
     await page.getByTestId('close-lightbox-btn').click()
     await page.unroute('**/api/dupes/*/swap')
     // Reload dupes so both seeded pairs remain visible for subsequent mobile checks

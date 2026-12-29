@@ -231,6 +231,7 @@ body {
   display: inline-flex;
   align-items: stretch;
   gap: 2px;
+  touch-action: manipulation;
 }
 
 .split-action-primary {
@@ -241,8 +242,13 @@ body {
 .split-action-menu {
   border-top-left-radius: 4px !important;
   border-bottom-left-radius: 4px !important;
-  min-width: 38px !important;
+  min-width: 40px !important;
   padding-inline: 8px !important;
+}
+
+.lightbox-bottom-bar {
+  touch-action: manipulation;
+  padding-bottom: max(12px, calc(env(safe-area-inset-bottom) + 10px)) !important;
 }
 
 .lightbox-kbd {

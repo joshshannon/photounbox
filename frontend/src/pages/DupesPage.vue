@@ -827,7 +827,7 @@
         <!-- Bottom bar: instant decision actions + keyboard shortcut legend -->
         <div
           v-if="previewItem && previewPair"
-          class="d-flex flex-column align-center ga-2 px-3 px-sm-4 py-2 border-t"
+          class="d-flex flex-column align-center ga-2 px-3 px-sm-4 pt-2 lightbox-bottom-bar border-t"
           style="border-color: rgba(255, 255, 255, 0.12) !important; background: rgba(12, 14, 18, 0.94)"
           data-testid="lightbox-bottom-bar"
         >
@@ -923,7 +923,7 @@
             </v-btn>
           </div>
 
-          <!-- Compact / Mobile (< md): compact split decision action -->
+          <!-- Compact / Mobile (< md): comfortable thumb-sized split decision action -->
           <div
             v-else
             class="d-flex flex-wrap align-center justify-center ga-2 w-100"
@@ -931,13 +931,13 @@
           >
             <div class="split-action-group">
               <v-btn
-                size="small"
+                size="default"
                 variant="flat"
                 color="error"
                 prepend-icon="mdi-delete-outline"
                 :loading="purging"
                 :disabled="purging"
-                class="split-action-primary"
+                class="split-action-primary px-5"
                 data-testid="lightbox-purge-mobile-btn"
                 @click="executePurgeOne(previewPair, { advanceLightbox: true })"
               >
@@ -947,7 +947,7 @@
                 <template #activator="{ props }">
                   <v-btn
                     v-bind="props"
-                    size="small"
+                    size="default"
                     variant="flat"
                     color="error"
                     :disabled="purging"
@@ -955,7 +955,7 @@
                     aria-label="More decision actions"
                     data-testid="lightbox-actions-menu"
                   >
-                    <v-icon icon="mdi-chevron-up" size="18" />
+                    <v-icon icon="mdi-chevron-up" size="20" />
                   </v-btn>
                 </template>
                 <v-list density="compact" nav rounded="lg" min-width="240">
@@ -1437,9 +1437,7 @@ async function navigatePreviewPair(delta: -1 | 1): Promise<void> {
   const nextPair = dupes.value[targetIdx]
   if (!nextPair) return
   previewPair.value = nextPair
-  if (previewSide.value === 'winner' && !nextPair.winner?.exists) {
-    previewSide.value = 'loser'
-  }
+  previewSide.value = nextPair.winner?.exists ? 'winner' : 'loser'
   if (
     targetIdx >= dupes.value.length - 4 &&
     dupesHasMore.value &&
@@ -1462,9 +1460,7 @@ async function advanceLightboxAfterRemoval(removedIndex: number): Promise<void> 
   const nextIdx = Math.min(Math.max(0, removedIndex), dupes.value.length - 1)
   const nextPair = dupes.value[nextIdx]
   previewPair.value = nextPair
-  if (previewSide.value === 'winner' && !nextPair.winner?.exists) {
-    previewSide.value = 'loser'
-  }
+  previewSide.value = nextPair.winner?.exists ? 'winner' : 'loser'
   if (
     nextIdx >= dupes.value.length - 4 &&
     dupesHasMore.value &&
@@ -1615,7 +1611,7 @@ async function executePurgeOne(
     } else if (dupes.value.length === 0 && dupesHasMore.value) {
       await loadMoreDupes()
     }
-    await loadStatus()
+    void loadStatus().catch(() => {})
   } catch (err) {
     notify(err instanceof Error ? err.message : 'Failed to purge file', 'error')
   } finally {
@@ -1642,7 +1638,7 @@ async function executePurgeBoth(
     } else if (dupes.value.length === 0 && dupesHasMore.value) {
       await loadMoreDupes()
     }
-    await loadStatus()
+    void loadStatus().catch(() => {})
   } catch (err) {
     notify(err instanceof Error ? err.message : 'Failed to purge both files', 'error')
   } finally {
@@ -1666,7 +1662,7 @@ async function executeKeepBoth(
     } else if (dupes.value.length === 0 && dupesHasMore.value) {
       await loadMoreDupes()
     }
-    await loadStatus()
+    void loadStatus().catch(() => {})
   } catch (err) {
     notify(err instanceof Error ? err.message : 'Failed to restore file', 'error')
   } finally {
@@ -1693,7 +1689,7 @@ async function executeSwapWinner(
     } else if (dupes.value.length === 0 && dupesHasMore.value) {
       await loadMoreDupes()
     }
-    await loadStatus()
+    void loadStatus().catch(() => {})
   } catch (err) {
     notify(err instanceof Error ? err.message : 'Failed to swap winner', 'error')
   } finally {
