@@ -8,8 +8,10 @@
 
 A self-hosted, multi-account, viewer-agnostic Docker container that automatically fetches **Google Photos** Google Takeout `.zip` exports directly from multiple Google Drive accounts via the native Google Drive API, merges Google's `.json` sidecar metadata back into standard embedded EXIF/XMP/QuickTime tags via `exiftool`, deduplicates across all accounts (exact SHA-256 + perceptual image hashing), and outputs a single clean chronological `YYYY/MM/` media library.
 
-- **Pure Python + `exiftool` only** — zero coupling to Immich, `immich-go`, Plex, or any photo manager's API or database, and **no `rclone` or manual config files**.
-- **Built-in Material Design 3 Web UI (Vue 3 + Vite + Vuetify 4, port `8080`)** — Light / Dark / System mode, 1-click Google OAuth 2.0 account connect/reconnect, token health badges, **Run Dry-Run / Run Sync** controls, run history & live logs, and a side-by-side `/dupes_review/` visual viewer with full-size zoom and safe purge controls.
+- **Pure Python + `exiftool` + `ffmpeg` only** — zero coupling to Immich, `immich-go`, Plex, or any photo manager's API or database, and **no `rclone` or manual config files**.
+- **Built-in Material Design 3 Web UI (Vue 3 + Vite + Vuetify 4, port `8080`)** — Light / Dark / System mode, Dashboard with live active sync progress, **Photo Library** browser (timeline scrubber, video thumbnails, Live Photo playback, multi-select permanent purge), 1-click Google OAuth 2.0 account connect/reconnect, **Sync Runs History** (with per-run logs & run deletion), dedicated **Container Logs**, side-by-side **Dupes Review** (with full-screen decision lightbox, keyboard shortcuts, swipe, and clickable Google Maps GPS links), and read-only **System Config** with Database Backups and Ntfy testing.
+- **Automated nightly SQLite backups & self-healing library restore** — hot SQLite snapshots in `/backups` remember all accounts and duplicate/purge decisions without backing up raw photo files; restoring `sync.db` and re-syncing Takeouts automatically restores missing library files while keeping purged/superseded items skipped.
+- **Ntfy push notifications** — single `NTFY_URL` env var sends alerts for manual runs, non-skipped scheduled runs (start & finish), Google OAuth re-auth failures, scheduled backup errors, and interrupted container restarts.
 - **Single-container deployment** — multi-stage Docker build compiles the Vue SPA in `node:26-slim` and serves only static assets from the final `python:3.15-slim` runtime.
 - **No album clutter, no leftover `.json` sidecars** — `/photos` is a plain, self-contained `YYYY/MM/` tree readable by any photo viewer or file browser.
 - **Multi-account & idempotent** — safely merges exports from multiple Google accounts (e.g., you + spouse) and handles Google's annual full re-exports without duplicating files.
@@ -22,9 +24,17 @@ A self-hosted, multi-account, viewer-agnostic Docker container that automaticall
 |---|---|
 | ![PhotoUnbox Dashboard Dark Mode](docs/screenshots/dashboard-dark.png) | ![PhotoUnbox Dashboard Light Mode](docs/screenshots/dashboard-light.png) |
 
-| Google Accounts (OAuth 2.0 Management) | Dupes Review (Side-by-Side Quarantine Viewer) |
+| Photo Library Browser (Timeline Scrubber & Video Thumbs) | Google Accounts (OAuth 2.0 Management) |
 |---|---|
-| ![PhotoUnbox Google Accounts](docs/screenshots/accounts-dark.png) | ![PhotoUnbox Dupes Review](docs/screenshots/dupes-review-dark.png) |
+| ![PhotoUnbox Photo Library](docs/screenshots/photo-library-dark.png) | ![PhotoUnbox Google Accounts](docs/screenshots/accounts-dark.png) |
+
+| Dupes Review (Side-by-Side Quarantine Viewer) | Full-Screen Lightbox (Instant Decisions & Shortcuts) |
+|---|---|
+| ![PhotoUnbox Dupes Review](docs/screenshots/dupes-review-dark.png) | ![PhotoUnbox Dupes Lightbox](docs/screenshots/dupes-lightbox-dark.png) |
+
+| Sync Runs History (Per-Run Logs & Cleanup) | System Config & Database Backups |
+|---|---|
+| ![PhotoUnbox Sync Runs History](docs/screenshots/sync-runs-dark.png) | ![PhotoUnbox System Config and Backups](docs/screenshots/config-backups-dark.png) |
 
 ---
 
@@ -50,20 +60,22 @@ A self-hosted, multi-account, viewer-agnostic Docker container that automaticall
      - **Images:** Converts UTC Takeout timestamps to `TZ` for `EXIF:DateTimeOriginal` + `OffsetTimeOriginal` + `XMP:DateTimeOriginal`.
      - **Videos (MP4/MOV):** Writes `QuickTime:CreateDate` in **UTC** (per QuickTime spec) and `Keys:CreationDate` in local `TZ` with explicit offset so photo viewers don't shift video times by several hours.
    - Writes GPS from `geoData` (falling back to `geoDataExif`; ignoring `0.0, 0.0`) and non-empty `description`. Never overwrites valid existing embedded EXIF/GPS with empty values.
-   - Updates filesystem `mtime` to match capture time.
+   - Updates filesystem `mtime` to match capture time. Non-fatal ExifTool quirks (e.g., JPEG bytes misnamed `.heic`/`.png`, read-only `.mpg` files, or truncated videos) fall back to filesystem `mtime` and are tracked as `metadata_warnings` without failing the batch or retaining archives.
 3. **Two-Stage Cross-Account Deduplication (`/data/sync.db` + `imagehash`)**
    - **Stage 1 (Exact `raw_sha256`):** Hashed *before* `exiftool` modifies the file so identical shared photos across accounts or yearly full re-exports are skipped even if each account's JSON differs.
    - **Stage 2 (Google Photos Edit Lineage + Perceptual `pHash`, still images incl. HEIC/HEIF):**
      - **Same-account Edit & Pixel Portrait Lineage (`EDIT_POLICY`, default `prefer_skip`):** Automatically recognizes Google Photos cloud edits (`-edited`, `-EDIT`), Android/Pixel "Save copy" revisions (`~2`, `~3`, …), and Pixel Portrait pairs (`.PORTRAIT` / `.PORTRAIT-01.COVER` over `.PORTRAIT.ORIGINAL` / `.PORTRAIT-02.ORIGINAL`, plus legacy `00100*PORTRAIT_...` over `00000IMG_...`), while leaving camera RAW negatives (`.dng`, etc.) untouched. Higher-rank edits win over originals within the same account even when cropped or smaller in file size, rescuing missing GPS/captions first. With `prefer_skip`, superseded originals are skipped/replaced and recorded in SQLite so future full exports skip them; with `prefer_quarantine`, originals move to `/dupes_review/` tagged as `Google Photos Edit`; with `keep_both`, both are preserved.
-     - **Perceptual `pHash`:** Scoped to active photos within `±PHASH_WINDOW_HOURS` (default `24h`) and Hamming distance `<= PHASH_THRESHOLD` (default `4`).
+     - **Perceptual `pHash`:** Scoped to active photos within `±PHASH_WINDOW_HOURS` (default `24h`) and pHash distance `<= PHASH_THRESHOLD` (default `4`).
      - **Winner selection:** Same-account edit rank (when `EDIT_POLICY != keep_both`) → higher resolution (`width × height`) → larger `file_size` → incumbent.
      - **Metadata rescue:** If the losing copy has GPS or description that the winner lacks, those tags are merged into the winner via `exiftool` before superseding or quarantining the loser.
      - **Quarantine, never blind-delete (pHash):** Losing perceptual duplicates are moved to `/dupes_review/` and shown side-by-side with the winning photo in the **Dupes Review** page.
-     - **Retroactive edit cleanup:** Use **Clean Up Edits** in Dupes Review (dry-run preview + live confirm) or `photounbox reconcile-edits [--dry-run]` to clean up existing edit/original pairs already in `/photos` and `/dupes_review`.
-4. **Chronological Output (`/photos/YYYY/MM/`)**
+     - **Retroactive edit cleanup:** Run `photounbox reconcile-edits [--dry-run]` via CLI to reconcile legacy edit/original pairs already in `/photos` and `/dupes_review`.
+4. **Chronological Output (`/photos/YYYY/MM/`), Backups & Notifications**
    - Formats filenames with `RENAME_PATTERN` (default `{YYYY}-{MM}-{DD}_{HH}-{mm}-{ss}_{original_stem}`).
    - Keeps Live Photo / Motion Photo pairs (`.HEIC`/`.JPG` + `.MOV`) in the same `YYYY/MM/` folder with matching renamed stems.
    - Falls back to `/photos/UnknownDate/` if neither JSON nor embedded EXIF has a date.
+   - **Nightly SQLite Hot Backups & Self-Healing Restore:** Automated online SQLite snapshots to `/backups` (`BACKUP_CRON`, default `0 2 * * *`, keeping the last `BACKUP_RETENTION_COUNT=7`), plus on-demand backup & download on `/config`. If `/photos` is ever lost, restoring `sync.db` and syncing Takeout archives automatically restores missing `active` and `quarantined` files while keeping `purged`, `superseded`, and `trashed` decisions skipped.
+   - **Ntfy Push Notifications:** Set `NTFY_URL` (e.g., `http://ntfy/photounbox`) to receive alerts on manual/CLI sync completion, non-skipped scheduled runs (start & finish with `Review Dupes` links), Google OAuth `needs_reauth`, scheduled backup failures, and interrupted runs recovered after container restarts.
 
 ---
 
@@ -95,10 +107,10 @@ A self-hosted, multi-account, viewer-agnostic Docker container that automaticall
 
 ### Step 2: Deploy the Container (Docker Compose / Komodo / Traefik)
 
-Create the 4 host directories (no `/config` directory needed):
+Create the 5 host directories (no `/config` directory needed):
 
 ```bash
-mkdir -p data staging photos dupes_review
+mkdir -p data staging photos dupes_review backups
 ```
 
 Configure `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `BASE_URL` in your `.env` (or Komodo Environment tab) and start the container:
@@ -142,10 +154,10 @@ Log in to [Google Takeout](https://takeout.google.com/) separately for **each** 
 
 ### Step 5: Dry-Run, Go Live & Review `/dupes_review/`
 
-1. Click **Run Dry-Run** in the PhotoUnbox UI (or check **Runs & Logs**) to verify everything safely without modifying `/photos`, `/dupes_review`, or Drive.
+1. Click **Run Dry-Run** in the PhotoUnbox UI (and monitor live progress on the Dashboard, **Sync Runs**, or **Logs**) to verify everything safely without modifying `/photos`, `/dupes_review`, or Drive.
 2. When satisfied, set `DRY_RUN=false` in your container environment (or click **Run Sync Now** for a one-off live run).
-3. After verifying imported files in `/photos`, optionally set `DELETE_FROM_DRIVE=true` so processed Takeout zips are deleted from Google Drive after zero-error batches.
-4. Open **Dupes Review** in the UI to visually compare quarantined lower-resolution duplicates side-by-side against the winning photo in `/photos`, zoom full-size, and purge with one click (their `raw_sha256` remains in `/data/sync.db` so future full exports continue skipping them).
+3. After verifying imported files in `/photos` (or browsing them in **Photo Library**), optionally set `DELETE_FROM_DRIVE=true` so processed Takeout zips are deleted from Google Drive after zero-error batches.
+4. Open **Dupes Review** in the UI to compare quarantined duplicates side-by-side against the winning photo in `/photos`, click **GPS** chips to open embedded coordinates in Google Maps, or open the full-screen zoom viewer for fast review with instant decisions (`P` Purge Quarantined, `K` Keep Both, `S` Swap Winner & purge old copy, `Shift+P` Purge Both, `←`/`→`/`Space` compare, `↑`/`↓` prev/next pair). Purged `raw_sha256` hashes remain in `/data/sync.db` so future full exports continue skipping them.
 
 ---
 
@@ -157,6 +169,7 @@ Drop Takeout `.zip` archives directly into `/staging/` (imported as `local`) or 
 docker exec -it photounbox photounbox run --dry-run
 docker exec -it photounbox photounbox run --account alice --dry-run
 docker exec -it photounbox photounbox run --local-only
+docker exec -it photounbox photounbox backup-db
 docker exec -it photounbox photounbox reconcile-edits --dry-run
 docker exec -it photounbox photounbox reconcile-edits
 ```
@@ -200,13 +213,16 @@ docker run --rm -v "$(pwd)/tests:/app/tests:ro" --entrypoint sh photounbox:test 
 | `AUTH_SESSION_SECRET` | *(auto-generated)* | Optional HMAC secret for signing session cookies. When unset, a random key is auto-generated and persisted at `/data/.session_secret`. |
 | `WEB_HOST` / `WEB_PORT` | `0.0.0.0` / `8080` | Built-in Web UI bind address and port. |
 | `SCHEDULE_CRON` | `0 3 * * *` | 5-field cron schedule (in container `TZ`). |
+| `BACKUP_CRON` | `0 2 * * *` | 5-field cron schedule for nightly online SQLite backups to `BACKUP_DIR` (`off` disables). |
+| `BACKUP_RETENTION_COUNT` | `7` | Number of most recent SQLite backup files to retain in `BACKUP_DIR` (`0` keeps all). |
+| `NTFY_URL` | *(empty)* | Optional combined Ntfy server URL and topic (e.g., `http://ntfy/photounbox`) for sync, OAuth re-auth, backup failure, and restart alerts. |
 | `RUN_ON_STARTUP` | `false` | Run an immediate sync pass when starting in `daemon` mode. |
 | `DRY_RUN` | `false` | Simulate scheduled runs without modifying `/photos`, `/dupes_review`, SQLite, or Drive. |
 | `DELETE_FROM_DRIVE` | `false` | Delete processed Takeout zips from Drive **only** after a zero-error batch when `DRY_RUN=false`. |
 | `SKIP_TRASHED` | `true` | Skip Google Photos items in Takeout `Trash/`/`Bin/` folders or marked `"trashed": true` in JSON sidecars. |
 | `PURGE_TRASHED_FROM_LIBRARY` | `false` | When `true` (with `SKIP_TRASHED=true`), also remove previously imported files from `/photos` or `/dupes_review` if the same account later exports them as trashed. |
 | `ENABLE_PHASH_DEDUPE` | `true` | Enable Stage 2 perceptual hashing for still images (JPEG/PNG/HEIC/WebP/etc.). |
-| `PHASH_THRESHOLD` | `4` | Maximum Hamming distance (out of 64 bits) to consider two images perceptual duplicates. |
+| `PHASH_THRESHOLD` | `4` | Maximum pHash distance (out of 64 bits) to consider two images perceptual duplicates. |
 | `PHASH_WINDOW_HOURS` | `24` | Only compare pHash candidates within `±N` hours of capture time. |
 | `EDIT_POLICY` | `prefer_skip` | How to handle same-account Google Photos edits (`-edited`, `-EDIT`, `~2`/`~3`) and Pixel Portraits vs. originals: `prefer_skip` (keep edit, skip/remove original cleanly), `prefer_quarantine` (keep edit, move original to `/dupes_review/`), or `keep_both` (keep both in `/photos/`). |
 | `RENAME_PATTERN` | `{YYYY}-{MM}-{DD}_{HH}-{mm}-{ss}_{original_stem}` | Output filename pattern (also accepts `YYYY-MM-DD_HH-MM-SS_<original_stem>`). |
@@ -216,13 +232,14 @@ docker run --rm -v "$(pwd)/tests:/app/tests:ro" --entrypoint sh photounbox:test 
 | `TZ` | `UTC` | Timezone for EXIF local timestamps and cron scheduling. |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, or `ERROR`. |
 | `RUN_LOG_RETENTION_DAYS` | `90` | Days to retain per-run log files in `/data/logs/run-<id>.log` (set `0` to keep forever). |
-| `DATA_DIR` / `STAGING_DIR` / `PHOTOS_DIR` / `DUPES_REVIEW_DIR` | `/data`, `/staging`, `/photos`, `/dupes_review` | Optional overrides for internal container paths. |
+| `DATA_DIR` / `STAGING_DIR` / `PHOTOS_DIR` / `DUPES_REVIEW_DIR` / `BACKUP_DIR` | `/data`, `/staging`, `/photos`, `/dupes_review`, `/backups` | Optional overrides for internal container paths. |
 
 ### Volumes
 
 | Container Path | Purpose |
 |---|---|
-| `/data` | Persistent shared SQLite database (`sync.db`) storing OAuth accounts, dedupe hashes, and run history. |
+| `/data` | Persistent shared SQLite database (`sync.db`) storing OAuth accounts, dedupe hashes, run history, and per-run logs. |
 | `/staging` | Temporary per-account download & extraction workspace (also serves as local zip inbox). |
 | `/photos` | Clean, viewer-agnostic `YYYY/MM/` output library. |
 | `/dupes_review` | Quarantine folder for lower-resolution perceptual duplicate losers. |
+| `/backups` | Automated nightly and on-demand hot SQLite database backups (`photounbox-sync-*.db`). |
