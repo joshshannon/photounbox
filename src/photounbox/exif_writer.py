@@ -13,7 +13,7 @@ import selectors
 import subprocess
 import threading
 import time
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 import weakref
 from zoneinfo import ZoneInfo
 
@@ -42,6 +42,8 @@ class ExistingMetadata:
     capture_dt_utc: Optional[datetime] = None
     gps: Optional[GpsCoordinates] = None
     description: Optional[str] = None
+    rating: Optional[int] = None
+    people: tuple[str, ...] = ()
     width: Optional[int] = None
     height: Optional[int] = None
 
@@ -52,6 +54,14 @@ class ExistingMetadata:
     @property
     def has_description(self) -> bool:
         return bool(self.description)
+
+    @property
+    def is_favorited(self) -> bool:
+        return self.rating is not None and self.rating >= 5
+
+    @property
+    def has_people(self) -> bool:
+        return len(self.people) > 0
 
 
 @dataclass(frozen=True)
@@ -64,6 +74,51 @@ class MetadataWriteResult:
     resolved_dt_utc: Optional[datetime]
     has_gps: bool
     has_description: bool
+    favorite_written: bool = False
+    people_written: bool = False
+
+
+@dataclass(frozen=True)
+class MetadataEnrichResult:
+    """Outcome of non-destructively backfilling missing tags into an existing library file."""
+
+    updated: bool
+    favorite_written: bool = False
+    people_written: bool = False
+    people_added: tuple[str, ...] = ()
+    gps_written: bool = False
+    description_written: bool = False
+    has_gps: bool = False
+    has_description: bool = False
+
+
+def _dedupe_names(names: Sequence[str]) -> tuple[str, ...]:
+    cleaned: list[str] = []
+    seen_lower: set[str] = set()
+    for raw in names:
+        if not isinstance(raw, str):
+            continue
+        val = raw.strip()
+        if not val:
+            continue
+        key = val.lower()
+        if key not in seen_lower:
+            seen_lower.add(key)
+            cleaned.append(val)
+    return tuple(cleaned)
+
+
+def _extract_string_list(tags: dict[str, Any], keys: tuple[str, ...]) -> tuple[str, ...]:
+    raw_items: list[str] = []
+    for key in keys:
+        val = tags.get(key)
+        if isinstance(val, str):
+            raw_items.append(val)
+        elif isinstance(val, list):
+            for entry in val:
+                if isinstance(entry, str):
+                    raw_items.append(entry)
+    return _dedupe_names(raw_items)
 
 
 def _format_offset(dt_local: datetime) -> str:
@@ -562,6 +617,21 @@ class ExifToolWrapper:
                 description = val.strip()
                 break
 
+        rating: Optional[int] = None
+        for key in ("XMP-xmp:Rating", "XMP:Rating", "IFD0:Rating"):
+            val = tags.get(key)
+            if val is not None and val != "":
+                try:
+                    rating = int(float(val))
+                    break
+                except (TypeError, ValueError):
+                    continue
+
+        people = _extract_string_list(
+            tags,
+            ("XMP-iptcExt:PersonInImage", "XMP:PersonInImage"),
+        )
+
         width = _extract_int(
             tags,
             (
@@ -595,6 +665,8 @@ class ExifToolWrapper:
             capture_dt_utc=capture_dt,
             gps=gps,
             description=description,
+            rating=rating,
+            people=people,
             width=width,
             height=height,
         )
@@ -607,6 +679,8 @@ class ExifToolWrapper:
         gps: Optional[GpsCoordinates],
         description: Optional[str],
         tz: ZoneInfo,
+        favorited: bool = False,
+        people: Sequence[str] = (),
     ) -> list[str]:
         """Construct exiftool tag arguments respecting image vs. QuickTime video conventions."""
         args: list[str] = []
@@ -703,6 +777,28 @@ class ExifToolWrapper:
                     ]
                 )
 
+        if favorited:
+            args.append("-XMP:Rating=5")
+
+        clean_people = _dedupe_names(people)
+        for person in clean_people:
+            # Remove-then-add makes list writes 100% idempotent without clobbering existing tags
+            args.extend(
+                [
+                    f"-XMP-iptcExt:PersonInImage-={person}",
+                    f"-XMP-iptcExt:PersonInImage+={person}",
+                    f"-XMP-dc:Subject-={person}",
+                    f"-XMP-dc:Subject+={person}",
+                ]
+            )
+            if not is_video:
+                args.extend(
+                    [
+                        f"-IPTC:Keywords-={person}",
+                        f"-IPTC:Keywords+={person}",
+                    ]
+                )
+
         return args
 
     def apply_metadata(
@@ -714,11 +810,15 @@ class ExifToolWrapper:
         description: Optional[str],
         existing: ExistingMetadata,
         tz: ZoneInfo,
+        favorited: bool = False,
+        people: Sequence[str] = (),
     ) -> MetadataWriteResult:
         """Write Takeout metadata into a media file without overwriting valid existing tags with empty values."""
         # Preserve existing embedded metadata whenever JSON lacks a value
         gps_to_write = gps  # Only non-None if JSON had valid non-zero coords
         desc_to_write = description  # Only non-None if JSON had non-empty description
+        fav_to_write = bool(favorited)
+        people_to_write = _dedupe_names(people)
 
         args = self.build_write_args(
             file_path,
@@ -726,11 +826,15 @@ class ExifToolWrapper:
             gps=gps_to_write,
             description=desc_to_write,
             tz=tz,
+            favorited=fav_to_write,
+            people=people_to_write,
         )
 
         metadata_written = False
         gps_written = False
         desc_written = False
+        fav_written = False
+        people_written = False
 
         if args:
             proc = self._run(["-m", "-overwrite_original"] + args + [str(file_path)])
@@ -742,6 +846,8 @@ class ExifToolWrapper:
             metadata_written = True
             gps_written = gps_to_write is not None
             desc_written = bool(desc_to_write)
+            fav_written = fav_to_write
+            people_written = len(people_to_write) > 0
 
         # Resolve final capture datetime: JSON timestamp takes precedence, else existing EXIF
         if taken_epoch_utc is not None:
@@ -763,6 +869,80 @@ class ExifToolWrapper:
             resolved_dt_utc=resolved_dt_utc,
             has_gps=gps_written or existing.has_gps,
             has_description=desc_written or existing.has_description,
+            favorite_written=fav_written,
+            people_written=people_written,
+        )
+
+    def enrich_existing_file(
+        self,
+        file_path: Path,
+        *,
+        tz: ZoneInfo,
+        favorited: bool = False,
+        people: Sequence[str] = (),
+        gps: Optional[GpsCoordinates] = None,
+        description: Optional[str] = None,
+        dry_run: bool = False,
+    ) -> MetadataEnrichResult:
+        """Non-destructively embed only missing Favorite, People, GPS, or description tags.
+
+        Preserves existing tags and filesystem mtime/atime. Skips exiftool write when
+        all requested tags are already embedded.
+        """
+        existing = self.read_metadata(file_path, tz)
+        write_fav = bool(favorited and not existing.is_favorited)
+        existing_people_lower = {p.lower() for p in existing.people}
+        write_people = tuple(
+            p for p in _dedupe_names(people) if p.lower() not in existing_people_lower
+        )
+        write_gps = gps if (gps is not None and not existing.has_gps) else None
+        write_desc = description if (description and not existing.has_description) else None
+
+        if not (write_fav or write_people or write_gps is not None or write_desc):
+            return MetadataEnrichResult(
+                updated=False,
+                has_gps=existing.has_gps,
+                has_description=existing.has_description,
+            )
+
+        if dry_run:
+            return MetadataEnrichResult(
+                updated=True,
+                favorite_written=write_fav,
+                people_written=len(write_people) > 0,
+                people_added=write_people,
+                gps_written=write_gps is not None,
+                description_written=bool(write_desc),
+                has_gps=existing.has_gps or (write_gps is not None),
+                has_description=existing.has_description or bool(write_desc),
+            )
+
+        args = self.build_write_args(
+            file_path,
+            taken_epoch_utc=None,
+            gps=write_gps,
+            description=write_desc,
+            tz=tz,
+            favorited=write_fav,
+            people=write_people,
+        )
+        file_stat = file_path.stat()
+        proc = self._run(["-m", "-overwrite_original"] + args + [str(file_path)])
+        if proc.returncode != 0:
+            stderr = (proc.stderr or "").strip()
+            raise ExifToolError(
+                f"exiftool metadata backfill failed for {file_path.name} (exit {proc.returncode}): {stderr}"
+            )
+        os.utime(file_path, (file_stat.st_atime, file_stat.st_mtime))
+        return MetadataEnrichResult(
+            updated=True,
+            favorite_written=write_fav,
+            people_written=len(write_people) > 0,
+            people_added=write_people,
+            gps_written=write_gps is not None,
+            description_written=bool(write_desc),
+            has_gps=existing.has_gps or (write_gps is not None),
+            has_description=existing.has_description or bool(write_desc),
         )
 
     def rescue_metadata(
@@ -773,12 +953,14 @@ class ExifToolWrapper:
         rescue_gps: bool,
         rescue_description: bool,
         tz: ZoneInfo,
+        rescue_favorite: bool = True,
+        rescue_people: bool = True,
     ) -> tuple[bool, bool]:
-        """Copy missing GPS and/or description from a losing duplicate into the winning file.
+        """Copy missing GPS, description, favorite rating, and people tags from a loser to winner.
 
         Returns (gps_rescued, description_rescued).
         """
-        if not rescue_gps and not rescue_description:
+        if not (rescue_gps or rescue_description or rescue_favorite or rescue_people):
             return False, False
 
         loser_meta = self.read_metadata(loser_path, tz)
@@ -788,8 +970,34 @@ class ExifToolWrapper:
             if rescue_description and loser_meta.has_description
             else None
         )
+        fav_to_write = bool(rescue_favorite and loser_meta.is_favorited)
+        people_to_write = loser_meta.people if rescue_people and loser_meta.has_people else ()
 
-        if gps_to_write is None and desc_to_write is None:
+        if (
+            gps_to_write is None
+            and desc_to_write is None
+            and not fav_to_write
+            and not people_to_write
+        ):
+            return False, False
+
+        # Avoid touching winner if favorite/people are already present and no GPS/desc is needed
+        if fav_to_write or people_to_write:
+            winner_meta = self.read_metadata(winner_path, tz)
+            if winner_meta.is_favorited:
+                fav_to_write = False
+            if people_to_write:
+                winner_people_lower = {p.lower() for p in winner_meta.people}
+                people_to_write = tuple(
+                    p for p in people_to_write if p.lower() not in winner_people_lower
+                )
+
+        if (
+            gps_to_write is None
+            and desc_to_write is None
+            and not fav_to_write
+            and not people_to_write
+        ):
             return False, False
 
         args = self.build_write_args(
@@ -798,6 +1006,8 @@ class ExifToolWrapper:
             gps=gps_to_write,
             description=desc_to_write,
             tz=tz,
+            favorited=fav_to_write,
+            people=people_to_write,
         )
         if not args:
             return False, False

@@ -75,6 +75,8 @@ class TakeoutMetadata:
     taken_timestamp: Optional[int] = None  # UTC Unix seconds
     gps: Optional[GpsCoordinates] = None
     description: Optional[str] = None
+    favorited: bool = False
+    people: tuple[str, ...] = ()
     trashed: bool = False
 
     @property
@@ -84,6 +86,10 @@ class TakeoutMetadata:
     @property
     def has_description(self) -> bool:
         return bool(self.description)
+
+    @property
+    def has_people(self) -> bool:
+        return len(self.people) > 0
 
 
 def is_trashed_takeout_path(media_path: Path, extract_root: Path) -> bool:
@@ -265,6 +271,37 @@ def _parse_timestamp(block: Any) -> Optional[int]:
     return ts if ts > 0 else None
 
 
+def _parse_bool_flag(raw: Any) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, str):
+        return raw.strip().lower() in {"true", "1", "yes"}
+    return bool(raw)
+
+
+def _parse_people_list(raw: Any) -> tuple[str, ...]:
+    """Extract deduplicated non-empty person names from Takeout JSON `people` array."""
+    if not isinstance(raw, list):
+        return ()
+    names: list[str] = []
+    seen_lower: set[str] = set()
+    for entry in raw:
+        candidate: Optional[str] = None
+        if isinstance(entry, dict):
+            name_val = entry.get("name")
+            if isinstance(name_val, str):
+                candidate = name_val.strip()
+        elif isinstance(entry, str):
+            candidate = entry.strip()
+        if not candidate:
+            continue
+        key = candidate.lower()
+        if key not in seen_lower:
+            seen_lower.add(key)
+            names.append(candidate)
+    return tuple(names)
+
+
 def parse_takeout_json(json_path: Path) -> TakeoutMetadata:
     """Parse a Google Takeout sidecar JSON into normalized TakeoutMetadata."""
     try:
@@ -290,13 +327,9 @@ def parse_takeout_json(json_path: Path) -> TakeoutMetadata:
     title_raw = data.get("title")
     title = title_raw.strip() if isinstance(title_raw, str) and title_raw.strip() else None
 
-    trashed_raw = data.get("trashed")
-    if isinstance(trashed_raw, bool):
-        trashed = trashed_raw
-    elif isinstance(trashed_raw, str):
-        trashed = trashed_raw.strip().lower() in {"true", "1", "yes"}
-    else:
-        trashed = bool(trashed_raw)
+    favorited = _parse_bool_flag(data.get("favorited"))
+    people = _parse_people_list(data.get("people"))
+    trashed = _parse_bool_flag(data.get("trashed"))
 
     return TakeoutMetadata(
         json_path=json_path,
@@ -304,6 +337,8 @@ def parse_takeout_json(json_path: Path) -> TakeoutMetadata:
         taken_timestamp=taken_ts,
         gps=gps,
         description=description,
+        favorited=favorited,
+        people=people,
         trashed=trashed,
     )
 

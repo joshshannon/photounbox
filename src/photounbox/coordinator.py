@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import logging
+from pathlib import Path
 import threading
 import time
 from typing import Callable, Optional
@@ -15,6 +16,7 @@ from .dedupe_db import DedupeDB, evaluate_account_freshness, should_send_stale_e
 from .drive_fetcher import GoogleDriveFetcher
 from .edit_reconciler import EditReconcileSummary, reconcile_existing_edits
 from .exif_writer import ExifToolWrapper
+from .metadata_backfill import MetadataBackfillSummary, backfill_existing_library
 from .logging_utils import (
     RunFileLogHandler,
     RunProgressTracker,
@@ -404,6 +406,39 @@ class SyncCoordinator:
             return reconcile_existing_edits(
                 self.config,
                 dry_run=dry_run,
+                exiftool=self._exiftool,
+            )
+        finally:
+            self._lock.release()
+
+    def run_backfill_metadata(
+        self,
+        *,
+        sources: Optional[list[Path]] = None,
+        account_filter: Optional[str] = None,
+        local_only: bool = False,
+        dry_run: bool = False,
+        include_quarantined: bool = False,
+    ) -> MetadataBackfillSummary:
+        """Acquire the sync lock and backfill Takeout Favorites/People/GPS/descriptions into existing library."""
+        if not self._lock.acquire(blocking=False):
+            raise SyncAlreadyRunningError(
+                "Cannot backfill metadata while a sync run is in progress."
+            )
+        try:
+            fetcher = (
+                self._drive_fetcher_factory(self.config)
+                if self._drive_fetcher_factory is not None
+                else None
+            )
+            return backfill_existing_library(
+                self.config,
+                sources=sources,
+                account_filter=account_filter,
+                local_only=local_only,
+                dry_run=dry_run,
+                include_quarantined=include_quarantined,
+                drive_fetcher=fetcher,
                 exiftool=self._exiftool,
             )
         finally:

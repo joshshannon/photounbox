@@ -143,6 +143,8 @@ class AppConfig:
     phash_threshold: int = 4
     phash_window_hours: int = 24
     edit_policy: str = "prefer_skip"  # prefer_skip | prefer_quarantine | keep_both
+    write_favorites_metadata: bool = True
+    write_people_metadata: bool = True
 
     rename_pattern: str = "{YYYY}-{MM}-{DD}_{HH}-{mm}-{ss}_{original_stem}"
     drive_settle_seconds: int = 300
@@ -379,6 +381,20 @@ class AppConfig:
                         defaults.rename_pattern,
                         self.rename_pattern != defaults.rename_pattern,
                         "Template used when organizing imported media into /photos/YYYY/MM/",
+                    ),
+                    _bool_item(
+                        "WRITE_FAVORITES_METADATA",
+                        "Embed Favorites Rating",
+                        self.write_favorites_metadata,
+                        defaults.write_favorites_metadata,
+                        "Write Google Photos favorited items as standard XMP:Rating=5",
+                    ),
+                    _bool_item(
+                        "WRITE_PEOPLE_METADATA",
+                        "Embed People / Face Tags",
+                        self.write_people_metadata,
+                        defaults.write_people_metadata,
+                        "Write Google Photos people names into XMP-iptcExt:PersonInImage, XMP-dc:Subject, and IPTC:Keywords",
                     ),
                 ],
             },
@@ -643,6 +659,8 @@ def load_app_config(env: Optional[Mapping[str, str]] = None) -> AppConfig:
         phash_threshold=_parse_int(source.get("PHASH_THRESHOLD"), 4, minimum=0),
         phash_window_hours=_parse_int(source.get("PHASH_WINDOW_HOURS"), 24, minimum=0),
         edit_policy=_parse_edit_policy(source.get("EDIT_POLICY"), "prefer_skip"),
+        write_favorites_metadata=_parse_bool(source.get("WRITE_FAVORITES_METADATA"), True),
+        write_people_metadata=_parse_bool(source.get("WRITE_PEOPLE_METADATA"), True),
         rename_pattern=source.get(
             "RENAME_PATTERN", "{YYYY}-{MM}-{DD}_{HH}-{mm}-{ss}_{original_stem}"
         ).strip()

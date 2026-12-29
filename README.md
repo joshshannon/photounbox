@@ -59,7 +59,7 @@ A self-hosted, multi-account, viewer-agnostic Docker container that automaticall
    - Writes timezone-aware timestamps:
      - **Images:** Converts UTC Takeout timestamps to `TZ` for `EXIF:DateTimeOriginal` + `OffsetTimeOriginal` + `XMP:DateTimeOriginal`.
      - **Videos (MP4/MOV):** Writes `QuickTime:CreateDate` in **UTC** (per QuickTime spec) and `Keys:CreationDate` in local `TZ` with explicit offset so photo viewers don't shift video times by several hours.
-   - Writes GPS from `geoData` (falling back to `geoDataExif`; ignoring `0.0, 0.0`) and non-empty `description`. Never overwrites valid existing embedded EXIF/GPS with empty values.
+   - Writes GPS from `geoData` (falling back to `geoDataExif`; ignoring `0.0, 0.0`), non-empty `description`, **Favorites** (`favorited: true` → `XMP:Rating=5`), and **People / face tags** (`people` → `XMP-iptcExt:PersonInImage`, `XMP-dc:Subject`, and `IPTC:Keywords` on still images, merged non-destructively without clobbering existing keywords). Never overwrites valid existing embedded EXIF/GPS/ratings with empty values.
    - Updates filesystem `mtime` to match capture time. Non-fatal ExifTool quirks (e.g., JPEG bytes misnamed `.heic`/`.png`, read-only `.mpg` files, or truncated videos) fall back to filesystem `mtime` and are tracked as `metadata_warnings` without failing the batch or retaining archives.
 3. **Two-Stage Cross-Account Deduplication (`/data/sync.db` + `imagehash`)**
    - **Stage 1 (Exact `raw_sha256`):** Hashed *before* `exiftool` modifies the file so identical shared photos across accounts or yearly full re-exports are skipped even if each account's JSON differs.
@@ -172,6 +172,11 @@ docker exec -it photounbox photounbox run --local-only
 docker exec -it photounbox photounbox backup-db
 docker exec -it photounbox photounbox reconcile-edits --dry-run
 docker exec -it photounbox photounbox reconcile-edits
+# Backfill Favorites (XMP:Rating=5), People/face tags, GPS, and descriptions into an existing /photos library
+docker exec -it photounbox photounbox backfill-metadata --dry-run
+docker exec -it photounbox photounbox backfill-metadata --local-only
+docker exec -it photounbox photounbox backfill-metadata --source /staging/takeout-20260101T000000Z-001.zip
+docker exec -it photounbox photounbox backfill-metadata --account alice
 ```
 
 ---
@@ -226,6 +231,8 @@ docker run --rm -v "$(pwd)/tests:/app/tests:ro" photounbox:test
 | `PHASH_WINDOW_HOURS` | `24` | Only compare pHash candidates within `±N` hours of capture time. |
 | `EDIT_POLICY` | `prefer_skip` | How to handle same-account Google Photos edits (`-edited`, `-EDIT`, `~2`/`~3`) and Pixel Portraits vs. originals: `prefer_skip` (keep edit, skip/remove original cleanly), `prefer_quarantine` (keep edit, move original to `/dupes_review/`), or `keep_both` (keep both in `/photos/`). |
 | `RENAME_PATTERN` | `{YYYY}-{MM}-{DD}_{HH}-{mm}-{ss}_{original_stem}` | Output filename pattern (also accepts `YYYY-MM-DD_HH-MM-SS_<original_stem>`). |
+| `WRITE_FAVORITES_METADATA` | `true` | Embed Google Photos `favorited: true` items as standard `XMP:Rating=5` (recognized by Immich, Apple Photos, DigiKam, PhotoPrism, Lightroom). |
+| `WRITE_PEOPLE_METADATA` | `true` | Embed Google Photos `people` names into `XMP-iptcExt:PersonInImage`, `XMP-dc:Subject`, and `IPTC:Keywords` (still images), merged non-destructively with existing tags. |
 | `DRIVE_SETTLE_SECONDS` | `300` | Wait until remote Drive zips are at least N seconds old before downloading. |
 | `DISK_SPACE_MULTIPLIER` | `2.5` | Minimum free staging space factor relative to compressed archive size. |
 | `PUID` / `PGID` | *(unset)* | Optional UID/GID ownership applied to created files and directories. |

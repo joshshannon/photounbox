@@ -617,6 +617,51 @@ class SyncPipeline:
             else:
                 batch_summary.exact_dupes_skipped_cross_account += 1
 
+            # Enrich active library copy if this re-exported sidecar carries newly added Favorites/People
+            want_fav = bool(self.config.write_favorites_metadata and takeout_meta.favorited)
+            want_people = (
+                takeout_meta.people
+                if (self.config.write_people_metadata and takeout_meta.has_people)
+                else ()
+            )
+            if (want_fav or want_people) and not self.config.dry_run and db is not None:
+                target_rec: Optional[MediaRecord] = existing_exact
+                if (
+                    target_rec.status != "active"
+                    and target_rec.duplicate_of_id is not None
+                ):
+                    linked = db.get_by_id(target_rec.duplicate_of_id)
+                    if linked is not None and linked.status == "active":
+                        target_rec = linked
+                if target_rec is not None and target_rec.status == "active" and target_rec.dest_path:
+                    target_file = Path(target_rec.dest_path)
+                    if target_file.is_file():
+                        try:
+                            enrich_res = self.exiftool.enrich_existing_file(
+                                target_file,
+                                tz=self.tz,
+                                favorited=want_fav,
+                                people=want_people,
+                            )
+                            if enrich_res.updated and target_rec.id is not None:
+                                batch_summary.metadata_merged += 1
+                                db.update_metadata_after_rescue(
+                                    target_rec.id,
+                                    final_sha256=compute_sha256(target_file),
+                                    file_size=target_file.stat().st_size,
+                                    has_gps=target_rec.has_gps or enrich_res.has_gps,
+                                    has_description=(
+                                        target_rec.has_description or enrich_res.has_description
+                                    ),
+                                )
+                        except ExifToolError as exc:
+                            logger.warning(
+                                "ExifTool enrichment warning for %s: %s",
+                                target_file.name,
+                                exc,
+                            )
+                            batch_summary.metadata_warnings += 1
+
             # If a Live Photo still was already imported earlier, let its companion video still find it
             if (
                 item.live_photo_pair_key
@@ -685,6 +730,10 @@ class SyncPipeline:
                 taken_epoch = int(paired_dt.timestamp())
 
         # Merge metadata into extracted working copy via exiftool
+        fav_to_write = bool(self.config.write_favorites_metadata and takeout_meta.favorited)
+        people_to_write = (
+            takeout_meta.people if self.config.write_people_metadata else ()
+        )
         try:
             write_res = self.exiftool.apply_metadata(
                 media_path,
@@ -693,6 +742,8 @@ class SyncPipeline:
                 description=takeout_meta.description,
                 existing=existing_embedded,
                 tz=self.tz,
+                favorited=fav_to_write,
+                people=people_to_write,
             )
         except ExifToolError as exc:
             # Non-fatal per-file exiftool quirk (e.g. misnamed file type, read-only container,
@@ -1050,7 +1101,9 @@ class SyncPipeline:
             # Existing copy wins -> rescue missing metadata from incoming loser into existing winner
             rescue_gps = write_res.has_gps and not existing_rec.has_gps
             rescue_desc = write_res.has_description and not existing_rec.has_description
-            if (rescue_gps or rescue_desc) and not self.config.dry_run:
+            rescue_fav = bool(self.config.write_favorites_metadata and write_res.favorite_written)
+            rescue_people = bool(self.config.write_people_metadata and write_res.people_written)
+            if (rescue_gps or rescue_desc or rescue_fav or rescue_people) and not self.config.dry_run:
                 existing_file = Path(existing_rec.dest_path)
                 if existing_file.exists():
                     try:
@@ -1060,6 +1113,8 @@ class SyncPipeline:
                             rescue_gps=rescue_gps,
                             rescue_description=rescue_desc,
                             tz=self.tz,
+                            rescue_favorite=rescue_fav,
+                            rescue_people=rescue_people,
                         )
                     except ExifToolError as exc:
                         logger.warning(
@@ -1070,7 +1125,11 @@ class SyncPipeline:
                         )
                         batch_summary.metadata_warnings += 1
                         gps_ok, desc_ok = False, False
-                    if (gps_ok or desc_ok) and db is not None and existing_rec.id is not None:
+                    if (
+                        (gps_ok or desc_ok or rescue_fav or rescue_people)
+                        and db is not None
+                        and existing_rec.id is not None
+                    ):
                         db.update_metadata_after_rescue(
                             existing_rec.id,
                             final_sha256=compute_sha256(existing_file),
@@ -1187,10 +1246,16 @@ class SyncPipeline:
         existing_file = Path(existing_rec.dest_path) if existing_rec.dest_path else None
         rescue_gps = existing_rec.has_gps and not write_res.has_gps
         rescue_desc = existing_rec.has_description and not write_res.has_description
+        rescue_fav = bool(self.config.write_favorites_metadata and not write_res.favorite_written)
+        rescue_people = bool(self.config.write_people_metadata)
         final_has_gps = write_res.has_gps
         final_has_desc = write_res.has_description
 
-        if (rescue_gps or rescue_desc) and existing_file is not None and existing_file.exists():
+        if (
+            (rescue_gps or rescue_desc or rescue_fav or rescue_people)
+            and existing_file is not None
+            and existing_file.exists()
+        ):
             try:
                 gps_ok, desc_ok = self.exiftool.rescue_metadata(
                     existing_file,
@@ -1198,6 +1263,8 @@ class SyncPipeline:
                     rescue_gps=rescue_gps,
                     rescue_description=rescue_desc,
                     tz=self.tz,
+                    rescue_favorite=rescue_fav,
+                    rescue_people=rescue_people,
                 )
             except ExifToolError as exc:
                 logger.warning(
@@ -1208,7 +1275,7 @@ class SyncPipeline:
                 )
                 batch_summary.metadata_warnings += 1
                 gps_ok, desc_ok = False, False
-            if gps_ok or desc_ok:
+            if gps_ok or desc_ok or rescue_fav or rescue_people:
                 final_has_gps = final_has_gps or gps_ok
                 final_has_desc = final_has_desc or desc_ok
                 final_sha256 = compute_sha256(media_path)
@@ -1544,6 +1611,10 @@ class SyncPipeline:
             if paired_dt is not None:
                 taken_epoch = int(paired_dt.timestamp())
 
+        fav_to_write = bool(self.config.write_favorites_metadata and takeout_meta.favorited)
+        people_to_write = (
+            takeout_meta.people if self.config.write_people_metadata else ()
+        )
         try:
             write_res = self.exiftool.apply_metadata(
                 media_path,
@@ -1552,6 +1623,8 @@ class SyncPipeline:
                 description=takeout_meta.description,
                 existing=existing_embedded,
                 tz=self.tz,
+                favorited=fav_to_write,
+                people=people_to_write,
             )
         except ExifToolError as exc:
             logger.warning("ExifTool write warning while restoring %s: %s", media_path.name, exc)

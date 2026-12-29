@@ -39,6 +39,8 @@ services:
       PHASH_THRESHOLD: "${PHASH_THRESHOLD:-4}"
       PHASH_WINDOW_HOURS: "${PHASH_WINDOW_HOURS:-24}"
       EDIT_POLICY: "${EDIT_POLICY:-prefer_skip}"
+      WRITE_FAVORITES_METADATA: "${WRITE_FAVORITES_METADATA:-true}"
+      WRITE_PEOPLE_METADATA: "${WRITE_PEOPLE_METADATA:-true}"
 
       # Output formatting & host environment
       RENAME_PATTERN: "${RENAME_PATTERN:-{YYYY}-{MM}-{DD}_{HH}-{mm}-{ss}_{original_stem}}"

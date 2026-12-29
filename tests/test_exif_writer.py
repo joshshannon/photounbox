@@ -348,3 +348,129 @@ def test_missing_exiftool_binary_raises_error(tmp_path: Path) -> None:
     exif = ExifToolWrapper(exiftool_bin="definitely-missing-exiftool-binary")
     with pytest.raises(ExifToolError, match="not found"):
         exif.read_metadata(img, ZoneInfo("UTC"))
+
+
+def test_favorites_and_people_metadata_embedded_idempotently_on_image_and_video(
+    tmp_path: Path,
+) -> None:
+    """Embeds XMP:Rating=5 and People tags without clobbering existing keywords, idempotently."""
+    img = save_image(tmp_path / "family.jpg", seed=17)
+    vid = make_minimal_video(tmp_path / "family.mov")
+    tz = ZoneInfo("America/New_York")
+    epoch = int(datetime(2024, 12, 25, 18, 0, 0, tzinfo=timezone.utc).timestamp())
+
+    # Pre-seed an unrelated keyword on the JPEG to ensure non-destructive merging
+    subprocess.run(
+        [
+            "exiftool",
+            "-m",
+            "-overwrite_original",
+            "-XMP-dc:Subject+=Holidays",
+            "-IPTC:Keywords+=Holidays",
+            str(img),
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+    with ExifToolWrapper() as exif:
+        for _ in range(2):
+            existing_img = exif.read_metadata(img, tz)
+            res = exif.apply_metadata(
+                img,
+                taken_epoch_utc=epoch,
+                gps=None,
+                description="Holiday dinner",
+                existing=existing_img,
+                tz=tz,
+                favorited=True,
+                people=("Alice", "Bob Smith", "alice"),
+            )
+            assert res.favorite_written is True
+            assert res.people_written is True
+
+        tags = _raw_exiftool_tags(img)
+        assert tags["XMP-xmp:Rating"] == 5
+        assert tags["XMP-iptcExt:PersonInImage"] == ["Alice", "Bob Smith"]
+        assert tags["XMP-dc:Subject"] == ["Holidays", "Alice", "Bob Smith"]
+        assert tags["IPTC:Keywords"] == ["Holidays", "Alice", "Bob Smith"]
+
+        reread_img = exif.read_metadata(img, tz)
+        assert reread_img.is_favorited is True
+        assert reread_img.people == ("Alice", "Bob Smith")
+
+        # Video receives XMP:Rating=5, XMP-iptcExt:PersonInImage, and XMP-dc:Subject cleanly
+        existing_vid = exif.read_metadata(vid, tz)
+        res_vid = exif.apply_metadata(
+            vid,
+            taken_epoch_utc=epoch,
+            gps=None,
+            description=None,
+            existing=existing_vid,
+            tz=tz,
+            favorited=True,
+            people=("Alice", "Carol"),
+        )
+        assert res_vid.favorite_written is True
+        assert res_vid.people_written is True
+
+        reread_vid = exif.read_metadata(vid, tz)
+        assert reread_vid.is_favorited is True
+        assert reread_vid.people == ("Alice", "Carol")
+
+        # Enriching an already-enriched image is a clean no-op
+        noop = exif.enrich_existing_file(
+            img, tz=tz, favorited=True, people=("Alice", "Bob Smith")
+        )
+        assert noop.updated is False
+
+        # Adding a new person preserves mtime and appends without duplicates
+        before_mtime = img.stat().st_mtime
+        added = exif.enrich_existing_file(
+            img, tz=tz, favorited=True, people=("Alice", "Carol")
+        )
+        assert added.updated is True
+        assert added.favorite_written is False
+        assert added.people_added == ("Carol",)
+        assert abs(img.stat().st_mtime - before_mtime) <= 1
+        assert exif.read_metadata(img, tz).people == ("Alice", "Bob Smith", "Carol")
+
+
+def test_rescue_metadata_copies_favorite_and_people_tags(tmp_path: Path) -> None:
+    loser = save_image(tmp_path / "loser_fav.jpg", width=400, height=300, seed=18)
+    winner = save_image(tmp_path / "winner_plain.jpg", width=800, height=600, seed=18)
+    tz = ZoneInfo("UTC")
+    epoch = int(datetime(2024, 5, 1, 12, 0, 0, tzinfo=timezone.utc).timestamp())
+
+    with ExifToolWrapper() as exif:
+        exif.apply_metadata(
+            loser,
+            taken_epoch_utc=epoch,
+            gps=None,
+            description=None,
+            existing=exif.read_metadata(loser, tz),
+            tz=tz,
+            favorited=True,
+            people=("Alice", "Bob"),
+        )
+        exif.apply_metadata(
+            winner,
+            taken_epoch_utc=epoch,
+            gps=None,
+            description=None,
+            existing=exif.read_metadata(winner, tz),
+            tz=tz,
+        )
+
+        exif.rescue_metadata(
+            loser,
+            winner,
+            rescue_gps=False,
+            rescue_description=False,
+            tz=tz,
+            rescue_favorite=True,
+            rescue_people=True,
+        )
+        rescued = exif.read_metadata(winner, tz)
+        assert rescued.is_favorited is True
+        assert rescued.people == ("Alice", "Bob")

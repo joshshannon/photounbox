@@ -307,6 +307,8 @@ def _reconcile_existing_edits_with_tool(
                     rescue_gps=rescue_gps,
                     rescue_description=rescue_desc,
                     tz=tz,
+                    rescue_favorite=config.write_favorites_metadata,
+                    rescue_people=config.write_people_metadata,
                 )
                 if gps_ok or desc_ok:
                     winner.has_gps = winner.has_gps or gps_ok
