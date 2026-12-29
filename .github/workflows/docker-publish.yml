@@ -7,7 +7,23 @@ on:
     paths-ignore:
       - 'README.md'
       - 'docs/**'
+  schedule:
+    # Weekly Sunday 02:00 EST / 03:00 EDT (07:00 UTC)
+    - cron: '0 7 * * 0'
   workflow_dispatch:
+    inputs:
+      no_cache:
+        description: 'Force a fresh build without BuildKit cache (pulls latest base & packages)'
+        type: boolean
+        default: false
+      cleanup_dry_run:
+        description: 'Run GHCR cleanup job in dry-run mode (preview deletions only)'
+        type: boolean
+        default: false
+
+concurrency:
+  group: docker-publish-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -15,7 +31,7 @@ permissions:
 
 jobs:
   test:
-    name: Run pytest & Playwright E2E
+    name: Run pytest, Trivy Scan & Playwright E2E
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -27,18 +43,19 @@ jobs:
         id: changes
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] \
+            || [ "${{ github.event_name }}" = "schedule" ] \
             || [ -z "${{ github.event.before }}" ] \
             || [ "${{ github.event.before }}" = "0000000000000000000000000000000000000000" ] \
             || ! git cat-file -e "${{ github.event.before }}^{commit}" 2>/dev/null; then
             echo "run_playwright=true" >> "$GITHUB_OUTPUT"
-            echo "Running Playwright E2E (manual trigger or full-history fallback)"
+            echo "Running Playwright E2E (scheduled/manual trigger or full-history fallback)"
             exit 0
           fi
 
           CHANGED=$(git diff --name-only "${{ github.event.before }}" "${{ github.sha }}")
           echo "Changed files:"
           echo "$CHANGED"
-          if echo "$CHANGED" | grep -qE '^(frontend/|src/photounbox/(web_app|auth_session|google_oauth|config)\.py|scripts/seed_dev_data\.py|Dockerfile|\.github/workflows/docker-publish\.yml)'; then
+          if echo "$CHANGED" | grep -qE '^(frontend/|src/photounbox/(web_app|auth_session|google_oauth|config)\.py|scripts/seed_dev_data\.py|Dockerfile|docker/|\.github/workflows/docker-publish\.yml)'; then
             echo "run_playwright=true" >> "$GITHUB_OUTPUT"
             echo "UI-relevant changes detected -> Playwright E2E enabled"
           else
@@ -55,6 +72,8 @@ jobs:
           context: .
           target: test
           load: true
+          pull: true
+          no-cache: ${{ github.event_name == 'schedule' || inputs.no_cache == true }}
           tags: photounbox:ci-test
           cache-from: |
             type=gha,scope=ci-amd64
@@ -67,17 +86,84 @@ jobs:
             -v "${{ github.workspace }}/tests:/app/tests:ro" \
             photounbox:ci-test -v /app/tests
 
-      - name: Build production image for Playwright E2E
-        if: steps.changes.outputs.run_playwright == 'true'
+      - name: Build production image for Trivy scan & Playwright E2E
         uses: docker/build-push-action@v7
         with:
           context: .
           load: true
+          pull: true
           tags: photounbox:ci
           cache-from: |
             type=gha,scope=ci-amd64
             type=gha,scope=publish-multiarch
           cache-to: type=gha,scope=ci-amd64,mode=max
+
+      - name: Scan production image with Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: photounbox:ci
+          scanners: vuln
+          format: json
+          output: trivy-results.json
+          vuln-type: os,library
+          exit-code: '0'
+
+      - name: Write Trivy vulnerability report to Job Summary
+        if: always()
+        run: |
+          if [ ! -f trivy-results.json ]; then
+            echo "### Trivy Vulnerability Scan" >> "$GITHUB_STEP_SUMMARY"
+            echo "Trivy report file was not generated." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          jq -r '
+            def rank:
+              if . == "CRITICAL" then 0
+              elif . == "HIGH" then 1
+              elif . == "MEDIUM" then 2
+              elif . == "LOW" then 3
+              else 4 end;
+
+            [(.Results // [])[] | .Target as $target | (.Vulnerabilities // [])[] | . + {Target: $target}] as $vulns |
+            ($vulns | map(select(.Severity == "CRITICAL")) | length) as $crit |
+            ($vulns | map(select(.Severity == "HIGH")) | length) as $high |
+            ($vulns | map(select(.Severity == "MEDIUM")) | length) as $med |
+            ($vulns | map(select(.Severity == "LOW")) | length) as $low |
+            ($vulns | map(select(.Severity == "UNKNOWN")) | length) as $unk |
+            ($vulns | map(select((.FixedVersion // "") != "")) | length) as $fixable |
+            ($vulns | length) as $total |
+
+            "### Trivy Container Vulnerability Scan (`photounbox:ci`)\n\n" +
+            "| Severity | Count |\n" +
+            "| :--- | ---: |\n" +
+            "| Critical | \($crit) |\n" +
+            "| High | \($high) |\n" +
+            "| Medium | \($med) |\n" +
+            "| Low | \($low) |\n" +
+            "| Unknown | \($unk) |\n" +
+            "| **Total (Fixable)** | **\($total) (\($fixable))** |\n\n" +
+            if $total == 0 then
+              "No known OS or Python package vulnerabilities detected.\n"
+            else
+              "<details>\n<summary>Vulnerability details (\($total))</summary>\n\n" +
+              "| Severity | Target | Package | Installed | Fixed | CVE |\n" +
+              "| :--- | :--- | :--- | :--- | :--- | :--- |\n" +
+              (
+                $vulns
+                | sort_by((.Severity | rank), .PkgName, .VulnerabilityID)
+                | map(
+                    "| \(.Severity) | `\(.Target)` | `\(.PkgName)` | `\(.InstalledVersion)` | " +
+                    (if (.FixedVersion // "") != "" then "`\(.FixedVersion)`" else "—" end) +
+                    " | " +
+                    (if (.PrimaryURL // "") != "" then "[\(.VulnerabilityID)](\(.PrimaryURL))" else "`\(.VulnerabilityID)`" end) +
+                    " |"
+                  )
+                | join("\n")
+              ) +
+              "\n\n</details>\n"
+            end
+          ' trivy-results.json >> "$GITHUB_STEP_SUMMARY"
 
       - name: Read Playwright version from frontend/package.json
         if: steps.changes.outputs.run_playwright == 'true'
@@ -188,6 +274,8 @@ jobs:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
+          pull: true
+          no-cache: ${{ github.event_name == 'schedule' || inputs.no_cache == true }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           annotations: ${{ steps.meta.outputs.annotations }}
@@ -195,3 +283,18 @@ jobs:
             type=gha,scope=publish-multiarch
             type=gha,scope=ci-amd64
           cache-to: type=gha,scope=publish-multiarch,mode=max
+
+  cleanup:
+    name: Prune Old & Orphaned GHCR Images
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - name: Clean up orphaned untagged & older sha-* GHCR versions
+        uses: dataaxiom/ghcr-cleanup-action@v1
+        with:
+          dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.cleanup_dry_run == true }}
+          delete-untagged: true
+          keep-n-tagged: 10
+          exclude-tags: latest
