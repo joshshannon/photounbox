@@ -276,12 +276,22 @@
                     </v-chip>
                     <v-chip
                       v-if="dupes[vRow.index].loser.has_gps"
+                      :href="`/api/media/maps/${dupes[vRow.index].loser.id}`"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      link
                       size="small"
                       color="success"
                       variant="tonal"
                       prepend-icon="mdi-map-marker-outline"
+                      append-icon="mdi-open-in-new"
+                      :data-testid="`dupe-loser-gps-chip-${dupes[vRow.index].loser.id}`"
+                      @click.stop
                     >
                       GPS
+                      <v-tooltip activator="parent" location="top">
+                        Open location in Google Maps
+                      </v-tooltip>
                     </v-chip>
                     <v-chip
                       v-if="dupes[vRow.index].loser.has_description"
@@ -384,12 +394,22 @@
                     </v-chip>
                     <v-chip
                       v-if="dupes[vRow.index].winner?.has_gps"
+                      :href="`/api/media/maps/${dupes[vRow.index].winner?.id}`"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      link
                       size="small"
                       color="success"
                       variant="tonal"
                       prepend-icon="mdi-map-marker-outline"
+                      append-icon="mdi-open-in-new"
+                      :data-testid="`dupe-winner-gps-chip-${dupes[vRow.index].loser.id}`"
+                      @click.stop
                     >
                       GPS
+                      <v-tooltip activator="parent" location="top">
+                        Open location in Google Maps
+                      </v-tooltip>
                     </v-chip>
                     <v-chip
                       v-if="dupes[vRow.index].winner?.has_description"
@@ -646,6 +666,26 @@
               {{ previewItem.source_account }}
             </v-chip>
             <v-chip
+              v-if="previewItem?.has_gps"
+              :href="`/api/media/maps/${previewItem.id}`"
+              target="_blank"
+              rel="noopener noreferrer"
+              link
+              size="small"
+              variant="tonal"
+              color="success"
+              prepend-icon="mdi-map-marker-outline"
+              append-icon="mdi-open-in-new"
+              class="flex-shrink-0 d-none d-sm-inline-flex font-weight-medium"
+              data-testid="lightbox-gps-chip"
+              @click.stop
+            >
+              GPS
+              <v-tooltip activator="parent" location="bottom">
+                Open location in Google Maps
+              </v-tooltip>
+            </v-chip>
+            <v-chip
               v-if="previewPairIndex >= 0 && dupesTotal > 0"
               size="x-small"
               variant="tonal"
@@ -802,6 +842,23 @@
               data-testid="lightbox-mobile-account-chip"
             >
               {{ previewItem.source_account }}
+            </v-chip>
+            <v-chip
+              v-if="previewItem.has_gps"
+              :href="`/api/media/maps/${previewItem.id}`"
+              target="_blank"
+              rel="noopener noreferrer"
+              link
+              size="x-small"
+              variant="tonal"
+              color="success"
+              prepend-icon="mdi-map-marker-outline"
+              append-icon="mdi-open-in-new"
+              class="font-weight-medium"
+              data-testid="lightbox-mobile-gps-chip"
+              @click.stop
+            >
+              GPS
             </v-chip>
             <span>
               {{ previewItem.width || '?' }} × {{ previewItem.height || '?' }} ·

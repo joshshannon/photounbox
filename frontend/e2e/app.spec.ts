@@ -669,8 +669,10 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await expect(page.getByTestId('lightbox-side-badge')).toContainText('Kept Winner')
     await expect(page.getByTestId('lightbox-winner-img')).toBeVisible()
     await expect(page.getByTestId('lightbox-loser-img')).toBeHidden()
-    // Verify full-screen lightbox shows account chip, decision buttons, pair counter, and no redundant Show Quarantined button
+    // Verify full-screen lightbox shows account chip, GPS maps link, decision buttons, pair counter, and no redundant Show Quarantined button
     await expect(page.getByTestId('lightbox-account-chip')).toContainText('alice')
+    await expect(page.getByTestId('lightbox-gps-chip')).toHaveAttribute('href', /\/api\/media\/maps\/\d+/)
+    await expect(page.getByTestId('lightbox-gps-chip')).toHaveAttribute('target', '_blank')
     await expect(page.getByTestId('lightbox-pair-counter')).toContainText('1 / 2')
     await expect(page.getByTestId('lightbox-purge-btn')).toBeVisible()
     await expect(page.getByTestId('lightbox-keep-both-btn')).toBeVisible()
@@ -858,11 +860,15 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await page.getByTestId('close-purge-all-icon-btn').click()
     await expect(mobileConfirmDialog).toBeHidden()
 
-    // Verify mobile lightbox supports horizontal touch swipe, account chip, and compact split decision controls
+    // Verify mobile lightbox supports horizontal touch swipe, account chip, GPS maps link, and compact split decision controls
     await page.locator('[data-testid^="dupe-winner-img-"]').first().scrollIntoViewIfNeeded()
     await page.locator('[data-testid^="dupe-winner-img-"]').first().click()
     await expect(page.getByTestId('lightbox-side-badge')).toContainText('Kept Winner')
     await expect(page.getByTestId('lightbox-mobile-account-chip')).toContainText('alice')
+    await expect(page.getByTestId('lightbox-mobile-gps-chip')).toHaveAttribute(
+      'href',
+      /\/api\/media\/maps\/\d+/,
+    )
     await expect(page.getByTestId('lightbox-prev-btn')).toBeHidden()
     await expect(page.getByTestId('lightbox-purge-mobile-btn')).toBeVisible()
     await expect(page.getByTestId('lightbox-actions-menu')).toBeVisible()

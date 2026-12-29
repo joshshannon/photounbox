@@ -1239,3 +1239,87 @@ def test_web_ui_delete_sync_run_removes_row_and_log_and_blocks_running(
         assert db.get_sync_run_by_id(finished_id) is None
         assert db.get_sync_run_by_id(live_running_id) is not None
         assert db.get_sync_run_by_id(running_id) is not None
+
+
+def test_web_ui_media_google_maps_redirect(app_config: AppConfig) -> None:
+    """Verify GET /api/media/maps/{id} reads embedded GPS metadata and redirects to Google Maps."""
+    from zoneinfo import ZoneInfo
+
+    from photounbox.exif_writer import ExifToolWrapper
+    from photounbox.takeout_matcher import GpsCoordinates
+
+    app_config.photos_dir.mkdir(parents=True, exist_ok=True)
+    with_gps = app_config.photos_dir / "2024" / "06" / "2024-06-15_12-00-00_GPS.jpg"
+    without_gps = app_config.photos_dir / "2024" / "06" / "2024-06-15_12-05-00_NOGPS.jpg"
+    with_gps.parent.mkdir(parents=True, exist_ok=True)
+    save_image(with_gps, width=640, height=480, seed=301)
+    save_image(without_gps, width=640, height=480, seed=302)
+
+    exiftool = ExifToolWrapper()
+    existing = exiftool.read_metadata(with_gps, ZoneInfo("America/New_York"))
+    exiftool.apply_metadata(
+        with_gps,
+        taken_epoch_utc=1718452800,
+        gps=GpsCoordinates(latitude=40.7128, longitude=-74.0060, altitude=10.0),
+        description=None,
+        existing=existing,
+        tz=ZoneInfo("America/New_York"),
+    )
+
+    with DedupeDB(app_config.db_path) as db:
+        gps_id = db.insert_media(
+            MediaRecord(
+                raw_sha256="maps_gps_raw",
+                final_sha256="maps_gps_fin",
+                phash="a" * 16,
+                width=640,
+                height=480,
+                file_size=with_gps.stat().st_size,
+                is_edited=False,
+                has_gps=True,
+                has_description=False,
+                original_filename="GPS.jpg",
+                dest_path=str(with_gps),
+                capture_date="2024-06-15T12:00:00+00:00",
+                capture_epoch=1718452800,
+                source_account="alice",
+                export_batch_id="b1",
+                processed_at="2026-01-01T00:00:00+00:00",
+                status="active",
+            )
+        )
+        no_gps_id = db.insert_media(
+            MediaRecord(
+                raw_sha256="maps_nogps_raw",
+                final_sha256="maps_nogps_fin",
+                phash="b" * 16,
+                width=640,
+                height=480,
+                file_size=without_gps.stat().st_size,
+                is_edited=False,
+                has_gps=False,
+                has_description=False,
+                original_filename="NOGPS.jpg",
+                dest_path=str(without_gps),
+                capture_date="2024-06-15T12:05:00+00:00",
+                capture_epoch=1718453100,
+                source_account="alice",
+                export_batch_id="b1",
+                processed_at="2026-01-01T00:00:00+00:00",
+                status="active",
+            )
+        )
+
+    coordinator = SyncCoordinator(app_config)
+    app = create_web_app(app_config, coordinator)
+    client = TestClient(app)
+
+    resp = client.get(f"/api/media/maps/{gps_id}", follow_redirects=False)
+    assert resp.status_code == 302
+    assert resp.headers["location"].startswith("https://www.google.com/maps?q=40.7128,-74.006")
+
+    resp_no_gps = client.get(f"/api/media/maps/{no_gps_id}", follow_redirects=False)
+    assert resp_no_gps.status_code == 404
+
+    resp_missing = client.get("/api/media/maps/999999", follow_redirects=False)
+    assert resp_missing.status_code == 404

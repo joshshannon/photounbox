@@ -29,6 +29,7 @@ from .backup_db import BACKUP_PREFIX, create_hot_sqlite_copy, list_db_backups
 from .config import AppConfig
 from .coordinator import SyncAlreadyRunningError, SyncCoordinator
 from .dedupe_db import DedupeDB, MediaRecord
+from .exif_writer import ExifToolError, ExifToolWrapper
 from .extractor import VIDEO_EXTENSIONS
 from .google_oauth import GoogleOAuthManager, OAuthFlowError
 from .logging_utils import get_recent_logs, prune_old_run_logs, read_run_log, run_log_path
@@ -1002,6 +1003,44 @@ def create_web_app(
             str(file_path),
             media_type=media_type,
             headers=headers,
+        )
+
+    @app.get("/api/media/maps/{record_id}")
+    def media_google_maps(record_id: int) -> RedirectResponse:
+        """Read embedded GPS coordinates from a media file and redirect to Google Maps."""
+        with DedupeDB(config.db_path) as db:
+            rec = db.get_by_id(record_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail="Media record not found")
+
+        file_path = Path(rec.dest_path)
+        if not (
+            _is_within(file_path, config.photos_dir)
+            or _is_within(file_path, config.dupes_review_dir)
+        ):
+            raise HTTPException(status_code=403, detail="Media path outside allowed directories")
+        if not file_path.is_file():
+            raise HTTPException(status_code=404, detail="Media file not found on disk")
+
+        try:
+            exiftool = coordinator._exiftool or ExifToolWrapper()
+            meta = exiftool.read_metadata(file_path, config.get_zoneinfo())
+        except ExifToolError as exc:
+            raise HTTPException(
+                status_code=500, detail=f"Could not read GPS metadata: {exc}"
+            ) from exc
+
+        if meta.gps is None:
+            raise HTTPException(
+                status_code=404,
+                detail="No GPS coordinates found in this media file",
+            )
+
+        lat = f"{meta.gps.latitude:.7f}".rstrip("0").rstrip(".")
+        lon = f"{meta.gps.longitude:.7f}".rstrip("0").rstrip(".")
+        return RedirectResponse(
+            url=f"https://www.google.com/maps?q={lat},{lon}",
+            status_code=302,
         )
 
     # ------------------------------------------------------------------
