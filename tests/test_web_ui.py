@@ -156,8 +156,8 @@ def test_web_ui_dupes_review_thumbnails_and_purge(app_config: AppConfig, tmp_pat
     assert t_winner.content[:2] == b"\xff\xd8"
 
     thumb_cache_dir = app_config.data_dir / ".thumb_cache"
-    assert list(thumb_cache_dir.glob(f"{loser_id}_480_*.jpg"))
-    assert list(thumb_cache_dir.glob(f"{winner_id}_480_*.jpg"))
+    assert list(thumb_cache_dir.rglob(f"{loser_id}_480_*.jpg"))
+    assert list(thumb_cache_dir.rglob(f"{winner_id}_480_*.jpg"))
 
     # Second request serves directly from disk cache
     t_loser_cached = client.get(f"/api/media/thumb/{loser_id}")
@@ -170,7 +170,7 @@ def test_web_ui_dupes_review_thumbnails_and_purge(app_config: AppConfig, tmp_pat
     assert not loser_path.exists()
     assert winner_path.exists()  # Winner in /photos/ untouched!
     # Loser's cached thumbnails are evicted on purge
-    assert not list(thumb_cache_dir.glob(f"{loser_id}_*.jpg"))
+    assert not list(thumb_cache_dir.rglob(f"{loser_id}_*.jpg"))
 
     # /api/dupes now empty, and loser's raw_sha256 stays in SQLite as 'purged'
     assert client.get("/api/dupes").json()["count"] == 0

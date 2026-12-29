@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from datetime import datetime, timezone
 from io import BytesIO
 import logging
@@ -147,7 +148,7 @@ def _serialize_library_item(
         "original_filename": rec.original_filename,
         "dest_path": rec.dest_path,
         "filename": p.name,
-        "exists": p.exists(),
+        "exists": True,
         "media_type": "video" if is_video else "image",
         "width": rec.width,
         "height": rec.height,
@@ -771,11 +772,57 @@ def create_web_app(
     # ------------------------------------------------------------------
 
     thumb_cache_dir = config.data_dir / ".thumb_cache"
+    media_path_cache: OrderedDict[int, Path] = OrderedDict()
+    media_path_cache_lock = threading.Lock()
+    MAX_PATH_CACHE_ENTRIES = 4096
+
+    def _cache_media_path(record_id: Optional[int], dest_path: str) -> None:
+        if record_id is None:
+            return
+        path = Path(dest_path)
+        with media_path_cache_lock:
+            media_path_cache[record_id] = path
+            media_path_cache.move_to_end(record_id)
+            while len(media_path_cache) > MAX_PATH_CACHE_ENTRIES:
+                media_path_cache.popitem(last=False)
+
+    def _evict_media_path(record_ids: Iterable[int]) -> None:
+        with media_path_cache_lock:
+            for rec_id in record_ids:
+                media_path_cache.pop(rec_id, None)
+
+    def _resolve_media_path(record_id: int, *, bypass_cache: bool = False) -> Optional[Path]:
+        if not bypass_cache:
+            with media_path_cache_lock:
+                cached = media_path_cache.get(record_id)
+                if cached is not None:
+                    media_path_cache.move_to_end(record_id)
+                    return cached
+        with DedupeDB(config.db_path) as db:
+            rec = db.get_by_id(record_id)
+        if rec is None:
+            _evict_media_path([record_id])
+            return None
+        path = Path(rec.dest_path)
+        _cache_media_path(record_id, rec.dest_path)
+        return path
+
+    def _thumb_shard_dir(record_id: int) -> Path:
+        return thumb_cache_dir / f"{record_id % 256:02x}"
 
     def _evict_thumb_cache(record_ids: Iterable[int]) -> None:
+        ids = list(record_ids)
+        _evict_media_path(ids)
         if not thumb_cache_dir.is_dir():
             return
-        for rec_id in record_ids:
+        for rec_id in ids:
+            shard_dir = _thumb_shard_dir(rec_id)
+            if shard_dir.is_dir():
+                for cached in shard_dir.glob(f"{rec_id}_*.jpg"):
+                    try:
+                        cached.unlink(missing_ok=True)
+                    except OSError:
+                        pass
             for cached in thumb_cache_dir.glob(f"{rec_id}_*.jpg"):
                 try:
                     cached.unlink(missing_ok=True)
@@ -846,21 +893,27 @@ def create_web_app(
 
     @app.get("/api/media/thumb/{record_id}")
     def media_thumbnail(record_id: int, size: int = Query(default=480, ge=64, le=1200)) -> Response:
-        with DedupeDB(config.db_path) as db:
-            rec = db.get_by_id(record_id)
-        if rec is None:
+        file_path = _resolve_media_path(record_id)
+        if file_path is None:
             raise HTTPException(status_code=404, detail="Media record not found")
 
-        file_path = Path(rec.dest_path)
+        try:
+            src_stat = file_path.stat()
+        except OSError:
+            # Re-check DB once in case a background sync/reconcile moved the file
+            file_path = _resolve_media_path(record_id, bypass_cache=True)
+            if file_path is None:
+                raise HTTPException(status_code=404, detail="Media record not found")
+            try:
+                src_stat = file_path.stat()
+            except OSError as exc:
+                raise HTTPException(status_code=404, detail="Media file not found on disk") from exc
+
         if not (
             _is_within(file_path, config.photos_dir)
             or _is_within(file_path, config.dupes_review_dir)
         ):
             raise HTTPException(status_code=403, detail="Media path outside allowed directories")
-        try:
-            src_stat = file_path.stat()
-        except OSError as exc:
-            raise HTTPException(status_code=404, detail="Media file not found on disk") from exc
         if not file_path.is_file():
             raise HTTPException(status_code=404, detail="Media file not found on disk")
 
@@ -869,16 +922,23 @@ def create_web_app(
                 status_code=415,
                 detail=(
                     f"Server-side video thumbnails are disabled for {file_path.name}; "
-                    f"render client-side from /api/media/file/{record_id}"
+                    f"stream video via /api/media/file/{record_id}"
                 ),
             )
 
         cache_headers = {"Cache-Control": "private, max-age=86400"}
-        cache_path = thumb_cache_dir / f"{record_id}_{size}_{src_stat.st_mtime_ns}.jpg"
+        cache_filename = f"{record_id}_{size}_{src_stat.st_mtime_ns}.jpg"
+        shard_dir = _thumb_shard_dir(record_id)
+        cache_path = shard_dir / cache_filename
         if cache_path.is_file():
             return FileResponse(str(cache_path), media_type="image/jpeg", headers=cache_headers)
+        legacy_cache_path = thumb_cache_dir / cache_filename
+        if legacy_cache_path.is_file():
+            return FileResponse(str(legacy_cache_path), media_type="image/jpeg", headers=cache_headers)
 
         ensure_heif_registered()
+        is_grid_thumb = size <= 480
+        resampling = Image.Resampling.BILINEAR if is_grid_thumb else Image.Resampling.LANCZOS
         with _THUMB_DECODE_SEMAPHORE:
             # Re-check cache after acquiring semaphore in case a peer request finished it
             if cache_path.is_file():
@@ -891,9 +951,14 @@ def create_web_app(
                         except Exception:
                             pass
                     transposed = ImageOps.exif_transpose(img).convert("RGB")
-                    transposed.thumbnail((size, size), Image.Resampling.LANCZOS)
+                    transposed.thumbnail((size, size), resampling)
                     buf = BytesIO()
-                    transposed.save(buf, format="JPEG", quality=80, optimize=True)
+                    transposed.save(
+                        buf,
+                        format="JPEG",
+                        quality=80,
+                        optimize=not is_grid_thumb,
+                    )
                     jpeg_bytes = buf.getvalue()
             except Exception as exc:
                 raise HTTPException(
@@ -901,15 +966,15 @@ def create_web_app(
                 ) from exc
 
             try:
-                thumb_cache_dir.mkdir(parents=True, exist_ok=True)
-                # Clean stale mtime variants for the same (record_id, size)
-                for old_cached in thumb_cache_dir.glob(f"{record_id}_{size}_*.jpg"):
+                shard_dir.mkdir(parents=True, exist_ok=True)
+                # Clean stale mtime variants inside this 1/256 shard bucket only
+                for old_cached in shard_dir.glob(f"{record_id}_{size}_*.jpg"):
                     if old_cached != cache_path:
                         old_cached.unlink(missing_ok=True)
                 fd, tmp_name = tempfile.mkstemp(
                     prefix=f".tmp_{record_id}_{size}_",
                     suffix=".jpg",
-                    dir=str(thumb_cache_dir),
+                    dir=str(shard_dir),
                 )
                 try:
                     with os.fdopen(fd, "wb") as fh:
@@ -935,19 +1000,22 @@ def create_web_app(
         download: bool = Query(default=False),
     ) -> FileResponse:
         """Serve an original photo or Range-streamable video from /photos or /dupes_review."""
-        with DedupeDB(config.db_path) as db:
-            rec = db.get_by_id(record_id)
-        if rec is None:
+        file_path = _resolve_media_path(record_id)
+        if file_path is None:
             raise HTTPException(status_code=404, detail="Media record not found")
 
-        file_path = Path(rec.dest_path)
+        if not file_path.is_file():
+            file_path = _resolve_media_path(record_id, bypass_cache=True)
+            if file_path is None:
+                raise HTTPException(status_code=404, detail="Media record not found")
+            if not file_path.is_file():
+                raise HTTPException(status_code=404, detail="Media file not found on disk")
+
         if not (
             _is_within(file_path, config.photos_dir)
             or _is_within(file_path, config.dupes_review_dir)
         ):
             raise HTTPException(status_code=403, detail="Media path outside allowed directories")
-        if not file_path.is_file():
-            raise HTTPException(status_code=404, detail="Media file not found on disk")
 
         guessed_type, _ = mimetypes.guess_type(file_path.name)
         media_type = guessed_type or "application/octet-stream"
@@ -1063,14 +1131,13 @@ def create_web_app(
             )
             companions = db.find_live_photo_companions(records)
 
-        items = [
-            _serialize_library_item(
-                rec,
-                config.tz,
-                live_video=(companions.get(rec.id, [None])[0] if rec.id is not None else None),
-            )
-            for rec in records
-        ]
+        items = []
+        for rec in records:
+            _cache_media_path(rec.id, rec.dest_path)
+            live_video = companions.get(rec.id, [None])[0] if rec.id is not None else None
+            if live_video is not None:
+                _cache_media_path(live_video.id, live_video.dest_path)
+            items.append(_serialize_library_item(rec, config.tz, live_video=live_video))
         return {
             "total": total,
             "offset": offset,

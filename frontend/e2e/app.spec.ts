@@ -1022,7 +1022,7 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await expect(page.getByTestId('library-grid')).toBeVisible()
     await expect(page.getByTestId('timeline-scrubber')).toBeVisible()
 
-    // Switch to dark theme and verify thumbnails (including browser-side video posters) load cleanly
+    // Switch to dark theme and verify photo thumbnails and video placeholder cards load cleanly
     await page.getByTestId('theme-switcher').click()
     await page.getByTestId('theme-option-dark').click()
     await page.waitForTimeout(400)
@@ -1068,18 +1068,21 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await page.getByTestId('library-lightbox-close-btn').click()
     await expect(page.getByTestId('library-lightbox')).toBeHidden()
 
-    // Filter to Videos only and verify browser-side video poster thumbnail loads (non-zero naturalWidth)
+    // Filter to Videos only, verify lightweight video placeholder card renders, and verify lightbox video playback
     await page.getByTestId('library-type-video').click()
     await expect(page.locator('[data-testid^="video-badge-"]').first()).toBeVisible()
-    await expect(page.locator('.library-tile-img').first()).toBeVisible()
+    await expect(page.locator('[data-testid^="video-card-"]').first()).toBeVisible()
+    await page.locator('.library-tile').first().click()
+    await expect(page.getByTestId('lightbox-video-player')).toBeVisible()
     await expect
       .poll(async () =>
         page
-          .locator('.library-tile-img')
-          .first()
-          .evaluate((el: HTMLImageElement) => el.naturalWidth),
+          .getByTestId('lightbox-video-player')
+          .evaluate((el: HTMLVideoElement) => el.videoWidth),
       )
       .toBeGreaterThan(0)
+    await page.getByTestId('library-lightbox-close-btn').click()
+    await expect(page.getByTestId('library-lightbox')).toBeHidden()
     await page.getByTestId('library-type-all').click()
     await expect(liveBadge).toBeVisible()
 

@@ -224,7 +224,7 @@
       <section
         v-for="section in groupedSections"
         :key="section.key"
-        class="mb-6"
+        class="mb-6 library-month-section"
         :data-testid="`library-section-${section.key}`"
       >
         <div class="d-flex align-center justify-space-between ga-2 mb-3">
@@ -255,23 +255,33 @@
             :data-testid="`library-tile-${item.id}`"
             @click="onTileClick(item, $event)"
           >
-            <VideoPosterTile
-              v-if="item.media_type === 'video' && item.file_url"
-              :src="item.file_url"
-              :alt="item.original_filename"
-              :max-size="320"
-            />
+            <div
+              v-if="item.media_type === 'video'"
+              class="library-tile-video-card"
+              :data-testid="`video-card-${item.id}`"
+            >
+              <div class="library-tile-video-play">
+                <v-icon icon="mdi-play" size="26" />
+              </div>
+              <div class="text-caption font-weight-medium text-truncate w-100 px-1">
+                {{ item.original_filename }}
+              </div>
+              <div class="text-caption text-medium-emphasis" style="font-size: 0.68rem !important">
+                {{ formatBytes(item.file_size) }}
+              </div>
+            </div>
             <img
               v-else-if="item.thumb_url && !failedThumbs.has(item.id)"
               :src="`${item.thumb_url}?size=320`"
               :alt="item.original_filename"
               loading="lazy"
+              decoding="async"
               class="library-tile-img"
               @error="markThumbFailed(item.id)"
             />
             <div v-else class="library-tile-fallback">
               <v-icon
-                :icon="item.media_type === 'video' ? 'mdi-movie-open-outline' : 'mdi-image-off-outline'"
+                icon="mdi-image-off-outline"
                 size="30"
                 class="text-medium-emphasis"
               />
@@ -504,7 +514,6 @@
             v-if="activeLightboxItem.media_type === 'video' && activeLightboxItem.file_url"
             :key="`vid-${activeLightboxItem.id}`"
             :src="activeLightboxItem.file_url"
-            :poster="getCachedVideoPoster(activeLightboxItem.file_url) ?? undefined"
             controls
             autoplay
             playsinline
@@ -649,8 +658,6 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useDisplay } from 'vuetify'
 import AppDialog from '../components/AppDialog.vue'
-import VideoPosterTile from '../components/VideoPosterTile.vue'
-import { getCachedVideoPoster } from '../utils/videoPoster'
 import {
   api,
   formatBytes,
