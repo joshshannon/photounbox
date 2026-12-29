@@ -53,6 +53,38 @@ export interface LibraryStats {
   superseded?: number
   purged: number
   total: number
+  active_bytes?: number
+  quarantined_bytes?: number
+  superseded_bytes?: number
+  purged_bytes?: number
+  reclaimed_bytes?: number
+}
+
+export interface AccountStorageItem {
+  account: string
+  count: number
+  bytes: number
+}
+
+export interface VolumeDiskUsage {
+  id: 'photos' | 'staging' | 'dupes_review' | 'data' | 'backups' | string
+  label: string
+  path: string
+  exists: boolean
+  fs_group: number | null
+  total_bytes: number | null
+  used_bytes: number | null
+  free_bytes: number | null
+  used_percent: number | null
+  status: 'ok' | 'warning' | 'critical' | 'unknown' | string
+}
+
+export interface StorageTelemetry {
+  by_account: AccountStorageItem[]
+  db_size_bytes: number
+  disk_space_multiplier: number
+  staging_max_archive_bytes: number | null
+  volumes: VolumeDiskUsage[]
 }
 
 export type EditPolicy = 'prefer_skip' | 'prefer_quarantine' | 'keep_both'
@@ -132,6 +164,7 @@ export interface StatusResponse {
   next_scheduled_run: string | null
   next_scheduled_backup?: string | null
   library: LibraryStats
+  storage?: StorageTelemetry
   accounts_count: number
   config: AppConfigSummary
   logs: string[]

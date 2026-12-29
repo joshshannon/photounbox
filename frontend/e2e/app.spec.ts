@@ -43,12 +43,24 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
       'Unbox, merge & deduplicate Google Photos Takeout archives',
     )
     await expect(page.getByTestId('kpi-active-photos')).toBeVisible()
-    await expect(page.getByTestId('kpi-library-subtitle')).toHaveText('Active unique files in /photos')
+    await expect(page.getByTestId('kpi-library-subtitle')).toContainText(
+      'Active unique files in /photos',
+    )
+    await expect(page.getByTestId('kpi-library-subtitle')).toHaveText(
+      /Active unique files in \/photos\s*·\s*\d+(\.\d+)?\s*(B|KB|MB|GB|TB)/,
+    )
     await expect(page.getByTestId('kpi-library-card')).not.toContainText('Edits:')
     await expect(page.getByTestId('kpi-accounts-count')).toContainText('3')
     await expect(page.getByTestId('dashboard-stale-badge-bob')).toContainText('Takeout Stale')
     await expect(page.getByTestId('dashboard-stale-badge-alice')).toHaveCount(0)
     await expect(page.getByTestId('dashboard-stale-badge-archive')).toHaveCount(0)
+    await expect(page.getByTestId('storage-telemetry-card')).toBeVisible()
+    await expect(page.getByTestId('storage-db-size')).toContainText('sync.db:')
+    await expect(page.getByTestId('storage-account-row-alice')).toBeVisible()
+    await expect(page.getByTestId('storage-account-row-bob')).toBeVisible()
+    await expect(page.getByTestId('storage-volume-chip-photos')).toBeVisible()
+    await expect(page.getByTestId('storage-volume-chip-staging')).toBeVisible()
+    await expect(page.getByTestId('storage-staging-headroom')).toContainText('Staging headroom:')
     await expect(page.getByTestId('kpi-quarantined')).toContainText('2')
 
     // Clicking the Library Photos KPI card navigates to /library

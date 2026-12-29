@@ -1669,19 +1669,51 @@ class DedupeDB:
     def get_library_stats(self) -> dict[str, int]:
         cur = self._conn.execute(
             """
-            SELECT status, COUNT(*) AS cnt
+            SELECT status, COUNT(*) AS cnt, COALESCE(SUM(file_size), 0) AS total_bytes
             FROM media_files
             GROUP BY status
             """
         )
-        counts = {row["status"]: int(row["cnt"]) for row in cur.fetchall()}
+        counts: dict[str, int] = {}
+        sizes: dict[str, int] = {}
+        for row in cur.fetchall():
+            st = str(row["status"])
+            counts[st] = int(row["cnt"])
+            sizes[st] = int(row["total_bytes"] or 0)
+        purged_bytes = sizes.get("purged", 0)
+        superseded_bytes = sizes.get("superseded", 0)
         return {
             "active": counts.get("active", 0),
             "quarantined": counts.get("quarantined", 0),
             "superseded": counts.get("superseded", 0),
             "purged": counts.get("purged", 0),
             "total": sum(counts.values()),
+            "active_bytes": sizes.get("active", 0),
+            "quarantined_bytes": sizes.get("quarantined", 0),
+            "superseded_bytes": superseded_bytes,
+            "purged_bytes": purged_bytes,
+            "reclaimed_bytes": purged_bytes + superseded_bytes,
         }
+
+    def get_storage_by_account(self) -> list[dict[str, Any]]:
+        """Return active library item counts and byte totals grouped by source_account."""
+        cur = self._conn.execute(
+            """
+            SELECT source_account, COUNT(*) AS cnt, COALESCE(SUM(file_size), 0) AS total_bytes
+            FROM media_files
+            WHERE status = 'active'
+            GROUP BY source_account
+            ORDER BY total_bytes DESC, source_account ASC
+            """
+        )
+        return [
+            {
+                "account": str(row["source_account"]),
+                "count": int(row["cnt"]),
+                "bytes": int(row["total_bytes"] or 0),
+            }
+            for row in cur.fetchall()
+        ]
 
     # ------------------------------------------------------------------
     # Batches & Run History

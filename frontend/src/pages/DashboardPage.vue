@@ -84,6 +84,9 @@
           </div>
           <div class="text-caption text-medium-emphasis mt-1" data-testid="kpi-library-subtitle">
             Active unique files in /photos
+            <span v-if="(status?.library.active_bytes ?? 0) > 0">
+              · {{ formatBytes(status?.library.active_bytes) }}
+            </span>
           </div>
         </v-card>
       </v-col>
@@ -126,6 +129,9 @@
             Purged historically: {{ status?.library.purged ?? 0 }}
             <span v-if="(status?.library.superseded ?? 0) > 0">
               · Superseded edits: {{ status?.library.superseded }}
+            </span>
+            <span v-if="(status?.library.reclaimed_bytes ?? 0) > 0">
+              · {{ formatBytes(status?.library.reclaimed_bytes) }} reclaimed
             </span>
           </div>
         </v-card>
@@ -307,6 +313,190 @@
         </v-card>
       </v-col>
     </v-row>
+
+    <!-- Storage & Disk Space Telemetry -->
+    <v-card
+      v-if="status?.storage"
+      class="md3-card mt-5"
+      data-testid="storage-telemetry-card"
+    >
+      <div class="d-flex flex-wrap align-center justify-space-between ga-3 py-4 px-5">
+        <div class="d-flex align-center ga-3 min-w-0">
+          <v-avatar color="primary" variant="tonal" size="36" rounded="lg" class="flex-shrink-0">
+            <v-icon icon="mdi-harddisk" size="20" />
+          </v-avatar>
+          <div class="min-w-0">
+            <div class="text-subtitle-1 font-weight-bold">Storage &amp; Disk Space</div>
+            <div class="text-caption text-medium-emphasis">
+              Library footprint, space reclaimed by deduplication, and mounted volume headroom
+            </div>
+          </div>
+        </div>
+        <v-chip
+          size="small"
+          variant="tonal"
+          prepend-icon="mdi-database-outline"
+          class="mono-code flex-shrink-0"
+          data-testid="storage-db-size"
+        >
+          sync.db: {{ formatBytes(status.storage.db_size_bytes) }}
+        </v-chip>
+      </div>
+      <v-divider />
+
+      <v-card-text class="pa-5">
+        <v-row>
+          <!-- Library Storage Breakdown -->
+          <v-col cols="12" lg="6" data-testid="storage-library-breakdown">
+            <div class="text-overline text-medium-emphasis mb-3">Library Breakdown</div>
+
+            <v-row dense class="mb-4">
+              <v-col cols="12" sm="4">
+                <div class="border rounded-lg pa-3 h-100">
+                  <div class="text-caption text-medium-emphasis">Active Library</div>
+                  <div class="text-subtitle-1 font-weight-bold mt-1" data-testid="storage-active-bytes">
+                    {{ formatBytes(status.library.active_bytes ?? 0) }}
+                  </div>
+                  <div class="text-caption text-medium-emphasis">
+                    {{ (status.library.active ?? 0).toLocaleString() }} in <span class="mono-code">/photos</span>
+                  </div>
+                </div>
+              </v-col>
+              <v-col cols="12" sm="4">
+                <div class="border rounded-lg pa-3 h-100">
+                  <div class="text-caption text-medium-emphasis">In Review</div>
+                  <div class="text-subtitle-1 font-weight-bold mt-1" data-testid="storage-quarantined-bytes">
+                    {{ formatBytes(status.library.quarantined_bytes ?? 0) }}
+                  </div>
+                  <div class="text-caption text-medium-emphasis">
+                    {{ (status.library.quarantined ?? 0).toLocaleString() }} in <span class="mono-code">/dupes_review</span>
+                  </div>
+                </div>
+              </v-col>
+              <v-col cols="12" sm="4">
+                <div class="border rounded-lg pa-3 h-100">
+                  <div class="text-caption text-medium-emphasis">Reclaimed</div>
+                  <div class="text-subtitle-1 font-weight-bold text-success mt-1" data-testid="storage-reclaimed-bytes">
+                    {{ formatBytes(status.library.reclaimed_bytes ?? 0) }}
+                  </div>
+                  <div class="text-caption text-medium-emphasis">
+                    {{ ((status.library.purged ?? 0) + (status.library.superseded ?? 0)).toLocaleString() }} purged / superseded
+                  </div>
+                </div>
+              </v-col>
+            </v-row>
+
+            <div v-if="accountStorageRows.length > 0" data-testid="storage-by-account">
+              <div class="text-caption font-weight-medium text-medium-emphasis mb-2">
+                Active Library by Account
+              </div>
+              <div class="d-flex flex-column ga-2">
+                <div
+                  v-for="row in accountStorageRows"
+                  :key="row.account"
+                  :data-testid="`storage-account-row-${row.account}`"
+                >
+                  <div class="d-flex align-center justify-space-between text-caption mb-1">
+                    <span class="font-weight-medium">
+                      {{ row.account }}
+                      <span class="text-medium-emphasis font-weight-regular">
+                        ({{ row.count.toLocaleString() }} {{ row.count === 1 ? 'file' : 'files' }})
+                      </span>
+                    </span>
+                    <span class="mono-code text-medium-emphasis">
+                      {{ formatBytes(row.bytes) }} · {{ row.percent }}%
+                    </span>
+                  </div>
+                  <v-progress-linear
+                    :model-value="row.percent"
+                    color="primary"
+                    height="6"
+                    rounded
+                  />
+                </div>
+              </div>
+            </div>
+            <div v-else class="text-caption text-medium-emphasis">
+              No synced media recorded yet.
+            </div>
+          </v-col>
+
+          <!-- Mounted Volume Disk Usage -->
+          <v-col cols="12" lg="6" data-testid="storage-volumes-panel">
+            <div class="text-overline text-medium-emphasis mb-3">
+              Mounted Volumes ({{ groupedVolumes.length === 1 ? 'Shared Disk' : `${groupedVolumes.length} Filesystems` }})
+            </div>
+
+            <div class="d-flex flex-column ga-4">
+              <div
+                v-for="grp in groupedVolumes"
+                :key="grp.key"
+                class="border rounded-lg pa-3"
+                :data-testid="`storage-volume-group-${grp.key}`"
+              >
+                <div class="d-flex flex-wrap align-center justify-space-between ga-2 mb-2">
+                  <div class="d-flex flex-wrap align-center ga-1">
+                    <v-chip
+                      v-for="vol in grp.volumes"
+                      :key="vol.id"
+                      size="x-small"
+                      variant="tonal"
+                      class="mono-code"
+                      :data-testid="`storage-volume-chip-${vol.id}`"
+                    >
+                      {{ vol.path }}
+                      <v-tooltip activator="parent" location="top">{{ vol.label }}</v-tooltip>
+                    </v-chip>
+                  </div>
+                  <v-chip
+                    size="x-small"
+                    variant="tonal"
+                    :color="volumeColor(grp.status)"
+                    class="font-weight-medium"
+                  >
+                    {{ grp.used_percent != null ? `${grp.used_percent}% used` : 'Unavailable' }}
+                  </v-chip>
+                </div>
+
+                <v-progress-linear
+                  v-if="grp.used_percent != null"
+                  :model-value="grp.used_percent"
+                  :color="volumeColor(grp.status)"
+                  height="8"
+                  rounded
+                  class="mb-2"
+                />
+
+                <div class="d-flex flex-wrap align-center justify-space-between ga-2 text-caption text-medium-emphasis">
+                  <span v-if="grp.free_bytes != null && grp.total_bytes != null">
+                    <strong class="text-high-emphasis">{{ formatBytes(grp.free_bytes) }} free</strong>
+                    of {{ formatBytes(grp.total_bytes) }}
+                  </span>
+                  <span v-else>Disk usage unavailable</span>
+                  <span v-if="grp.used_bytes != null">
+                    {{ formatBytes(grp.used_bytes) }} used
+                  </span>
+                </div>
+
+                <div
+                  v-if="grp.hasStaging && status.storage.staging_max_archive_bytes != null"
+                  class="d-flex align-center ga-1 text-caption text-medium-emphasis mt-2 pt-2 border-t"
+                  data-testid="storage-staging-headroom"
+                >
+                  <v-icon icon="mdi-folder-zip-outline" size="14" class="flex-shrink-0" />
+                  <span>
+                    Staging headroom: up to ~<strong class="text-high-emphasis">{{
+                      formatBytes(status.storage.staging_max_archive_bytes)
+                    }}</strong>
+                    Takeout batch ({{ status.storage.disk_space_multiplier }}× safety factor)
+                  </span>
+                </div>
+              </div>
+            </div>
+          </v-col>
+        </v-row>
+      </v-card-text>
+    </v-card>
   </div>
 </template>
 
@@ -315,10 +505,12 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import ActiveRunProgressCard from '../components/ActiveRunProgressCard.vue'
 import {
+  formatBytes,
   formatDateTime,
   formatDuration,
   formatVisualDupesSummary,
   type SyncRunItem,
+  type VolumeDiskUsage,
 } from '../api/client'
 import { useAppState } from '../composables/useAppState'
 
@@ -372,4 +564,56 @@ const attentionAccountsCount = computed(
   () => accounts.value.filter((a) => a.status !== 'healthy' || Boolean(a.stale_export)).length,
 )
 const recentRuns = computed(() => runs.value.slice(0, 5))
+
+const accountStorageRows = computed(() => {
+  const rows = status.value?.storage?.by_account ?? []
+  const totalBytes = rows.reduce((sum, r) => sum + (r.bytes || 0), 0)
+  return rows.map((r) => ({
+    ...r,
+    percent: totalBytes > 0 ? Math.max(1, Math.round((r.bytes / totalBytes) * 100)) : 0,
+  }))
+})
+
+interface GroupedVolume {
+  key: string
+  volumes: VolumeDiskUsage[]
+  total_bytes: number | null
+  used_bytes: number | null
+  free_bytes: number | null
+  used_percent: number | null
+  status: string
+  hasStaging: boolean
+}
+
+const groupedVolumes = computed<GroupedVolume[]>(() => {
+  const vols = status.value?.storage?.volumes ?? []
+  const groups = new Map<string, GroupedVolume>()
+  for (const vol of vols) {
+    const key = vol.fs_group != null ? `fs-${vol.fs_group}` : `vol-${vol.id}`
+    const existing = groups.get(key)
+    if (existing) {
+      existing.volumes.push(vol)
+      if (vol.id === 'staging') existing.hasStaging = true
+    } else {
+      groups.set(key, {
+        key,
+        volumes: [vol],
+        total_bytes: vol.total_bytes,
+        used_bytes: vol.used_bytes,
+        free_bytes: vol.free_bytes,
+        used_percent: vol.used_percent,
+        status: vol.status,
+        hasStaging: vol.id === 'staging',
+      })
+    }
+  }
+  return Array.from(groups.values())
+})
+
+function volumeColor(volStatus: string): string {
+  if (volStatus === 'critical') return 'error'
+  if (volStatus === 'warning') return 'warning'
+  if (volStatus === 'ok') return 'success'
+  return 'secondary'
+}
 </script>

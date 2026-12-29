@@ -10,6 +10,7 @@ import math
 import mimetypes
 import os
 from pathlib import Path
+import shutil
 import tempfile
 import threading
 from typing import Any, Iterable, Optional
@@ -100,6 +101,96 @@ class ReconcileEditsRequest(BaseModel):
 class LibraryPurgeRequest(BaseModel):
     ids: list[int]
     include_live_videos: bool = True
+
+
+def _collect_volume_telemetry(config: AppConfig) -> tuple[list[dict[str, Any]], Optional[int]]:
+    """Collect live filesystem disk usage for PhotoUnbox's mounted directories."""
+    mounts: tuple[tuple[str, str, Path], ...] = (
+        ("photos", "Photos Library", config.photos_dir),
+        ("staging", "Staging Workspace", config.staging_dir),
+        ("dupes_review", "Dupes Quarantine", config.dupes_review_dir),
+        ("data", "App Data", config.data_dir),
+        ("backups", "Database Backups", config.backup_dir),
+    )
+    device_groups: dict[int, int] = {}
+    volumes: list[dict[str, Any]] = []
+    staging_max_archive_bytes: Optional[int] = None
+
+    for vol_id, label, raw_path in mounts:
+        exists = raw_path.exists()
+        probe = raw_path
+        while not probe.exists() and probe.parent != probe:
+            probe = probe.parent
+
+        fs_group: Optional[int] = None
+        total_bytes: Optional[int] = None
+        used_bytes: Optional[int] = None
+        free_bytes: Optional[int] = None
+        used_percent: Optional[float] = None
+        status = "unknown"
+
+        try:
+            st = probe.stat()
+            dev = int(st.st_dev)
+            if dev not in device_groups:
+                device_groups[dev] = len(device_groups) + 1
+            fs_group = device_groups[dev]
+
+            usage = shutil.disk_usage(probe)
+            total_bytes = int(usage.total)
+            free_bytes = int(usage.free)
+            used_bytes = max(0, total_bytes - free_bytes)
+            used_percent = (
+                round((used_bytes / total_bytes) * 100.0, 1) if total_bytes > 0 else 0.0
+            )
+            if used_percent >= 92.0:
+                status = "critical"
+            elif used_percent >= 80.0:
+                status = "warning"
+            else:
+                status = "ok"
+
+            if vol_id == "staging" and config.disk_space_multiplier > 0:
+                staging_max_archive_bytes = int(free_bytes / config.disk_space_multiplier)
+        except OSError as exc:
+            logger.debug("Could not stat disk usage for %s (%s): %s", vol_id, raw_path, exc)
+
+        volumes.append(
+            {
+                "id": vol_id,
+                "label": label,
+                "path": str(raw_path),
+                "exists": exists,
+                "fs_group": fs_group,
+                "total_bytes": total_bytes,
+                "used_bytes": used_bytes,
+                "free_bytes": free_bytes,
+                "used_percent": used_percent,
+                "status": status,
+            }
+        )
+
+    return volumes, staging_max_archive_bytes
+
+
+def _collect_storage_telemetry(
+    config: AppConfig,
+    by_account: list[dict[str, Any]],
+) -> dict[str, Any]:
+    volumes, staging_max_archive_bytes = _collect_volume_telemetry(config)
+    db_size_bytes = 0
+    try:
+        if config.db_path.is_file():
+            db_size_bytes = int(config.db_path.stat().st_size)
+    except OSError:
+        db_size_bytes = 0
+    return {
+        "by_account": by_account,
+        "db_size_bytes": db_size_bytes,
+        "disk_space_multiplier": config.disk_space_multiplier,
+        "staging_max_archive_bytes": staging_max_archive_bytes,
+        "volumes": volumes,
+    }
 
 
 def _is_within(path: Path, root: Path) -> bool:
@@ -341,6 +432,7 @@ def create_web_app(
     def api_status(log_lines: int = Query(default=120, ge=0, le=400)) -> dict[str, Any]:
         with DedupeDB(config.db_path) as db:
             stats = db.get_library_stats()
+            by_account = db.get_storage_by_account()
             accounts_count = len(db.list_accounts())
         active = coordinator.active_run
         return {
@@ -364,6 +456,7 @@ def create_web_app(
             "next_scheduled_run": coordinator.next_scheduled_run,
             "next_scheduled_backup": coordinator.next_scheduled_backup,
             "library": stats,
+            "storage": _collect_storage_telemetry(config, by_account),
             "accounts_count": accounts_count,
             "config": {
                 "oauth_configured": config.oauth_configured,
@@ -388,6 +481,16 @@ def create_web_app(
                 "tz": config.tz,
             },
             "logs": get_recent_logs(log_lines),
+        }
+
+    @app.get("/api/storage")
+    def api_storage() -> dict[str, Any]:
+        with DedupeDB(config.db_path) as db:
+            stats = db.get_library_stats()
+            by_account = db.get_storage_by_account()
+        return {
+            "library": stats,
+            **_collect_storage_telemetry(config, by_account),
         }
 
     @app.get("/api/config")

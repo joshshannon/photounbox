@@ -1323,3 +1323,95 @@ def test_web_ui_media_google_maps_redirect(app_config: AppConfig) -> None:
 
     resp_missing = client.get("/api/media/maps/999999", follow_redirects=False)
     assert resp_missing.status_code == 404
+
+
+def test_web_ui_storage_and_disk_space_telemetry(app_config: AppConfig) -> None:
+    """Verify /api/status and /api/storage report per-status bytes, per-account breakdown,
+    SQLite DB size, mounted volume disk usage, and staging headroom."""
+    app_config.data_dir.mkdir(parents=True, exist_ok=True)
+    app_config.photos_dir.mkdir(parents=True, exist_ok=True)
+    app_config.staging_dir.mkdir(parents=True, exist_ok=True)
+    app_config.dupes_review_dir.mkdir(parents=True, exist_ok=True)
+    app_config.backup_dir.mkdir(parents=True, exist_ok=True)
+
+    with DedupeDB(app_config.db_path) as db:
+        rows = [
+            ("s1", "alice", "active", 5_000_000),
+            ("s2", "alice", "active", 2_500_000),
+            ("s3", "bob", "active", 4_000_000),
+            ("s4", "bob", "quarantined", 1_200_000),
+            ("s5", "alice", "purged", 800_000),
+            ("s6", "bob", "superseded", 600_000),
+        ]
+        for sha, acc, st, size in rows:
+            db.insert_media(
+                MediaRecord(
+                    raw_sha256=sha,
+                    final_sha256=sha,
+                    phash=None,
+                    width=1000,
+                    height=800,
+                    file_size=size,
+                    is_edited=False,
+                    has_gps=False,
+                    has_description=False,
+                    original_filename=f"{sha}.jpg",
+                    dest_path=str(app_config.photos_dir / f"{sha}.jpg"),
+                    capture_date="2024-06-15T12:00:00+00:00",
+                    capture_epoch=1718452800,
+                    source_account=acc,
+                    export_batch_id="b1",
+                    processed_at="2026-01-01T00:00:00+00:00",
+                    status=st,
+                )
+            )
+
+    coordinator = SyncCoordinator(app_config)
+    app = create_web_app(app_config, coordinator)
+    client = TestClient(app)
+
+    status_resp = client.get("/api/status")
+    assert status_resp.status_code == 200
+    status_data = status_resp.json()
+    lib = status_data["library"]
+    assert lib["active"] == 3
+    assert lib["active_bytes"] == 11_500_000
+    assert lib["quarantined"] == 1
+    assert lib["quarantined_bytes"] == 1_200_000
+    assert lib["purged"] == 1
+    assert lib["purged_bytes"] == 800_000
+    assert lib["superseded"] == 1
+    assert lib["superseded_bytes"] == 600_000
+    assert lib["reclaimed_bytes"] == 1_400_000
+
+    storage = status_data["storage"]
+    assert storage["by_account"] == [
+        {"account": "alice", "count": 2, "bytes": 7_500_000},
+        {"account": "bob", "count": 1, "bytes": 4_000_000},
+    ]
+    assert storage["db_size_bytes"] > 0
+    assert storage["disk_space_multiplier"] == app_config.disk_space_multiplier
+    assert storage["staging_max_archive_bytes"] is not None
+    assert storage["staging_max_archive_bytes"] > 0
+
+    volumes_by_id = {v["id"]: v for v in storage["volumes"]}
+    assert set(volumes_by_id.keys()) == {"photos", "staging", "dupes_review", "data", "backups"}
+    for vol in volumes_by_id.values():
+        assert vol["exists"] is True
+        assert vol["fs_group"] is not None
+        assert vol["total_bytes"] > 0
+        assert vol["free_bytes"] >= 0
+        assert 0.0 <= vol["used_percent"] <= 100.0
+        assert vol["status"] in {"ok", "warning", "critical"}
+
+    expected_headroom = int(
+        volumes_by_id["staging"]["free_bytes"] / app_config.disk_space_multiplier
+    )
+    assert storage["staging_max_archive_bytes"] == expected_headroom
+
+    standalone = client.get("/api/storage")
+    assert standalone.status_code == 200
+    standalone_data = standalone.json()
+    assert standalone_data["library"]["active_bytes"] == 11_500_000
+    assert standalone_data["by_account"] == storage["by_account"]
+    assert len(standalone_data["volumes"]) == 5
