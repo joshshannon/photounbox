@@ -9,10 +9,10 @@
 A self-hosted, multi-account, viewer-agnostic Docker container that automatically fetches **Google Photos** Google Takeout `.zip` exports directly from multiple Google Drive accounts via the native Google Drive API, merges Google's `.json` sidecar metadata back into standard embedded EXIF/XMP/QuickTime tags via `exiftool`, deduplicates across all accounts (exact SHA-256 + perceptual image hashing), and outputs a single clean chronological `YYYY/MM/` media library.
 
 - **Pure Python + `exiftool` only** — zero coupling to Immich, `immich-go`, Plex, or any photo manager's API or database, and **no `rclone`, `ffmpeg`, or manual config files**.
-- **Built-in Material Design 3 Web UI (Vue 3 + Vite + Vuetify 4, port `8080`)** — Light / Dark / System mode, Dashboard with live active sync progress, **Photo Library** browser (timeline scrubber, video thumbnails, Live Photo playback, multi-select permanent purge), 1-click Google OAuth 2.0 account connect/reconnect, **Sync Runs History** (with per-run logs & run deletion), dedicated **Container Logs**, side-by-side **Dupes Review** (with full-screen decision lightbox, keyboard shortcuts, swipe, and clickable Google Maps GPS links), and read-only **System Config** with Database Backups and Ntfy testing.
+- **Built-in Material Design 3 Web UI (Vue 3 + Vite + Vuetify 4, port `8080`)** — Light / Dark / System mode, Dashboard with live active sync progress, **Photo Library** browser (timeline scrubber, video & Live Photo playback, multi-select permanent purge), 1-click Google OAuth 2.0 account connect/reconnect, **Sync Runs History** (with per-run logs & run deletion), dedicated **Container Logs**, side-by-side **Dupes Review** (with full-screen decision lightbox, keyboard shortcuts, swipe, and clickable Google Maps GPS links), and read-only **System Config** with Database Backups and Ntfy testing.
 - **Automated nightly SQLite backups & self-healing library restore** — hot SQLite snapshots in `/backups` remember all accounts and duplicate/purge decisions without backing up raw photo files; restoring `sync.db` and re-syncing Takeouts automatically restores missing library files while keeping purged/superseded items skipped.
 - **Ntfy push notifications** — single `NTFY_URL` env var sends alerts for manual runs, non-skipped scheduled runs (start & finish), Google OAuth re-auth failures, scheduled backup errors, and interrupted container restarts.
-- **Single-container deployment** — multi-stage Docker build compiles the Vue SPA in `node:26-slim` and serves only static assets from the final `python:3.15-slim` runtime.
+- **Single-container deployment** — multi-stage Docker build compiles the Vue SPA in `node:26-slim` and serves only static assets from the final hardened Chainguard `wolfi-base` (Python 3.15, non-root) runtime.
 - **No album clutter, no leftover `.json` sidecars** — `/photos` is a plain, self-contained `YYYY/MM/` tree readable by any photo viewer or file browser.
 - **Multi-account & idempotent** — safely merges exports from multiple Google accounts (e.g., you + spouse) and handles Google's annual full re-exports without duplicating files.
 
@@ -24,7 +24,7 @@ A self-hosted, multi-account, viewer-agnostic Docker container that automaticall
 |---|---|
 | ![PhotoUnbox Dashboard Dark Mode](docs/screenshots/dashboard-dark.png) | ![PhotoUnbox Dashboard Light Mode](docs/screenshots/dashboard-light.png) |
 
-| Photo Library Browser (Timeline Scrubber & Video Thumbs) | Google Accounts (OAuth 2.0 Management) |
+| Photo Library Browser (Timeline Scrubber & Lightbox) | Google Accounts (OAuth 2.0 Management) |
 |---|---|
 | ![PhotoUnbox Photo Library](docs/screenshots/photo-library-dark.png) | ![PhotoUnbox Google Accounts](docs/screenshots/accounts-dark.png) |
 
@@ -190,10 +190,9 @@ docker compose -f docker-compose.dev.yml --profile test run --rm playwright
 # Reset demo seed data
 docker compose -f docker-compose.dev.yml exec backend python /app/scripts/seed_dev_data.py --reset
 
-# Run Python pytest suite inside the container image
-docker build -t photounbox:test .
-docker run --rm -v "$(pwd)/tests:/app/tests:ro" --entrypoint sh photounbox:test \
-  -c "pip install -q pytest httpx && pytest -v /app/tests"
+# Run Python pytest suite inside the dedicated test stage
+docker build --target test -t photounbox:test .
+docker run --rm -v "$(pwd)/tests:/app/tests:ro" photounbox:test
 ```
 
 ---

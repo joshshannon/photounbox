@@ -11,6 +11,7 @@ data/
 staging/
 photos/
 dupes_review/
+backups/
 
 # Databases & archives
 *.db

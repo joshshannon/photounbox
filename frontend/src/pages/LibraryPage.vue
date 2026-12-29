@@ -359,7 +359,7 @@
         {{
           hasActiveFilters
             ? 'Try clearing the search query or switching your account/type filters.'
-            : 'Run a sync from the Dashboard or Runs & Logs page to import photos into /photos.'
+            : 'Run a sync from the Dashboard or Sync Runs page to import photos into /photos.'
         }}
       </div>
       <v-btn

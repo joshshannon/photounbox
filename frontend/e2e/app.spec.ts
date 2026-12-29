@@ -290,7 +290,7 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await expect(page).toHaveURL(/\/$/)
     await expect(navDrawer).not.toHaveClass(/v-navigation-drawer--active/)
 
-    // Open drawer again and navigate back to Runs & Logs
+    // Open drawer again and navigate back to Sync Runs
     await page.getByTestId('nav-drawer-toggle').click()
     await expect(navDrawer).toHaveClass(/v-navigation-drawer--active/)
     await page.getByTestId('nav-runs').click()
@@ -499,7 +499,7 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
       path: path.join(SCREENSHOT_DIR, 'vuetify-19-running-topbar-mobile-dark.png'),
     })
 
-    // Also verify desktop Active Run Progress Card on Dashboard & Runs & Logs with live table row counts
+    // Also verify desktop Active Run Progress Card on Dashboard & Sync Runs with live table row counts
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.waitForTimeout(250)
     await page.screenshot({
@@ -1014,7 +1014,7 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     })
   })
 
-  test('browses Photo Library with timeline scrubber, video thumbnails, lightbox, and multi-select Live Photo purge', async ({
+  test('browses Photo Library with timeline scrubber, video cards, lightbox, and multi-select Live Photo purge', async ({
     page,
   }) => {
     await page.goto('/library')
