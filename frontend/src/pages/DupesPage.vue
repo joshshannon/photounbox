@@ -202,23 +202,27 @@
               <v-row>
                 <!-- Quarantined Loser -->
                 <v-col cols="12" md="6">
-                  <div class="d-flex flex-wrap align-center justify-space-between ga-2 mb-3">
+                  <div
+                    class="d-flex flex-nowrap align-center justify-space-between ga-2 mb-3"
+                    data-testid="dupe-loser-header"
+                  >
                     <v-chip
                       size="small"
                       color="warning"
                       variant="tonal"
                       prepend-icon="mdi-alert-outline"
-                      class="font-weight-medium"
+                      class="font-weight-medium flex-shrink-0"
                     >
-                      Quarantined Loser (/dupes_review)
+                      Quarantined<span class="d-none d-sm-inline">&nbsp;Loser (/dupes_review)</span>
                     </v-chip>
                     <v-chip
                       size="x-small"
                       variant="tonal"
-                      class="text-truncate"
-                      style="max-width: 100%"
+                      prepend-icon="mdi-account-outline"
+                      class="dupe-account-chip min-w-0"
+                      data-testid="dupe-loser-account-chip"
                     >
-                      Account: {{ dupes[vRow.index].loser.source_account }}
+                      <span class="text-truncate">{{ dupes[vRow.index].loser.source_account }}</span>
                     </v-chip>
                   </div>
 
@@ -296,24 +300,28 @@
 
                 <!-- Kept Winner -->
                 <v-col cols="12" md="6">
-                  <div class="d-flex flex-wrap align-center justify-space-between ga-2 mb-3">
+                  <div
+                    class="d-flex flex-nowrap align-center justify-space-between ga-2 mb-3"
+                    data-testid="dupe-winner-header"
+                  >
                     <v-chip
                       size="small"
                       color="success"
                       variant="tonal"
                       prepend-icon="mdi-check-decagram-outline"
-                      class="font-weight-medium"
+                      class="font-weight-medium flex-shrink-0"
                     >
-                      Kept Winner (/photos)
+                      Kept Winner<span class="d-none d-sm-inline">&nbsp;(/photos)</span>
                     </v-chip>
                     <v-chip
                       v-if="dupes[vRow.index].winner"
                       size="x-small"
                       variant="tonal"
-                      class="text-truncate"
-                      style="max-width: 100%"
+                      prepend-icon="mdi-account-outline"
+                      class="dupe-account-chip min-w-0"
+                      data-testid="dupe-winner-account-chip"
                     >
-                      Account: {{ dupes[vRow.index].winner?.source_account }}
+                      <span class="text-truncate">{{ dupes[vRow.index].winner?.source_account }}</span>
                     </v-chip>
                   </div>
 
@@ -527,7 +535,7 @@
                     <v-list-item
                       prepend-icon="mdi-swap-horizontal"
                       title="Swap Winner"
-                      subtitle="Keep this in /photos, quarantine current"
+                      subtitle="Keep this in /photos & purge old winner"
                       rounded="lg"
                       :disabled="!dupes[vRow.index].winner || !dupes[vRow.index].winner?.exists"
                       :data-testid="`swap-winner-option-${dupes[vRow.index].loser.id}`"
@@ -611,7 +619,7 @@
 
     <!-- Full-size Lightbox Preview Dialog with Instant Pair Toggle -->
     <v-dialog v-model="previewOpen" fullscreen>
-      <v-card color="black" rounded="0" class="d-flex flex-column lightbox-card">
+      <v-card color="black" theme="dark" rounded="0" class="d-flex flex-column lightbox-card">
         <v-toolbar color="black" density="comfortable" class="px-2 border-b" style="border-color: rgba(255, 255, 255, 0.12) !important">
           <div class="d-flex align-center ga-2 min-w-0 flex-grow-1 overflow-hidden">
             <v-chip
@@ -620,9 +628,32 @@
               variant="flat"
               :prepend-icon="previewSide === 'winner' ? 'mdi-check-decagram-outline' : 'mdi-alert-outline'"
               class="flex-shrink-0 font-weight-medium"
+              :class="{ 'cursor-pointer': canTogglePreview }"
               data-testid="lightbox-side-badge"
+              @click="canTogglePreview && togglePreviewSide()"
             >
               {{ previewSide === 'winner' ? 'Kept Winner' : 'Quarantined' }}
+            </v-chip>
+            <v-chip
+              v-if="previewItem?.source_account"
+              size="small"
+              variant="tonal"
+              color="grey-lighten-2"
+              prepend-icon="mdi-account-outline"
+              class="flex-shrink-0 d-none d-sm-inline-flex font-weight-medium"
+              data-testid="lightbox-account-chip"
+            >
+              {{ previewItem.source_account }}
+            </v-chip>
+            <v-chip
+              v-if="previewPairIndex >= 0 && dupesTotal > 0"
+              size="x-small"
+              variant="tonal"
+              color="grey-lighten-1"
+              class="flex-shrink-0 font-weight-medium"
+              data-testid="lightbox-pair-counter"
+            >
+              {{ previewPairIndex + 1 }} / {{ dupesTotal.toLocaleString() }}
             </v-chip>
             <div class="min-w-0 text-truncate text-white">
               <span class="text-subtitle-2 font-weight-medium" data-testid="lightbox-filename">
@@ -630,8 +661,7 @@
               </span>
               <span class="text-caption text-grey-lighten-1 ml-2 d-none d-sm-inline" data-testid="lightbox-meta">
                 {{ previewItem?.width || '?' }} × {{ previewItem?.height || '?' }} ·
-                {{ formatBytes(previewItem?.file_size) }} ·
-                Account: {{ previewItem?.source_account }}
+                {{ formatBytes(previewItem?.file_size) }}
               </span>
             </div>
           </div>
@@ -665,13 +695,41 @@
             </div>
           </div>
 
-          <v-btn
-            icon="mdi-close"
-            color="white"
-            aria-label="Close preview"
-            data-testid="close-lightbox-btn"
-            @click="previewOpen = false"
-          />
+          <div class="d-flex align-center ga-1 flex-shrink-0">
+            <v-btn
+              icon="mdi-chevron-up"
+              color="white"
+              size="small"
+              variant="text"
+              :disabled="!canGoPrevPair || purging"
+              aria-label="Previous duplicate pair"
+              data-testid="lightbox-prev-pair-btn"
+              @click="navigatePreviewPair(-1)"
+            >
+              <v-icon icon="mdi-chevron-up" />
+              <v-tooltip activator="parent" location="bottom">Previous pair (↑)</v-tooltip>
+            </v-btn>
+            <v-btn
+              icon="mdi-chevron-down"
+              color="white"
+              size="small"
+              variant="text"
+              :disabled="!canGoNextPair || purging"
+              aria-label="Next duplicate pair"
+              data-testid="lightbox-next-pair-btn"
+              @click="navigatePreviewPair(1)"
+            >
+              <v-icon icon="mdi-chevron-down" />
+              <v-tooltip activator="parent" location="bottom">Next pair (↓)</v-tooltip>
+            </v-btn>
+            <v-btn
+              icon="mdi-close"
+              color="white"
+              aria-label="Close preview"
+              data-testid="close-lightbox-btn"
+              @click="previewOpen = false"
+            />
+          </div>
         </v-toolbar>
 
         <div
@@ -726,31 +784,163 @@
           />
         </div>
 
-        <!-- Bottom bar: mobile metadata + quick toggle pill + keyboard hint -->
+        <!-- Bottom bar: instant decision actions + keyboard shortcut legend -->
         <div
-          v-if="previewItem"
-          class="d-flex flex-wrap align-center justify-center ga-3 px-4 py-2 border-t"
-          style="border-color: rgba(255, 255, 255, 0.12) !important; background: rgba(12, 14, 18, 0.92)"
+          v-if="previewItem && previewPair"
+          class="d-flex flex-column align-center ga-2 px-3 px-sm-4 py-2 border-t"
+          style="border-color: rgba(255, 255, 255, 0.12) !important; background: rgba(12, 14, 18, 0.94)"
+          data-testid="lightbox-bottom-bar"
         >
-          <span class="text-caption text-grey-lighten-1 d-inline d-sm-none">
-            {{ previewItem.width || '?' }} × {{ previewItem.height || '?' }} ·
-            {{ formatBytes(previewItem.file_size) }}
-          </span>
-          <v-btn
-            v-if="canTogglePreview"
-            size="small"
-            rounded="pill"
-            variant="tonal"
-            :color="previewSide === 'winner' ? 'warning' : 'success'"
-            prepend-icon="mdi-swap-horizontal"
-            data-testid="lightbox-swap-btn"
-            @click="togglePreviewSide"
+          <div class="d-flex d-sm-none flex-wrap align-center justify-center ga-2 text-caption text-grey-lighten-1">
+            <v-chip
+              v-if="previewItem.source_account"
+              size="x-small"
+              variant="tonal"
+              color="grey-lighten-2"
+              prepend-icon="mdi-account-outline"
+              class="font-weight-medium"
+              data-testid="lightbox-mobile-account-chip"
+            >
+              {{ previewItem.source_account }}
+            </v-chip>
+            <span>
+              {{ previewItem.width || '?' }} × {{ previewItem.height || '?' }} ·
+              {{ formatBytes(previewItem.file_size) }}
+            </span>
+          </div>
+
+          <!-- Desktop (md+): inline instant decision buttons with keyboard shortcut hints -->
+          <div
+            v-if="mdAndUp"
+            class="d-flex flex-wrap align-center justify-center ga-2"
+            data-testid="lightbox-decision-bar"
           >
-            {{ previewSide === 'winner' ? 'Show Quarantined' : 'Show Kept Winner' }}
-          </v-btn>
-          <span v-if="canTogglePreview" class="text-caption text-grey d-none d-md-inline">
-            Tip: Press ← / → or Space to compare · Esc to close
-          </span>
+            <v-btn
+              size="small"
+              variant="flat"
+              color="error"
+              prepend-icon="mdi-delete-outline"
+              :loading="purging"
+              :disabled="purging"
+              data-testid="lightbox-purge-btn"
+              @click="executePurgeOne(previewPair, { advanceLightbox: true })"
+            >
+              Purge Quarantined
+              <kbd class="lightbox-kbd">P</kbd>
+            </v-btn>
+            <v-btn
+              size="small"
+              variant="tonal"
+              color="primary"
+              prepend-icon="mdi-content-copy"
+              :disabled="purging"
+              data-testid="lightbox-keep-both-btn"
+              @click="executeKeepBoth(previewPair, { advanceLightbox: true })"
+            >
+              Keep Both
+              <kbd class="lightbox-kbd">K</kbd>
+            </v-btn>
+            <v-btn
+              size="small"
+              variant="tonal"
+              color="secondary"
+              prepend-icon="mdi-swap-horizontal"
+              :disabled="purging || !previewPair.winner || !previewPair.winner?.exists"
+              data-testid="lightbox-swap-winner-btn"
+              @click="executeSwapWinner(previewPair, { advanceLightbox: true })"
+            >
+              Swap Winner
+              <kbd class="lightbox-kbd">S</kbd>
+            </v-btn>
+            <v-btn
+              size="small"
+              variant="outlined"
+              color="error"
+              prepend-icon="mdi-delete-forever-outline"
+              :disabled="purging || !previewPair.winner"
+              data-testid="lightbox-purge-both-btn"
+              @click="executePurgeBoth(previewPair, { advanceLightbox: true })"
+            >
+              Purge Both
+              <kbd class="lightbox-kbd">⇧P</kbd>
+            </v-btn>
+          </div>
+
+          <!-- Compact / Mobile (< md): compact split decision action -->
+          <div
+            v-else
+            class="d-flex flex-wrap align-center justify-center ga-2 w-100"
+            data-testid="lightbox-decision-bar"
+          >
+            <div class="split-action-group">
+              <v-btn
+                size="small"
+                variant="flat"
+                color="error"
+                prepend-icon="mdi-delete-outline"
+                :loading="purging"
+                :disabled="purging"
+                class="split-action-primary"
+                data-testid="lightbox-purge-mobile-btn"
+                @click="executePurgeOne(previewPair, { advanceLightbox: true })"
+              >
+                Purge Quarantined
+              </v-btn>
+              <v-menu location="top end">
+                <template #activator="{ props }">
+                  <v-btn
+                    v-bind="props"
+                    size="small"
+                    variant="flat"
+                    color="error"
+                    :disabled="purging"
+                    class="split-action-menu"
+                    aria-label="More decision actions"
+                    data-testid="lightbox-actions-menu"
+                  >
+                    <v-icon icon="mdi-chevron-up" size="18" />
+                  </v-btn>
+                </template>
+                <v-list density="compact" nav rounded="lg" min-width="240">
+                  <v-list-item
+                    prepend-icon="mdi-content-copy"
+                    title="Keep Both"
+                    subtitle="Restore quarantined copy to /photos"
+                    rounded="lg"
+                    data-testid="lightbox-keep-both-option"
+                    @click="executeKeepBoth(previewPair, { advanceLightbox: true })"
+                  />
+                  <v-list-item
+                    prepend-icon="mdi-swap-horizontal"
+                    title="Swap Winner"
+                    subtitle="Keep this in /photos & purge old winner"
+                    rounded="lg"
+                    :disabled="!previewPair.winner || !previewPair.winner?.exists"
+                    data-testid="lightbox-swap-winner-option"
+                    @click="executeSwapWinner(previewPair, { advanceLightbox: true })"
+                  />
+                  <v-divider class="my-1" />
+                  <v-list-item
+                    prepend-icon="mdi-delete-forever-outline"
+                    title="Purge Both"
+                    subtitle="Delete quarantined copy & winner in /photos"
+                    base-color="error"
+                    rounded="lg"
+                    :disabled="!previewPair.winner"
+                    data-testid="lightbox-purge-both-option"
+                    @click="executePurgeBoth(previewPair, { advanceLightbox: true })"
+                  />
+                </v-list>
+              </v-menu>
+            </div>
+          </div>
+
+          <div
+            class="text-caption text-grey d-none d-md-inline text-center"
+            data-testid="lightbox-shortcuts-hint"
+          >
+            ← / → / Space: Compare · ↑ / ↓: Prev / Next pair · P: Purge · K: Keep Both · S: Swap Winner · Shift+P: Purge Both · Esc: Close
+          </div>
         </div>
       </v-card>
     </v-dialog>
@@ -807,7 +997,7 @@
     <!-- Confirm Swap Winner Dialog -->
     <AppDialog
       v-model="swapWinnerDialogOpen"
-      title="Swap quarantined photo with winner?"
+      title="Swap winner and purge old copy?"
       :max-width="480"
       close-label="Cancel"
       close-aria-label="Close swap winner dialog"
@@ -816,10 +1006,10 @@
       body-class="text-body-2 text-medium-emphasis"
     >
       Promote <strong>{{ pendingActionPair?.loser.original_filename }}</strong> into
-      <code class="mono-code">/photos/</code> and move the current winner
-      (<strong>{{ pendingActionPair?.winner?.filename }}</strong>) to
-      <code class="mono-code">/dupes_review/</code>? Neither file is deleted — you can purge the
-      old winner afterward if you wish.
+      <code class="mono-code">/photos/</code> and permanently purge the replaced winner
+      (<strong>{{ pendingActionPair?.winner?.filename }}</strong>)? Its hash remains in
+      <code class="mono-code">/data/sync.db</code> so future yearly Takeout exports automatically
+      skip it.
       <template #actions>
         <v-btn
           variant="flat"
@@ -828,7 +1018,7 @@
           data-testid="confirm-swap-winner-btn"
           @click="confirmSwapWinner"
         >
-          Swap Winner
+          Swap &amp; Purge Old
         </v-btn>
       </template>
     </AppDialog>
@@ -966,7 +1156,6 @@ const {
   loadDupes,
   loadMoreDupes,
   removeDupeLocally,
-  replaceDupeLocally,
 } = useAppState()
 const { notify } = useNotifications()
 const { mdAndUp } = useDisplay()
@@ -996,6 +1185,26 @@ const canTogglePreview = computed(() =>
       previewPair.value?.winner?.exists &&
       previewPair.value?.winner?.thumb_url,
   ),
+)
+const previewPairIndex = computed(() => {
+  const id = previewPair.value?.loser.id
+  if (id === undefined) return -1
+  return dupes.value.findIndex((p) => p.loser.id === id)
+})
+const canGoPrevPair = computed(() => previewPairIndex.value > 0)
+const canGoNextPair = computed(
+  () =>
+    previewPairIndex.value >= 0 &&
+    (previewPairIndex.value < dupes.value.length - 1 || dupesHasMore.value),
+)
+const anyConfirmDialogOpen = computed(
+  () =>
+    purgeOneDialogOpen.value ||
+    purgeBothDialogOpen.value ||
+    keepBothDialogOpen.value ||
+    swapWinnerDialogOpen.value ||
+    purgeLoadedDialogOpen.value ||
+    purgeAllDialogOpen.value,
 )
 const purgeOneDialogOpen = ref(false)
 const purgeBothDialogOpen = ref(false)
@@ -1159,11 +1368,106 @@ function togglePreviewSide(): void {
   previewSide.value = previewSide.value === 'winner' ? 'loser' : 'winner'
 }
 
+async function navigatePreviewPair(delta: -1 | 1): Promise<void> {
+  const idx = previewPairIndex.value
+  if (idx < 0) return
+  const targetIdx = idx + delta
+  if (targetIdx < 0) return
+  if (targetIdx >= dupes.value.length) {
+    if (!dupesHasMore.value || dupesLoadingMore.value) return
+    await loadMoreDupes()
+  }
+  const nextPair = dupes.value[targetIdx]
+  if (!nextPair) return
+  previewPair.value = nextPair
+  if (previewSide.value === 'winner' && !nextPair.winner?.exists) {
+    previewSide.value = 'loser'
+  }
+  if (
+    targetIdx >= dupes.value.length - 4 &&
+    dupesHasMore.value &&
+    !dupesLoadingMore.value
+  ) {
+    loadMoreDupes()
+  }
+}
+
+async function advanceLightboxAfterRemoval(removedIndex: number): Promise<void> {
+  if (!previewOpen.value) return
+  if (dupes.value.length === 0 && dupesHasMore.value) {
+    await loadMoreDupes()
+  }
+  if (dupes.value.length === 0) {
+    previewOpen.value = false
+    previewPair.value = null
+    return
+  }
+  const nextIdx = Math.min(Math.max(0, removedIndex), dupes.value.length - 1)
+  const nextPair = dupes.value[nextIdx]
+  previewPair.value = nextPair
+  if (previewSide.value === 'winner' && !nextPair.winner?.exists) {
+    previewSide.value = 'loser'
+  }
+  if (
+    nextIdx >= dupes.value.length - 4 &&
+    dupesHasMore.value &&
+    !dupesLoadingMore.value
+  ) {
+    loadMoreDupes()
+  }
+}
+
 function handleLightboxKeydown(e: KeyboardEvent): void {
-  if (!previewOpen.value || !canTogglePreview.value) return
+  if (!previewOpen.value || anyConfirmDialogOpen.value) return
+  if (e.metaKey || e.ctrlKey || e.altKey) return
+  const target = e.target as HTMLElement | null
+  if (
+    target &&
+    (target.tagName === 'INPUT' ||
+      target.tagName === 'TEXTAREA' ||
+      target.tagName === 'SELECT' ||
+      target.isContentEditable)
+  ) {
+    return
+  }
+
   if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === ' ') {
+    if (canTogglePreview.value) {
+      e.preventDefault()
+      togglePreviewSide()
+    }
+    return
+  }
+  if (e.key === 'ArrowUp') {
     e.preventDefault()
-    togglePreviewSide()
+    navigatePreviewPair(-1)
+    return
+  }
+  if (e.key === 'ArrowDown') {
+    e.preventDefault()
+    navigatePreviewPair(1)
+    return
+  }
+
+  const pair = previewPair.value
+  if (!pair || purging.value) return
+
+  if ((e.key === 'p' && !e.shiftKey) || e.key === 'Delete' || e.key === 'Backspace') {
+    e.preventDefault()
+    executePurgeOne(pair, { advanceLightbox: true })
+  } else if (e.key === 'P' && e.shiftKey) {
+    if (pair.winner) {
+      e.preventDefault()
+      executePurgeBoth(pair, { advanceLightbox: true })
+    }
+  } else if (e.key === 'k' || e.key === 'K') {
+    e.preventDefault()
+    executeKeepBoth(pair, { advanceLightbox: true })
+  } else if (e.key === 's' || e.key === 'S') {
+    if (pair.winner && pair.winner.exists) {
+      e.preventDefault()
+      executeSwapWinner(pair, { advanceLightbox: true })
+    }
   }
 }
 
@@ -1238,19 +1542,23 @@ function openSwapWinner(pair: DupePairItem): void {
   swapWinnerDialogOpen.value = true
 }
 
-async function confirmPurgeOne(): Promise<void> {
-  const pair = pendingActionPair.value
-  if (!pair) return
-  purgeOneDialogOpen.value = false
+async function executePurgeOne(
+  pair: DupePairItem,
+  options?: { advanceLightbox?: boolean },
+): Promise<void> {
+  if (purging.value) return
+  const removedIndex = dupes.value.findIndex((p) => p.loser.id === pair.loser.id)
   purging.value = true
   try {
     await api.purgeDupe(pair.loser.id)
     removeDupeLocally(pair.loser.id)
     notify(`Purged '${pair.loser.original_filename}'`, 'success')
-    await loadStatus()
-    if (dupes.value.length === 0 && dupesHasMore.value) {
+    if (options?.advanceLightbox) {
+      await advanceLightboxAfterRemoval(removedIndex)
+    } else if (dupes.value.length === 0 && dupesHasMore.value) {
       await loadMoreDupes()
     }
+    await loadStatus()
   } catch (err) {
     notify(err instanceof Error ? err.message : 'Failed to purge file', 'error')
   } finally {
@@ -1258,10 +1566,12 @@ async function confirmPurgeOne(): Promise<void> {
   }
 }
 
-async function confirmPurgeBoth(): Promise<void> {
-  const pair = pendingActionPair.value
-  if (!pair) return
-  purgeBothDialogOpen.value = false
+async function executePurgeBoth(
+  pair: DupePairItem,
+  options?: { advanceLightbox?: boolean },
+): Promise<void> {
+  if (purging.value || !pair.winner) return
+  const removedIndex = dupes.value.findIndex((p) => p.loser.id === pair.loser.id)
   purging.value = true
   try {
     await api.purgeBothDupes(pair.loser.id)
@@ -1270,10 +1580,12 @@ async function confirmPurgeBoth(): Promise<void> {
       `Purged both '${pair.loser.original_filename}' and '${pair.winner?.filename || 'winner'}'`,
       'success',
     )
-    await loadStatus()
-    if (dupes.value.length === 0 && dupesHasMore.value) {
+    if (options?.advanceLightbox) {
+      await advanceLightboxAfterRemoval(removedIndex)
+    } else if (dupes.value.length === 0 && dupesHasMore.value) {
       await loadMoreDupes()
     }
+    await loadStatus()
   } catch (err) {
     notify(err instanceof Error ? err.message : 'Failed to purge both files', 'error')
   } finally {
@@ -1281,19 +1593,23 @@ async function confirmPurgeBoth(): Promise<void> {
   }
 }
 
-async function confirmKeepBoth(): Promise<void> {
-  const pair = pendingActionPair.value
-  if (!pair) return
-  keepBothDialogOpen.value = false
+async function executeKeepBoth(
+  pair: DupePairItem,
+  options?: { advanceLightbox?: boolean },
+): Promise<void> {
+  if (purging.value) return
+  const removedIndex = dupes.value.findIndex((p) => p.loser.id === pair.loser.id)
   purging.value = true
   try {
     await api.keepBothDupe(pair.loser.id)
     removeDupeLocally(pair.loser.id)
     notify(`Restored '${pair.loser.original_filename}' to /photos`, 'success')
-    await loadStatus()
-    if (dupes.value.length === 0 && dupesHasMore.value) {
+    if (options?.advanceLightbox) {
+      await advanceLightboxAfterRemoval(removedIndex)
+    } else if (dupes.value.length === 0 && dupesHasMore.value) {
       await loadMoreDupes()
     }
+    await loadStatus()
   } catch (err) {
     notify(err instanceof Error ? err.message : 'Failed to restore file', 'error')
   } finally {
@@ -1301,21 +1617,59 @@ async function confirmKeepBoth(): Promise<void> {
   }
 }
 
-async function confirmSwapWinner(): Promise<void> {
-  const pair = pendingActionPair.value
-  if (!pair) return
-  swapWinnerDialogOpen.value = false
+async function executeSwapWinner(
+  pair: DupePairItem,
+  options?: { advanceLightbox?: boolean },
+): Promise<void> {
+  if (purging.value || !pair.winner || !pair.winner.exists) return
+  const removedIndex = dupes.value.findIndex((p) => p.loser.id === pair.loser.id)
   purging.value = true
   try {
-    const res = await api.swapDupeWinner(pair.loser.id)
-    replaceDupeLocally(pair.loser.id, res.pair)
-    notify(`Promoted '${pair.loser.original_filename}' to /photos and quarantined old winner`, 'success')
+    await api.swapDupeWinner(pair.loser.id)
+    removeDupeLocally(pair.loser.id)
+    notify(
+      `Promoted '${pair.loser.original_filename}' to /photos and purged old winner`,
+      'success',
+    )
+    if (options?.advanceLightbox) {
+      await advanceLightboxAfterRemoval(removedIndex)
+    } else if (dupes.value.length === 0 && dupesHasMore.value) {
+      await loadMoreDupes()
+    }
     await loadStatus()
   } catch (err) {
     notify(err instanceof Error ? err.message : 'Failed to swap winner', 'error')
   } finally {
     purging.value = false
   }
+}
+
+async function confirmPurgeOne(): Promise<void> {
+  const pair = pendingActionPair.value
+  if (!pair) return
+  purgeOneDialogOpen.value = false
+  await executePurgeOne(pair)
+}
+
+async function confirmPurgeBoth(): Promise<void> {
+  const pair = pendingActionPair.value
+  if (!pair) return
+  purgeBothDialogOpen.value = false
+  await executePurgeBoth(pair)
+}
+
+async function confirmKeepBoth(): Promise<void> {
+  const pair = pendingActionPair.value
+  if (!pair) return
+  keepBothDialogOpen.value = false
+  await executeKeepBoth(pair)
+}
+
+async function confirmSwapWinner(): Promise<void> {
+  const pair = pendingActionPair.value
+  if (!pair) return
+  swapWinnerDialogOpen.value = false
+  await executeSwapWinner(pair)
 }
 
 async function confirmPurgeLoaded(): Promise<void> {

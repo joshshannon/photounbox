@@ -1288,6 +1288,57 @@ class DedupeDB:
         self._conn.commit()
         return True
 
+    def promote_quarantined_and_purge_winner(
+        self,
+        *,
+        loser_id: int,
+        loser_new_dest: str,
+        winner_id: int,
+        hamming_distance: Optional[int],
+    ) -> bool:
+        """Atomically promote a quarantined copy to active winner and purge the replaced winner."""
+        cur1 = self._conn.execute(
+            """
+            UPDATE media_files
+            SET status = 'active',
+                dest_path = ?,
+                duplicate_of_id = NULL,
+                hamming_distance = NULL,
+                match_reason = NULL
+            WHERE id = ? AND status = 'quarantined'
+            """,
+            (loser_new_dest, loser_id),
+        )
+        if cur1.rowcount == 0:
+            self._conn.rollback()
+            return False
+
+        cur2 = self._conn.execute(
+            """
+            UPDATE media_files
+            SET status = 'purged',
+                duplicate_of_id = ?,
+                hamming_distance = ?
+            WHERE id = ? AND status = 'active'
+            """,
+            (loser_id, hamming_distance, winner_id),
+        )
+        if cur2.rowcount == 0:
+            self._conn.rollback()
+            return False
+
+        # Re-point any other quarantined copies that referenced the old winner
+        self._conn.execute(
+            """
+            UPDATE media_files
+            SET duplicate_of_id = ?
+            WHERE duplicate_of_id = ? AND id != ?
+            """,
+            (loser_id, winner_id, loser_id),
+        )
+        self._conn.commit()
+        return True
+
     def mark_purged_many(self, record_ids: list[int]) -> int:
         """Bulk-mark quarantined records as purged in a single SQLite transaction."""
         if not record_ids:

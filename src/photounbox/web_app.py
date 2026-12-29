@@ -1339,7 +1339,7 @@ def create_web_app(
 
     @app.post("/api/dupes/{record_id}/swap")
     def swap_dupe_winner(record_id: int) -> dict[str, Any]:
-        """Promote a quarantined duplicate to /photos/ and move the current winner to /dupes_review/."""
+        """Promote a quarantined duplicate to /photos/ and permanently purge the replaced winner."""
         with DedupeDB(config.db_path) as db:
             loser = db.get_by_id(record_id)
             if loser is None or loser.status != "quarantined":
@@ -1375,16 +1375,17 @@ def create_web_app(
                     detail="Current winner file is missing on disk; use Keep Both to restore this file instead.",
                 )
 
-            winner_quarantine = resolve_quarantine_path(
+            # Stage the old winner temporarily in /dupes_review/ so we can roll back safely
+            # if promoting the quarantined copy fails, then purge it once promotion succeeds.
+            winner_staging = resolve_quarantine_path(
                 config.dupes_review_dir,
                 winner.source_account,
                 winner.export_batch_id,
                 winner.original_filename,
             )
-            # Move old winner out first so the promoted copy can claim the clean chronological filename
             atomic_move_file(
                 winner_src,
-                winner_quarantine,
+                winner_staging,
                 root_dir=config.dupes_review_dir,
                 puid=config.puid,
                 pgid=config.pgid,
@@ -1410,7 +1411,7 @@ def create_web_app(
                 # Best-effort rollback of the winner move if promoting the loser fails
                 try:
                     atomic_move_file(
-                        winner_quarantine,
+                        winner_staging,
                         winner_src,
                         root_dir=config.photos_dir,
                         puid=config.puid,
@@ -1420,41 +1421,51 @@ def create_web_app(
                     logger.exception("Failed rolling back winner move during swap")
                 raise
 
-            cleanup_empty_dirs(winner_src.parent, config.photos_dir)
-
             hamming = loser.hamming_distance
-            swapped = db.swap_quarantined_and_winner(
+            swapped = db.promote_quarantined_and_purge_winner(
                 loser_id=record_id,
                 loser_new_dest=str(loser_dest),
                 winner_id=winner.id,
-                winner_new_quarantine=str(winner_quarantine),
                 hamming_distance=hamming,
             )
             if not swapped:
+                # Roll back file moves if DB transition failed
+                try:
+                    atomic_move_file(
+                        loser_dest,
+                        loser_src,
+                        root_dir=config.dupes_review_dir,
+                        puid=config.puid,
+                        pgid=config.pgid,
+                    )
+                    atomic_move_file(
+                        winner_staging,
+                        winner_src,
+                        root_dir=config.photos_dir,
+                        puid=config.puid,
+                        pgid=config.pgid,
+                    )
+                except Exception:
+                    logger.exception("Failed rolling back files after DB swap error")
                 raise HTTPException(status_code=409, detail="Could not swap duplicate pair state")
 
-            new_loser = db.get_by_id(winner.id)
-            new_winner = db.get_by_id(record_id)
+            # Promotion & DB purge succeeded -> permanently remove the replaced winner from disk
+            winner_staging.unlink(missing_ok=True)
+            cleanup_empty_dirs(winner_src.parent, config.photos_dir)
 
         _evict_thumb_cache([record_id, winner.id])
         logger.info(
-            "Swapped duplicate pair: promoted %d -> %s, quarantined %d -> %s",
+            "Swapped duplicate pair: promoted %d -> %s and purged replaced winner %d",
             record_id,
             loser_dest,
             winner.id,
-            winner_quarantine,
         )
         return {
             "swapped": True,
+            "purged_old_winner": True,
             "new_winner_id": record_id,
             "new_winner_path": str(loser_dest),
-            "new_loser_id": winner.id,
-            "new_loser_path": str(winner_quarantine),
-            "pair": {
-                "loser": _serialize_media_summary(new_loser),
-                "winner": _serialize_media_summary(new_winner),
-                "hamming_distance": hamming,
-            },
+            "purged_winner_id": winner.id,
         }
 
     # SPA history-mode catch-all (must be registered LAST after all /api, /auth, and /oauth routes)

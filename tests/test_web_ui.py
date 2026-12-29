@@ -381,7 +381,7 @@ def test_web_ui_dupes_keep_both_and_swap_winner(app_config: AppConfig, tmp_path:
             )
         )
 
-        # Pair 2: will test Swap Winner
+        # Pair 2: will test Swap Winner (promotes lose2 and permanently purges win2)
         win2 = app_config.photos_dir / "2024" / "07" / "2024-07-04_10-00-00_FIREWORKS.jpg"
         win2.parent.mkdir(parents=True, exist_ok=True)
         lose2 = app_config.dupes_review_dir / "bob_b2_FIREWORKS_ALT.jpg"
@@ -433,6 +433,58 @@ def test_web_ui_dupes_keep_both_and_swap_winner(app_config: AppConfig, tmp_path:
             )
         )
 
+        # Pair 3: will test Purge Both
+        win3 = app_config.photos_dir / "2024" / "08" / "2024-08-10_09-00-00_BEACH.jpg"
+        win3.parent.mkdir(parents=True, exist_ok=True)
+        lose3 = app_config.dupes_review_dir / "bob_b2_BEACH_ALT.jpg"
+        save_image(win3, width=1200, height=900, seed=203)
+        save_image(lose3, width=800, height=600, seed=203)
+
+        win3_id = db.insert_media(
+            MediaRecord(
+                raw_sha256="pb_win_raw",
+                final_sha256="pb_win_fin",
+                phash="c" * 16,
+                width=1200,
+                height=900,
+                file_size=310_000,
+                is_edited=False,
+                has_gps=False,
+                has_description=False,
+                original_filename="BEACH.jpg",
+                dest_path=str(win3),
+                capture_date="2024-08-10T13:00:00+00:00",
+                capture_epoch=1723294800,
+                source_account="alice",
+                export_batch_id="b1",
+                processed_at="2026-01-03T00:00:00+00:00",
+                status="active",
+            )
+        )
+        lose3_id = db.insert_media(
+            MediaRecord(
+                raw_sha256="pb_lose_raw",
+                final_sha256="pb_lose_fin",
+                phash="c" * 16,
+                width=800,
+                height=600,
+                file_size=150_000,
+                is_edited=False,
+                has_gps=False,
+                has_description=False,
+                original_filename="BEACH_ALT.jpg",
+                dest_path=str(lose3),
+                capture_date="2024-08-10T13:00:04+00:00",
+                capture_epoch=1723294804,
+                source_account="bob",
+                export_batch_id="b2",
+                processed_at="2026-01-03T01:00:00+00:00",
+                status="quarantined",
+                duplicate_of_id=win3_id,
+                hamming_distance=1,
+            )
+        )
+
     coordinator = SyncCoordinator(app_config)
     app = create_web_app(app_config, coordinator)
     client = TestClient(app)
@@ -455,50 +507,47 @@ def test_web_ui_dupes_keep_both_and_swap_winner(app_config: AppConfig, tmp_path:
         assert rec1.duplicate_of_id is None
         assert rec1.hamming_distance is None
 
-    # Only Pair 2 remains quarantined
-    assert client.get("/api/dupes").json()["total"] == 1
+    # Pairs 2 and 3 remain quarantined
+    assert client.get("/api/dupes").json()["total"] == 2
 
-    # 2. Swap Winner promotes lose2 into /photos/2024/07/ and quarantines win2 into /dupes_review/
+    # 2. Swap Winner promotes lose2 into /photos/2024/07/ and permanently purges win2
     sw_resp = client.post(f"/api/dupes/{lose2_id}/swap")
     assert sw_resp.status_code == 200
     sw_data = sw_resp.json()
     assert sw_data["swapped"] is True
+    assert sw_data["purged_old_winner"] is True
     assert sw_data["new_winner_id"] == lose2_id
-    assert sw_data["new_loser_id"] == win2_id
+    assert sw_data["purged_winner_id"] == win2_id
     promoted_path = Path(sw_data["new_winner_path"])
-    demoted_path = Path(sw_data["new_loser_path"])
     assert promoted_path.exists()
     assert promoted_path.parent == app_config.photos_dir / "2024" / "07"
-    assert demoted_path.exists()
-    assert demoted_path.parent == app_config.dupes_review_dir
     assert not win2.exists()
     assert not lose2.exists()
-    assert sw_data["pair"]["loser"]["id"] == win2_id
-    assert sw_data["pair"]["winner"]["id"] == lose2_id
+    assert client.get("/api/dupes").json()["total"] == 1
 
     with DedupeDB(app_config.db_path) as db:
         promoted_rec = db.get_by_id(lose2_id)
-        demoted_rec = db.get_by_id(win2_id)
+        purged_old_winner = db.get_by_id(win2_id)
         assert promoted_rec is not None and promoted_rec.status == "active"
         assert promoted_rec.duplicate_of_id is None
-        assert demoted_rec is not None and demoted_rec.status == "quarantined"
-        assert demoted_rec.duplicate_of_id == lose2_id
-        assert demoted_rec.hamming_distance == 2
+        assert purged_old_winner is not None and purged_old_winner.status == "purged"
+        assert purged_old_winner.duplicate_of_id == lose2_id
+        assert purged_old_winner.hamming_distance == 2
 
     # 3. Purge Both deletes BOTH the quarantined file AND the active winner, preserving both hashes
-    pb_resp = client.post(f"/api/dupes/{win2_id}/purge-both")
+    pb_resp = client.post(f"/api/dupes/{lose3_id}/purge-both")
     assert pb_resp.status_code == 200
     pb_data = pb_resp.json()
     assert pb_data["purged_both"] is True
-    assert pb_data["loser_id"] == win2_id
-    assert pb_data["winner_id"] == lose2_id
-    assert not promoted_path.exists()
-    assert not demoted_path.exists()
+    assert pb_data["loser_id"] == lose3_id
+    assert pb_data["winner_id"] == win3_id
+    assert not win3.exists()
+    assert not lose3.exists()
     assert client.get("/api/dupes").json()["total"] == 0
 
     with DedupeDB(app_config.db_path) as db:
-        r_a = db.get_by_id(win2_id)
-        r_b = db.get_by_id(lose2_id)
+        r_a = db.get_by_id(lose3_id)
+        r_b = db.get_by_id(win3_id)
         assert r_a is not None and r_a.status == "purged"
         assert r_b is not None and r_b.status == "purged"
 

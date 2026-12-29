@@ -501,11 +501,10 @@ export const api = {
 
   swapDupeWinner(id: number): Promise<{
     swapped: boolean
+    purged_old_winner: boolean
     new_winner_id: number
     new_winner_path: string
-    new_loser_id: number
-    new_loser_path: string
-    pair: DupePairItem
+    purged_winner_id: number
   }> {
     return request(`/api/dupes/${id}/swap`, {
       method: 'POST',

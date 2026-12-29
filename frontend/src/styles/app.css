@@ -217,6 +217,16 @@ body {
   display: block;
 }
 
+.dupe-account-chip {
+  max-width: 56%;
+  flex-shrink: 1;
+}
+
+.dupe-account-chip .v-chip__content {
+  overflow: hidden;
+  min-width: 0;
+}
+
 .split-action-group {
   display: inline-flex;
   align-items: stretch;
@@ -233,6 +243,21 @@ body {
   border-bottom-left-radius: 4px !important;
   min-width: 38px !important;
   padding-inline: 8px !important;
+}
+
+.lightbox-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.68rem;
+  line-height: 1;
+  padding: 2px 5px;
+  margin-left: 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  letter-spacing: 0;
 }
 
 .lightbox-card {
