@@ -92,6 +92,101 @@ class MetadataEnrichResult:
     has_description: bool = False
 
 
+@dataclass(frozen=True)
+class DetailedMediaMetadata:
+    """Rich embedded EXIF/XMP/IPTC/QuickTime metadata for Lightbox inspection."""
+
+    exif_available: bool = False
+    capture_dt_utc: Optional[datetime] = None
+    capture_date_raw: Optional[str] = None
+    timezone_offset: Optional[str] = None
+    gps: Optional[GpsCoordinates] = None
+    description: Optional[str] = None
+    rating: Optional[int] = None
+    people: tuple[str, ...] = ()
+    keywords: tuple[str, ...] = ()
+    width: Optional[int] = None
+    height: Optional[int] = None
+    file_type: Optional[str] = None
+    mime_type: Optional[str] = None
+    orientation: Optional[int] = None
+    color_space: Optional[str] = None
+    camera_make: Optional[str] = None
+    camera_model: Optional[str] = None
+    lens_model: Optional[str] = None
+    software: Optional[str] = None
+    focal_length_mm: Optional[float] = None
+    focal_length_35mm: Optional[int] = None
+    aperture: Optional[float] = None
+    exposure_time: Optional[float] = None
+    shutter_speed: Optional[str] = None
+    iso: Optional[int] = None
+    exposure_bias: Optional[float] = None
+    flash: Optional[str] = None
+    white_balance: Optional[str] = None
+    duration_seconds: Optional[float] = None
+    frame_rate: Optional[float] = None
+    video_codec: Optional[str] = None
+    audio_codec: Optional[str] = None
+    bitrate_bps: Optional[int] = None
+
+    @property
+    def is_favorited(self) -> bool:
+        return self.rating is not None and self.rating >= 5
+
+    def to_dict(self) -> dict[str, Any]:
+        gps_dict: Optional[dict[str, Any]] = None
+        if self.gps is not None:
+            lat_str = f"{self.gps.latitude:.7f}".rstrip("0").rstrip(".")
+            lon_str = f"{self.gps.longitude:.7f}".rstrip("0").rstrip(".")
+            gps_dict = {
+                "latitude": round(self.gps.latitude, 7),
+                "longitude": round(self.gps.longitude, 7),
+                "altitude": round(self.gps.altitude, 2) if self.gps.altitude is not None else None,
+                "maps_url": f"https://www.google.com/maps?q={lat_str},{lon_str}",
+            }
+        megapixels: Optional[float] = None
+        if self.width and self.height:
+            megapixels = round((self.width * self.height) / 1_000_000.0, 2)
+        return {
+            "exif_available": self.exif_available,
+            "capture_date_utc": self.capture_dt_utc.isoformat() if self.capture_dt_utc else None,
+            "capture_date_raw": self.capture_date_raw,
+            "timezone_offset": self.timezone_offset,
+            "gps": gps_dict,
+            "description": self.description,
+            "rating": self.rating,
+            "favorited": self.is_favorited,
+            "people": list(self.people),
+            "keywords": list(self.keywords),
+            "width": self.width,
+            "height": self.height,
+            "megapixels": megapixels,
+            "file_type": self.file_type,
+            "mime_type": self.mime_type,
+            "orientation": self.orientation,
+            "color_space": self.color_space,
+            "camera_make": self.camera_make,
+            "camera_model": self.camera_model,
+            "lens_model": self.lens_model,
+            "software": self.software,
+            "focal_length_mm": self.focal_length_mm,
+            "focal_length_35mm": self.focal_length_35mm,
+            "aperture": self.aperture,
+            "exposure_time": self.exposure_time,
+            "shutter_speed": self.shutter_speed,
+            "iso": self.iso,
+            "exposure_bias": self.exposure_bias,
+            "flash": self.flash,
+            "white_balance": self.white_balance,
+            "duration_seconds": self.duration_seconds,
+            "frame_rate": self.frame_rate,
+            "video_codec": self.video_codec,
+            "audio_codec": self.audio_codec,
+            "bitrate_bps": self.bitrate_bps,
+        }
+
+
 def _dedupe_names(names: Sequence[str]) -> tuple[str, ...]:
     cleaned: list[str] = []
     seen_lower: set[str] = set()
@@ -237,11 +332,125 @@ def _extract_int(tags: dict[str, Any], keys: tuple[str, ...]) -> Optional[int]:
         val = tags.get(key)
         if val is not None:
             try:
-                parsed = int(val)
+                parsed = int(float(val))
                 if parsed > 0:
                     return parsed
             except (TypeError, ValueError):
                 continue
+    return None
+
+
+def _extract_float(
+    tags: dict[str, Any],
+    keys: tuple[str, ...],
+    *,
+    allow_zero: bool = False,
+    allow_negative: bool = False,
+) -> Optional[float]:
+    for key in keys:
+        val = tags.get(key)
+        if val is not None and val != "":
+            try:
+                parsed = float(val)
+                if parsed < 0 and not allow_negative:
+                    continue
+                if parsed == 0 and not allow_zero:
+                    continue
+                return parsed
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
+def _extract_str(tags: dict[str, Any], keys: tuple[str, ...]) -> Optional[str]:
+    for key in keys:
+        val = tags.get(key)
+        if isinstance(val, str):
+            cleaned = val.strip()
+            if cleaned:
+                return cleaned
+        elif isinstance(val, (int, float)) and not isinstance(val, bool):
+            return str(val)
+    return None
+
+
+def _format_shutter_speed(seconds: Optional[float]) -> Optional[str]:
+    if seconds is None or seconds <= 0:
+        return None
+    if seconds >= 0.5:
+        formatted = f"{seconds:.1f}".rstrip("0").rstrip(".")
+        return f"{formatted} s"
+    denom = max(1, round(1.0 / seconds))
+    return f"1/{denom} s"
+
+
+def _format_color_space(tags: dict[str, Any]) -> Optional[str]:
+    profile = _extract_str(
+        tags,
+        ("ICC_Profile:ProfileDescription", "XMP-exif:ColorSpace"),
+    )
+    if profile:
+        return profile
+    raw = _first_present(tags, ("ExifIFD:ColorSpace", "EXIF:ColorSpace"))
+    if raw is not None:
+        try:
+            code = int(raw)
+            if code == 1:
+                return "sRGB"
+            if code == 2:
+                return "Adobe RGB"
+            if code == 65535:
+                return "Uncalibrated"
+        except (TypeError, ValueError):
+            if isinstance(raw, str) and raw.strip():
+                return raw.strip()
+    qt_profile = _extract_str(tags, ("QuickTime:ColorProfiles",))
+    if qt_profile and qt_profile.lower() not in {"nclx", "prof", "ricc"}:
+        return qt_profile
+    return None
+
+
+def _format_flash(raw: Any) -> Optional[str]:
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, str):
+        cleaned = raw.strip()
+        if not cleaned:
+            return None
+        try:
+            code = int(cleaned)
+        except ValueError:
+            return cleaned
+    else:
+        try:
+            code = int(raw)
+        except (TypeError, ValueError):
+            return None
+    if code & 0x20:
+        return "No flash function"
+    return "Fired" if (code & 0x01) else "Off"
+
+
+def _format_white_balance(raw: Any) -> Optional[str]:
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, str):
+        cleaned = raw.strip()
+        if not cleaned:
+            return None
+        try:
+            code = int(cleaned)
+        except ValueError:
+            return cleaned
+    else:
+        try:
+            code = int(raw)
+        except (TypeError, ValueError):
+            return None
+    if code == 0:
+        return "Auto"
+    if code == 1:
+        return "Manual"
     return None
 
 
@@ -524,24 +733,33 @@ class ExifToolWrapper:
             return self._run_oneshot(args)
         return self._run_stay_open(args)
 
-    def read_metadata(self, file_path: Path, tz: ZoneInfo) -> ExistingMetadata:
-        """Read existing capture date, GPS, description, and dimensions from a file."""
+    def _read_raw_tags(self, file_path: Path) -> Optional[dict[str, Any]]:
+        """Invoke exiftool and return the raw -G1 numeric tag dictionary, or None on error."""
         proc = self._run(["-j", "-n", "-G1", "-a", "-s", str(file_path)])
         if proc.returncode != 0 or not proc.stdout.strip():
             logger.debug("exiftool read returned code %d for %s: %s", proc.returncode, file_path, proc.stderr)
-            return ExistingMetadata()
+            return None
 
         try:
             payload = json.loads(proc.stdout)
         except json.JSONDecodeError:
-            return ExistingMetadata()
+            return None
         if not payload or not isinstance(payload[0], dict):
-            return ExistingMetadata()
+            return None
+        return payload[0]
 
-        tags: dict[str, Any] = payload[0]
-        is_video = is_video_file(file_path)
-
+    def _parse_core_tags(
+        self,
+        tags: dict[str, Any],
+        *,
+        is_video: bool,
+        tz: ZoneInfo,
+    ) -> tuple[ExistingMetadata, Optional[str], Optional[str]]:
+        """Parse core metadata fields plus raw capture date string and timezone offset."""
         capture_dt: Optional[datetime] = None
+        capture_raw: Optional[str] = None
+        tz_offset: Optional[str] = None
+
         if is_video:
             # Prefer timezone-aware Keys:CreationDate / XMP, then UTC QuickTime CreateDate
             for key, assume_utc in (
@@ -557,13 +775,19 @@ class ExifToolWrapper:
                 ("Matroska:DateTimeOriginal", True),
                 ("RIFF:DateTimeOriginal", False),
             ):
+                raw_val = tags.get(key)
                 capture_dt = _parse_exif_datetime(
-                    tags.get(key),
+                    raw_val,
                     offset_hint=None,
                     default_tz=tz,
                     assume_utc_if_naive=assume_utc,
                 )
                 if capture_dt is not None:
+                    if isinstance(raw_val, str) and raw_val.strip():
+                        capture_raw = raw_val.strip()
+                        match = EXIF_DATE_RE.match(capture_raw)
+                        if match and match.group(7):
+                            tz_offset = "+00:00" if match.group(7) == "Z" else match.group(7)
                     break
         else:
             offset_orig = _first_present(
@@ -589,13 +813,22 @@ class ExifToolWrapper:
                 "XMP:CreateDate",
                 "PNG:CreationTime",
             ):
+                raw_val = tags.get(key)
+                hint = offset_orig if key.startswith(("ExifIFD:", "EXIF:")) else None
                 capture_dt = _parse_exif_datetime(
-                    tags.get(key),
-                    offset_hint=offset_orig if key.startswith(("ExifIFD:", "EXIF:")) else None,
+                    raw_val,
+                    offset_hint=hint,
                     default_tz=tz,
                     assume_utc_if_naive=False,
                 )
                 if capture_dt is not None:
+                    if isinstance(raw_val, str) and raw_val.strip():
+                        capture_raw = raw_val.strip()
+                        match = EXIF_DATE_RE.match(capture_raw)
+                        if match and match.group(7):
+                            tz_offset = "+00:00" if match.group(7) == "Z" else match.group(7)
+                        elif isinstance(hint, str) and hint.strip():
+                            tz_offset = hint.strip()
                     break
 
         gps = _parse_gps_from_exif_dict(tags)
@@ -661,7 +894,7 @@ class ExifToolWrapper:
             ),
         )
 
-        return ExistingMetadata(
+        existing = ExistingMetadata(
             capture_dt_utc=capture_dt,
             gps=gps,
             description=description,
@@ -669,6 +902,195 @@ class ExifToolWrapper:
             people=people,
             width=width,
             height=height,
+        )
+        return existing, capture_raw, tz_offset
+
+    def read_metadata(self, file_path: Path, tz: ZoneInfo) -> ExistingMetadata:
+        """Read existing capture date, GPS, description, and dimensions from a file."""
+        tags = self._read_raw_tags(file_path)
+        if tags is None:
+            return ExistingMetadata()
+        existing, _raw, _offset = self._parse_core_tags(
+            tags,
+            is_video=is_video_file(file_path),
+            tz=tz,
+        )
+        return existing
+
+    def read_detailed_metadata(self, file_path: Path, tz: ZoneInfo) -> DetailedMediaMetadata:
+        """Read rich embedded EXIF/XMP/IPTC/QuickTime metadata for lightbox display."""
+        tags = self._read_raw_tags(file_path)
+        if tags is None:
+            return DetailedMediaMetadata(exif_available=False)
+
+        is_video = is_video_file(file_path)
+        core, capture_raw, tz_offset = self._parse_core_tags(tags, is_video=is_video, tz=tz)
+
+        keywords = _extract_string_list(
+            tags,
+            ("XMP-dc:Subject", "XMP:Subject", "IPTC:Keywords"),
+        )
+
+        camera_make = _extract_str(
+            tags,
+            ("IFD0:Make", "EXIF:Make", "Keys:Make", "QuickTime:Make", "UserData:Make"),
+        )
+        camera_model = _extract_str(
+            tags,
+            ("IFD0:Model", "EXIF:Model", "Keys:Model", "QuickTime:Model", "UserData:Model"),
+        )
+        lens_model = _extract_str(
+            tags,
+            (
+                "ExifIFD:LensModel",
+                "EXIF:LensModel",
+                "XMP-exifEX:LensModel",
+                "Composite:LensID",
+                "ExifIFD:LensInfo",
+            ),
+        )
+        software = _extract_str(
+            tags,
+            (
+                "IFD0:Software",
+                "EXIF:Software",
+                "Keys:Software",
+                "QuickTime:Software",
+                "XMP-xmp:CreatorTool",
+            ),
+        )
+
+        focal_length_mm = _extract_float(
+            tags,
+            ("ExifIFD:FocalLength", "EXIF:FocalLength", "Composite:FocalLength"),
+        )
+        if focal_length_mm is not None:
+            focal_length_mm = round(focal_length_mm, 2)
+
+        focal_length_35mm = _extract_int(
+            tags,
+            (
+                "ExifIFD:FocalLengthIn35mmFormat",
+                "EXIF:FocalLengthIn35mmFormat",
+                "Composite:FocalLength35efl",
+            ),
+        )
+
+        aperture = _extract_float(
+            tags,
+            ("ExifIFD:FNumber", "EXIF:FNumber", "Composite:Aperture"),
+        )
+        if aperture is not None:
+            aperture = round(aperture, 2)
+
+        exposure_time = _extract_float(
+            tags,
+            ("ExifIFD:ExposureTime", "EXIF:ExposureTime", "Composite:ShutterSpeed"),
+        )
+        shutter_speed = _format_shutter_speed(exposure_time)
+
+        iso = _extract_int(
+            tags,
+            ("ExifIFD:ISO", "EXIF:ISO", "ExifIFD:RecommendedExposureIndex"),
+        )
+
+        exposure_bias = _extract_float(
+            tags,
+            ("ExifIFD:ExposureCompensation", "EXIF:ExposureCompensation"),
+            allow_zero=True,
+            allow_negative=True,
+        )
+        if exposure_bias is not None:
+            exposure_bias = round(exposure_bias, 2)
+
+        flash = _format_flash(_first_present(tags, ("ExifIFD:Flash", "EXIF:Flash")))
+        white_balance = _format_white_balance(
+            _first_present(tags, ("ExifIFD:WhiteBalance", "EXIF:WhiteBalance"))
+        )
+
+        duration_seconds: Optional[float] = None
+        frame_rate: Optional[float] = None
+        video_codec: Optional[str] = None
+        audio_codec: Optional[str] = None
+        bitrate_bps: Optional[int] = None
+        if is_video:
+            duration_seconds = _extract_float(
+                tags,
+                (
+                    "QuickTime:Duration",
+                    "Track1:TrackDuration",
+                    "Composite:Duration",
+                    "Matroska:Duration",
+                    "RIFF:Duration",
+                ),
+            )
+            if duration_seconds is not None:
+                duration_seconds = round(duration_seconds, 2)
+            frame_rate = _extract_float(
+                tags,
+                (
+                    "Track1:VideoFrameRate",
+                    "QuickTime:VideoFrameRate",
+                    "Matroska:VideoFrameRate",
+                    "RIFF:VideoFrameRate",
+                ),
+            )
+            if frame_rate is not None:
+                frame_rate = round(frame_rate, 2)
+            video_codec = _extract_str(
+                tags,
+                (
+                    "Track1:CompressorName",
+                    "Track1:CompressorID",
+                    "Matroska:VideoCodecID",
+                    "RIFF:VideoCodec",
+                ),
+            )
+            audio_codec = _extract_str(
+                tags,
+                (
+                    "Track2:AudioFormat",
+                    "Track1:AudioFormat",
+                    "QuickTime:AudioFormat",
+                    "Matroska:AudioCodecID",
+                ),
+            )
+            bitrate_bps = _extract_int(tags, ("Composite:AvgBitrate", "QuickTime:AvgBitrate"))
+
+        return DetailedMediaMetadata(
+            exif_available=True,
+            capture_dt_utc=core.capture_dt_utc,
+            capture_date_raw=capture_raw,
+            timezone_offset=tz_offset,
+            gps=core.gps,
+            description=core.description,
+            rating=core.rating,
+            people=core.people,
+            keywords=keywords,
+            width=core.width,
+            height=core.height,
+            file_type=_extract_str(tags, ("File:FileType", "File:FileTypeExtension")),
+            mime_type=_extract_str(tags, ("File:MIMEType",)),
+            orientation=_extract_int(tags, ("IFD0:Orientation", "EXIF:Orientation")),
+            color_space=_format_color_space(tags),
+            camera_make=camera_make,
+            camera_model=camera_model,
+            lens_model=lens_model,
+            software=software,
+            focal_length_mm=focal_length_mm,
+            focal_length_35mm=focal_length_35mm,
+            aperture=aperture,
+            exposure_time=exposure_time,
+            shutter_speed=shutter_speed,
+            iso=iso,
+            exposure_bias=exposure_bias,
+            flash=flash,
+            white_balance=white_balance,
+            duration_seconds=duration_seconds,
+            frame_rate=frame_rate,
+            video_codec=video_codec,
+            audio_codec=audio_codec,
+            bitrate_bps=bitrate_bps,
         )
 
     def build_write_args(

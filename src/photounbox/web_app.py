@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from io import BytesIO
 import logging
@@ -307,7 +308,29 @@ def create_web_app(
     oauth_manager: Optional[GoogleOAuthManager] = None,
 ) -> FastAPI:
     """Create the FastAPI application backing the homelab Web UI."""
-    app = FastAPI(title="PhotoUnbox", version=__version__)
+    web_exiftool_lock = threading.Lock()
+    web_exiftool_ref: list[Optional[ExifToolWrapper]] = [None]
+
+    def _get_exiftool() -> ExifToolWrapper:
+        if coordinator._exiftool is not None:
+            return coordinator._exiftool
+        with web_exiftool_lock:
+            if web_exiftool_ref[0] is None:
+                web_exiftool_ref[0] = ExifToolWrapper(stay_open=True)
+            return web_exiftool_ref[0]
+
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI):
+        try:
+            yield
+        finally:
+            with web_exiftool_lock:
+                wrapper = web_exiftool_ref[0]
+                web_exiftool_ref[0] = None
+            if wrapper is not None:
+                wrapper.close()
+
+    app = FastAPI(title="PhotoUnbox", version=__version__, lifespan=_lifespan)
     oauth = oauth_manager or GoogleOAuthManager(config)
     sessions = SessionManager.from_config(config) if config.auth_enabled else None
     cookie_secure = config.base_url.lower().startswith("https://")
@@ -986,6 +1009,10 @@ def create_web_app(
     media_path_cache_lock = threading.Lock()
     MAX_PATH_CACHE_ENTRIES = 4096
 
+    media_metadata_cache: OrderedDict[int, tuple[int, int, dict[str, Any]]] = OrderedDict()
+    media_metadata_cache_lock = threading.Lock()
+    MAX_METADATA_CACHE_ENTRIES = 256
+
     def _cache_media_path(record_id: Optional[int], dest_path: str) -> None:
         if record_id is None:
             return
@@ -1023,6 +1050,9 @@ def create_web_app(
     def _evict_thumb_cache(record_ids: Iterable[int]) -> None:
         ids = list(record_ids)
         _evict_media_path(ids)
+        with media_metadata_cache_lock:
+            for rec_id in ids:
+                media_metadata_cache.pop(rec_id, None)
         if not thumb_cache_dir.is_dir():
             return
         for rec_id in ids:
@@ -1243,6 +1273,140 @@ def create_web_app(
             headers=headers,
         )
 
+    @app.get("/api/media/metadata/{record_id}")
+    def media_metadata(record_id: int) -> dict[str, Any]:
+        """Return PhotoUnbox DB details plus rich embedded EXIF/XMP/IPTC/QuickTime metadata."""
+        with DedupeDB(config.db_path) as db:
+            rec = db.get_by_id(record_id)
+            if rec is None:
+                raise HTTPException(status_code=404, detail="Media record not found")
+            companions = db.find_live_photo_companions([rec]) if rec.status == "active" else {}
+
+        file_path = Path(rec.dest_path)
+        if not (
+            _is_within(file_path, config.photos_dir)
+            or _is_within(file_path, config.dupes_review_dir)
+        ):
+            raise HTTPException(status_code=403, detail="Media path outside allowed directories")
+        if not file_path.is_file():
+            raise HTTPException(status_code=404, detail="Media file not found on disk")
+
+        try:
+            file_stat = file_path.stat()
+            mtime_ns = file_stat.st_mtime_ns
+            actual_size = file_stat.st_size
+        except OSError as exc:
+            raise HTTPException(status_code=404, detail="Media file not found on disk") from exc
+
+        exif_dict: Optional[dict[str, Any]] = None
+        with media_metadata_cache_lock:
+            cached = media_metadata_cache.get(record_id)
+            if cached is not None and cached[0] == mtime_ns and cached[1] == actual_size:
+                media_metadata_cache.move_to_end(record_id)
+                exif_dict = dict(cached[2])
+
+        if exif_dict is None:
+            try:
+                detailed = _get_exiftool().read_detailed_metadata(file_path, config.get_zoneinfo())
+                exif_dict = detailed.to_dict()
+            except ExifToolError as exc:
+                logger.warning("Could not read detailed EXIF for record %d (%s): %s", record_id, file_path.name, exc)
+                exif_dict = {
+                    "exif_available": False,
+                    "capture_date_utc": None,
+                    "capture_date_raw": None,
+                    "timezone_offset": None,
+                    "gps": None,
+                    "description": None,
+                    "rating": None,
+                    "favorited": False,
+                    "people": [],
+                    "keywords": [],
+                    "width": rec.width,
+                    "height": rec.height,
+                    "megapixels": (
+                        round((rec.width * rec.height) / 1_000_000.0, 2)
+                        if rec.width and rec.height
+                        else None
+                    ),
+                    "file_type": file_path.suffix.lstrip(".").upper() or None,
+                    "mime_type": mimetypes.guess_type(file_path.name)[0],
+                    "orientation": None,
+                    "color_space": None,
+                    "camera_make": None,
+                    "camera_model": None,
+                    "lens_model": None,
+                    "software": None,
+                    "focal_length_mm": None,
+                    "focal_length_35mm": None,
+                    "aperture": None,
+                    "exposure_time": None,
+                    "shutter_speed": None,
+                    "iso": None,
+                    "exposure_bias": None,
+                    "flash": None,
+                    "white_balance": None,
+                    "duration_seconds": None,
+                    "frame_rate": None,
+                    "video_codec": None,
+                    "audio_codec": None,
+                    "bitrate_bps": None,
+                }
+            else:
+                with media_metadata_cache_lock:
+                    media_metadata_cache[record_id] = (mtime_ns, actual_size, dict(exif_dict))
+                    media_metadata_cache.move_to_end(record_id)
+                    while len(media_metadata_cache) > MAX_METADATA_CACHE_ENTRIES:
+                        media_metadata_cache.popitem(last=False)
+
+        is_video = file_path.suffix.lower() in VIDEO_EXTENSIONS
+        live_video = companions.get(rec.id, [None])[0] if rec.id is not None else None
+        width = rec.width or exif_dict.get("width")
+        height = rec.height or exif_dict.get("height")
+        if exif_dict.get("megapixels") is None and width and height:
+            exif_dict["megapixels"] = round((int(width) * int(height)) / 1_000_000.0, 2)
+
+        return {
+            "record": {
+                "id": rec.id,
+                "original_filename": rec.original_filename,
+                "filename": file_path.name,
+                "dest_path": rec.dest_path,
+                "media_type": "video" if is_video else "image",
+                "status": rec.status,
+                "file_size": actual_size,
+                "width": width,
+                "height": height,
+                "has_gps": bool(rec.has_gps or exif_dict.get("gps") is not None),
+                "has_description": bool(rec.has_description or exif_dict.get("description")),
+                "capture_date": rec.capture_date,
+                "capture_epoch": rec.capture_epoch,
+                "source_account": rec.source_account,
+                "export_batch_id": rec.export_batch_id,
+                "processed_at": rec.processed_at,
+                "is_edited": rec.is_edited,
+                "edit_rank": rec.edit_rank,
+                "base_stem": rec.base_stem,
+                "match_reason": rec.match_reason,
+                "raw_sha256": rec.raw_sha256,
+                "final_sha256": rec.final_sha256,
+                "phash": rec.phash,
+                "file_url": f"/api/media/file/{rec.id}" if rec.id is not None else None,
+                "live_video": (
+                    {
+                        "id": live_video.id,
+                        "filename": Path(live_video.dest_path).name,
+                        "dest_path": live_video.dest_path,
+                        "file_size": live_video.file_size,
+                        "file_url": f"/api/media/file/{live_video.id}",
+                    }
+                    if live_video is not None and live_video.id is not None
+                    else None
+                ),
+            },
+            "exif": exif_dict,
+        }
+
     @app.get("/api/media/maps/{record_id}")
     def media_google_maps(record_id: int) -> RedirectResponse:
         """Read embedded GPS coordinates from a media file and redirect to Google Maps."""
@@ -1261,8 +1425,7 @@ def create_web_app(
             raise HTTPException(status_code=404, detail="Media file not found on disk")
 
         try:
-            exiftool = coordinator._exiftool or ExifToolWrapper(stay_open=False)
-            meta = exiftool.read_metadata(file_path, config.get_zoneinfo())
+            meta = _get_exiftool().read_metadata(file_path, config.get_zoneinfo())
         except ExifToolError as exc:
             raise HTTPException(
                 status_code=500, detail=f"Could not read GPS metadata: {exc}"

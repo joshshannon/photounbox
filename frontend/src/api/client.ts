@@ -419,6 +419,92 @@ export interface LibraryPurgeResponse {
   purged_live_videos_count: number
 }
 
+export interface MediaGpsCoordinates {
+  latitude: number
+  longitude: number
+  altitude: number | null
+  maps_url: string
+}
+
+export interface MediaLiveVideoInfo {
+  id: number
+  filename: string
+  dest_path: string
+  file_size: number
+  file_url: string
+}
+
+export interface MediaMetadataRecord {
+  id: number
+  original_filename: string
+  filename: string
+  dest_path: string
+  media_type: 'image' | 'video'
+  status: string
+  file_size: number
+  width: number | null
+  height: number | null
+  has_gps: boolean
+  has_description: boolean
+  capture_date: string | null
+  capture_epoch: number | null
+  source_account: string
+  export_batch_id: string
+  processed_at: string
+  is_edited: boolean
+  edit_rank: number
+  base_stem: string | null
+  match_reason: string | null
+  raw_sha256: string
+  final_sha256: string | null
+  phash: string | null
+  file_url: string | null
+  live_video: MediaLiveVideoInfo | null
+}
+
+export interface MediaExifDetails {
+  exif_available: boolean
+  capture_date_utc: string | null
+  capture_date_raw: string | null
+  timezone_offset: string | null
+  gps: MediaGpsCoordinates | null
+  description: string | null
+  rating: number | null
+  favorited: boolean
+  people: string[]
+  keywords: string[]
+  width: number | null
+  height: number | null
+  megapixels: number | null
+  file_type: string | null
+  mime_type: string | null
+  orientation: number | null
+  color_space: string | null
+  camera_make: string | null
+  camera_model: string | null
+  lens_model: string | null
+  software: string | null
+  focal_length_mm: number | null
+  focal_length_35mm: number | null
+  aperture: number | null
+  exposure_time: number | null
+  shutter_speed: string | null
+  iso: number | null
+  exposure_bias: number | null
+  flash: string | null
+  white_balance: string | null
+  duration_seconds: number | null
+  frame_rate: number | null
+  video_codec: string | null
+  audio_codec: string | null
+  bitrate_bps: number | null
+}
+
+export interface MediaMetadataResponse {
+  record: MediaMetadataRecord
+  exif: MediaExifDetails
+}
+
 let unauthorizedHandler: (() => void) | null = null
 
 export function setUnauthorizedHandler(handler: (() => void) | null): void {
@@ -689,6 +775,10 @@ export const api = {
         include_live_videos: includeLiveVideos,
       }),
     })
+  },
+
+  getMediaMetadata(recordId: number): Promise<MediaMetadataResponse> {
+    return request<MediaMetadataResponse>(`/api/media/metadata/${recordId}`)
   },
 }
 

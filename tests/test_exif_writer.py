@@ -474,3 +474,78 @@ def test_rescue_metadata_copies_favorite_and_people_tags(tmp_path: Path) -> None
         rescued = exif.read_metadata(winner, tz)
         assert rescued.is_favorited is True
         assert rescued.people == ("Alice", "Bob")
+
+
+def test_read_detailed_metadata_extracts_camera_exposure_gps_and_rich_tags(tmp_path: Path) -> None:
+    """Verify read_detailed_metadata parses camera, lens, exposure, GPS, caption, favorite, and people."""
+    img = save_image(tmp_path / "portrait.jpg", width=800, height=600, seed=42)
+    subprocess.run(
+        [
+            "exiftool",
+            "-m",
+            "-overwrite_original",
+            "-EXIF:Make=Apple",
+            "-EXIF:Model=iPhone 15 Pro",
+            "-EXIF:LensModel=iPhone 15 Pro back triple camera 6.765mm f/1.78",
+            "-EXIF:Software=18.2",
+            "-EXIF:FNumber=1.8",
+            "-EXIF:ExposureTime=0.004",
+            "-EXIF:ISO=100",
+            "-EXIF:FocalLength=6.8",
+            "-EXIF:FocalLengthIn35mmFormat=24",
+            "-EXIF:ExposureCompensation=0.5",
+            "-EXIF:Flash#=16",
+            "-EXIF:WhiteBalance#=0",
+            "-EXIF:ColorSpace#=1",
+            "-EXIF:DateTimeOriginal=2025:07:14 15:22:10",
+            "-EXIF:OffsetTimeOriginal=-04:00",
+            "-EXIF:GPSLatitude=37.7749",
+            "-EXIF:GPSLatitudeRef=N",
+            "-EXIF:GPSLongitude=122.4194",
+            "-EXIF:GPSLongitudeRef=W",
+            "-EXIF:GPSAltitude=18.5",
+            "-EXIF:GPSAltitudeRef=0",
+            "-EXIF:ImageDescription=Coastal ridge sunset",
+            "-XMP:Rating=5",
+            "-XMP-iptcExt:PersonInImage+=Alice Example",
+            "-XMP-dc:Subject+=Alice Example",
+            "-XMP-dc:Subject+=Hiking",
+            str(img),
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+    with ExifToolWrapper() as exif:
+        detailed = exif.read_detailed_metadata(img, ZoneInfo("America/New_York"))
+        data = detailed.to_dict()
+
+    assert data["exif_available"] is True
+    assert data["camera_make"] == "Apple"
+    assert data["camera_model"] == "iPhone 15 Pro"
+    assert "6.765mm" in (data["lens_model"] or "")
+    assert data["software"] == "18.2"
+    assert data["aperture"] == 1.8
+    assert data["shutter_speed"] == "1/250 s"
+    assert data["iso"] == 100
+    assert data["focal_length_mm"] == 6.8
+    assert data["focal_length_35mm"] == 24
+    assert data["exposure_bias"] == 0.5
+    assert data["flash"] == "Off"
+    assert data["white_balance"] == "Auto"
+    assert data["color_space"] == "sRGB"
+    assert data["timezone_offset"] == "-04:00"
+    assert data["description"] == "Coastal ridge sunset"
+    assert data["favorited"] is True
+    assert data["rating"] == 5
+    assert data["people"] == ["Alice Example"]
+    assert data["keywords"] == ["Alice Example", "Hiking"]
+    assert data["file_type"] == "JPEG"
+    assert data["mime_type"] == "image/jpeg"
+    assert data["width"] == 800
+    assert data["height"] == 600
+    assert data["megapixels"] == 0.48
+    assert data["gps"] is not None
+    assert abs(data["gps"]["latitude"] - 37.7749) < 0.001
+    assert abs(data["gps"]["longitude"] - (-122.4194)) < 0.001
+    assert data["gps"]["maps_url"].startswith("https://www.google.com/maps?q=37.7749")

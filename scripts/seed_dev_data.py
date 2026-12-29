@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import shutil
+import subprocess
 
 from PIL import Image, ImageDraw
 import pillow_heif
@@ -249,6 +250,18 @@ def _save_photo(path: Path, width: int, height: int, *, variant: str, quality: i
     return path.read_bytes()
 
 
+def _embed_demo_exif(path: Path, tag_args: list[str]) -> bytes:
+    """Best-effort embed realistic EXIF/XMP/IPTC tags into a seeded demo photo when exiftool exists."""
+    exiftool_bin = shutil.which("exiftool")
+    if exiftool_bin and tag_args:
+        subprocess.run(
+            [exiftool_bin, "-m", "-overwrite_original", *tag_args, str(path)],
+            check=False,
+            capture_output=True,
+        )
+    return path.read_bytes()
+
+
 def seed_dev_environment(
     *,
     data_dir: Path,
@@ -353,7 +366,41 @@ def seed_dev_environment(
         dt1 = datetime(2025, 7, 14, 19, 22, 10, tzinfo=timezone.utc)
         w1_path = photos_dir / "2025" / "07" / "2025-07-14_15-22-10_IMG_4821.HEIC"
         l1_path = dupes_dir / "bob_takeout-20260715T080000Z_IMG_4821_shared.jpg"
-        w1_bytes = _save_photo(w1_path, 1600, 1000, variant="sunset", quality=92)
+        _save_photo(w1_path, 1600, 1000, variant="sunset", quality=92)
+        w1_bytes = _embed_demo_exif(
+            w1_path,
+            [
+                "-EXIF:Make=Apple",
+                "-EXIF:Model=iPhone 15 Pro",
+                "-EXIF:LensModel=iPhone 15 Pro back triple camera 6.765mm f/1.78",
+                "-EXIF:Software=18.2",
+                "-EXIF:FNumber=1.8",
+                "-EXIF:ExposureTime=0.004",
+                "-EXIF:ISO=100",
+                "-EXIF:FocalLength=6.8",
+                "-EXIF:FocalLengthIn35mmFormat=24",
+                "-EXIF:ExposureCompensation=0.3",
+                "-EXIF:Flash#=16",
+                "-EXIF:WhiteBalance#=0",
+                "-EXIF:ColorSpace#=1",
+                "-EXIF:DateTimeOriginal=2025:07:14 15:22:10",
+                "-EXIF:OffsetTimeOriginal=-04:00",
+                "-EXIF:GPSLatitude=37.7749",
+                "-EXIF:GPSLatitudeRef=N",
+                "-EXIF:GPSLongitude=122.4194",
+                "-EXIF:GPSLongitudeRef=W",
+                "-EXIF:GPSAltitude=18.5",
+                "-EXIF:GPSAltitudeRef=0",
+                "-EXIF:ImageDescription=Golden hour over the coastal ridge after our summer hike.",
+                "-XMP:Description=Golden hour over the coastal ridge after our summer hike.",
+                "-XMP:Rating=5",
+                "-XMP-iptcExt:PersonInImage+=Alice Example",
+                "-XMP-iptcExt:PersonInImage+=Bob Example",
+                "-XMP-dc:Subject+=Alice Example",
+                "-XMP-dc:Subject+=Bob Example",
+                "-XMP-dc:Subject+=Summer Trip",
+            ],
+        )
         l1_bytes = _save_photo(l1_path, 800, 500, variant="sunset", quality=68)
 
         w1_id = db.insert_media(
@@ -404,7 +451,25 @@ def seed_dev_environment(
         dt2 = datetime(2025, 8, 3, 15, 40, 0, tzinfo=timezone.utc)
         w2_path = photos_dir / "2025" / "08" / "2025-08-03_11-40-00_PXL_20250803_154000.jpg"
         l2_path = dupes_dir / "alice_takeout-20260805T030000Z_PXL_20250803_compressed.jpg"
-        w2_bytes = _save_photo(w2_path, 1920, 1200, variant="alpine", quality=94)
+        _save_photo(w2_path, 1920, 1200, variant="alpine", quality=94)
+        w2_bytes = _embed_demo_exif(
+            w2_path,
+            [
+                "-EXIF:Make=Google",
+                "-EXIF:Model=Pixel 9 Pro",
+                "-EXIF:FNumber=1.7",
+                "-EXIF:ExposureTime=0.001",
+                "-EXIF:ISO=50",
+                "-EXIF:FocalLength=6.9",
+                "-EXIF:FocalLengthIn35mmFormat=24",
+                "-EXIF:DateTimeOriginal=2025:08:03 11:40:00",
+                "-EXIF:OffsetTimeOriginal=-04:00",
+                "-EXIF:GPSLatitude=47.6062",
+                "-EXIF:GPSLatitudeRef=N",
+                "-EXIF:GPSLongitude=122.3321",
+                "-EXIF:GPSLongitudeRef=W",
+            ],
+        )
         l2_bytes = _save_photo(l2_path, 960, 600, variant="alpine", quality=62)
 
         w2_id = db.insert_media(

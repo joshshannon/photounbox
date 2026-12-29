@@ -257,3 +257,135 @@ def test_purged_library_photo_and_live_video_never_return_on_sync_or_restore(
     restored_files = [p.name for p in app_config.photos_dir.rglob("*") if p.is_file()]
     assert len(restored_files) == 1
     assert restored_files[0].endswith("_IMG_KEEP.jpg")
+
+
+def test_media_metadata_endpoint_returns_exif_db_record_live_video_and_cache_invalidation(
+    app_config: AppConfig,
+) -> None:
+    """Verify GET /api/media/metadata/{id} returns embedded EXIF/XMP, DB metadata, Live Photo companion, and invalidates on edit."""
+    import subprocess
+
+    coordinator = SyncCoordinator(app_config)
+    app = create_web_app(app_config, coordinator)
+    client = TestClient(app)
+
+    dt = datetime(2025, 7, 14, 19, 22, 10, tzinfo=timezone.utc)
+    photo_path = app_config.photos_dir / "2025" / "07" / "2025-07-14_15-22-10_IMG_4821.jpg"
+    save_image(photo_path, width=800, height=600, seed=303)
+    subprocess.run(
+        [
+            "exiftool",
+            "-m",
+            "-overwrite_original",
+            "-EXIF:Make=Google",
+            "-EXIF:Model=Pixel 9 Pro",
+            "-EXIF:FNumber=1.7",
+            "-EXIF:ExposureTime=0.002",
+            "-EXIF:ISO=64",
+            "-EXIF:GPSLatitude=40.7128",
+            "-EXIF:GPSLatitudeRef=N",
+            "-EXIF:GPSLongitude=74.006",
+            "-EXIF:GPSLongitudeRef=W",
+            "-EXIF:ImageDescription=Afternoon stroll",
+            "-XMP:Rating=5",
+            "-XMP-iptcExt:PersonInImage+=Alice Example",
+            "-XMP-dc:Subject+=Alice Example",
+            "-XMP-dc:Subject+=City",
+            str(photo_path),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    photo_bytes = photo_path.read_bytes()
+
+    live_path = app_config.photos_dir / "2025" / "07" / "2025-07-14_15-22-10_IMG_4821.MOV"
+    make_minimal_video(live_path, unique_tag=b"meta_live_mov")
+    live_bytes = live_path.read_bytes()
+
+    with DedupeDB(app_config.db_path) as db:
+        photo_id = db.insert_media(
+            MediaRecord(
+                raw_sha256=hashlib.sha256(photo_bytes).hexdigest(),
+                final_sha256=hashlib.sha256(photo_bytes).hexdigest(),
+                phash="a1b2c3d4e5f60718",
+                width=800,
+                height=600,
+                file_size=len(photo_bytes),
+                is_edited=False,
+                has_gps=True,
+                has_description=True,
+                original_filename="IMG_4821.jpg",
+                dest_path=str(photo_path),
+                capture_date=dt.isoformat(),
+                capture_epoch=int(dt.timestamp()),
+                source_account="alice",
+                export_batch_id="takeout-20260715T080000Z",
+                processed_at=dt.isoformat(),
+                status="active",
+            )
+        )
+        live_id = db.insert_media(
+            MediaRecord(
+                raw_sha256=hashlib.sha256(live_bytes).hexdigest(),
+                final_sha256=hashlib.sha256(live_bytes).hexdigest(),
+                phash=None,
+                width=320,
+                height=180,
+                file_size=len(live_bytes),
+                is_edited=False,
+                has_gps=False,
+                has_description=False,
+                original_filename="IMG_4821.MOV",
+                dest_path=str(live_path),
+                capture_date=dt.isoformat(),
+                capture_epoch=int(dt.timestamp()),
+                source_account="alice",
+                export_batch_id="takeout-20260715T080000Z",
+                processed_at=dt.isoformat(),
+                status="active",
+            )
+        )
+
+    resp = client.get(f"/api/media/metadata/{photo_id}")
+    assert resp.status_code == 200
+    payload = resp.json()
+
+    assert payload["record"]["id"] == photo_id
+    assert payload["record"]["source_account"] == "alice"
+    assert payload["record"]["export_batch_id"] == "takeout-20260715T080000Z"
+    assert payload["record"]["phash"] == "a1b2c3d4e5f60718"
+    assert payload["record"]["live_video"]["id"] == live_id
+    assert payload["record"]["live_video"]["filename"] == live_path.name
+
+    exif = payload["exif"]
+    assert exif["exif_available"] is True
+    assert exif["camera_make"] == "Google"
+    assert exif["camera_model"] == "Pixel 9 Pro"
+    assert exif["aperture"] == 1.7
+    assert exif["shutter_speed"] == "1/500 s"
+    assert exif["iso"] == 64
+    assert exif["description"] == "Afternoon stroll"
+    assert exif["favorited"] is True
+    assert exif["people"] == ["Alice Example"]
+    assert exif["keywords"] == ["Alice Example", "City"]
+    assert exif["gps"] is not None
+    assert abs(exif["gps"]["latitude"] - 40.7128) < 0.001
+
+    # Modifying the file on disk (changing size/mtime) invalidates the metadata cache cleanly
+    subprocess.run(
+        [
+            "exiftool",
+            "-m",
+            "-overwrite_original",
+            "-XMP-iptcExt:PersonInImage+=Bob Example",
+            str(photo_path),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    resp2 = client.get(f"/api/media/metadata/{photo_id}")
+    assert resp2.status_code == 200
+    assert resp2.json()["exif"]["people"] == ["Alice Example", "Bob Example"]
+
+    # Missing record returns 404
+    assert client.get("/api/media/metadata/999999").status_code == 404

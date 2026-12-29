@@ -428,10 +428,10 @@
       <v-card v-if="activeLightboxItem" color="#0b0d12" class="d-flex flex-column lightbox-card">
         <!-- Lightbox Top Bar -->
         <div
-          class="d-flex flex-wrap align-center justify-space-between ga-2 px-3 px-sm-5 py-3 border-b"
+          class="d-flex align-center justify-space-between ga-2 px-3 px-sm-5 py-2 py-sm-3 border-b"
           style="border-color: rgba(255, 255, 255, 0.12) !important"
         >
-          <div class="d-flex align-center ga-2 min-w-0">
+          <div class="d-flex align-center ga-2 min-w-0 flex-grow-1">
             <span
               class="text-subtitle-2 font-weight-bold text-white text-truncate"
               data-testid="library-lightbox-filename"
@@ -444,44 +444,83 @@
             </v-chip>
           </div>
 
-          <div class="d-flex flex-wrap align-center ga-1 ga-sm-2">
+          <div class="d-flex align-center flex-shrink-0 ga-1 ga-sm-2">
             <v-btn
               v-if="activeLightboxItem.live_video_url"
               size="small"
+              :density="xs ? 'comfortable' : 'default'"
               :variant="showingLiveVideo ? 'flat' : 'tonal'"
               color="primary"
-              :prepend-icon="showingLiveVideo ? 'mdi-image-outline' : 'mdi-motion-play-outline'"
+              :icon="xs"
+              :prepend-icon="xs ? undefined : (showingLiveVideo ? 'mdi-image-outline' : 'mdi-motion-play-outline')"
+              :aria-label="showingLiveVideo ? 'Show Photo' : 'Play Live'"
               data-testid="lightbox-live-toggle-btn"
               @click="showingLiveVideo = !showingLiveVideo"
             >
-              {{ showingLiveVideo ? 'Show Photo' : 'Play Live' }}
+              <v-icon
+                v-if="xs"
+                :icon="showingLiveVideo ? 'mdi-image-outline' : 'mdi-motion-play-outline'"
+                size="18"
+              />
+              <template v-else>{{ showingLiveVideo ? 'Show Photo' : 'Play Live' }}</template>
+            </v-btn>
+            <v-btn
+              size="small"
+              :density="xs ? 'comfortable' : 'default'"
+              :variant="infoDrawerOpen ? 'flat' : 'tonal'"
+              :color="infoDrawerOpen ? 'primary' : 'white'"
+              :icon="xs"
+              :prepend-icon="xs ? undefined : (infoDrawerOpen ? 'mdi-information' : 'mdi-information-outline')"
+              :aria-label="infoDrawerOpen ? 'Hide info and EXIF' : 'Show info and EXIF'"
+              :aria-pressed="infoDrawerOpen"
+              data-testid="lightbox-info-btn"
+              @click="toggleInfoDrawer"
+            >
+              <v-icon
+                v-if="xs"
+                :icon="infoDrawerOpen ? 'mdi-information' : 'mdi-information-outline'"
+                size="18"
+              />
+              <template v-else>Info</template>
+              <v-tooltip v-if="!xs" activator="parent" location="bottom">
+                Info &amp; EXIF (I)
+              </v-tooltip>
             </v-btn>
             <v-btn
               v-if="activeLightboxItem.file_url"
               size="small"
+              :density="xs ? 'comfortable' : 'default'"
               variant="tonal"
               color="secondary"
-              prepend-icon="mdi-download-outline"
+              :icon="xs"
+              :prepend-icon="xs ? undefined : 'mdi-download-outline'"
+              aria-label="Download original file"
               :href="`${activeLightboxItem.file_url}?download=true`"
               data-testid="lightbox-download-btn"
             >
-              Download
+              <v-icon v-if="xs" icon="mdi-download-outline" size="18" />
+              <template v-else>Download</template>
             </v-btn>
             <v-btn
               size="small"
+              :density="xs ? 'comfortable' : 'default'"
               variant="tonal"
               color="error"
-              prepend-icon="mdi-delete-forever-outline"
+              :icon="xs"
+              :prepend-icon="xs ? undefined : 'mdi-delete-forever-outline'"
+              aria-label="Purge file"
               data-testid="lightbox-purge-btn"
               @click="openPurgeDialog([activeLightboxItem.id])"
             >
-              Purge
+              <v-icon v-if="xs" icon="mdi-delete-forever-outline" size="18" />
+              <template v-else>Purge</template>
             </v-btn>
             <v-btn
               icon="mdi-close"
               variant="text"
               color="white"
               size="small"
+              :density="xs ? 'comfortable' : 'default'"
               aria-label="Close lightbox"
               data-testid="library-lightbox-close-btn"
               @click="lightboxOpen = false"
@@ -489,116 +528,141 @@
           </div>
         </div>
 
-        <!-- Lightbox Main Stage -->
-        <div
-          class="flex-grow-1 position-relative d-flex align-center justify-center pa-3 pa-sm-6 overflow-hidden lightbox-stage"
-          data-testid="library-lightbox-stage"
-          @touchstart.passive="onLightboxTouchStart"
-          @touchmove.passive="onLightboxTouchMove"
-          @touchend="onLightboxTouchEnd"
-          @touchcancel="onLightboxTouchCancel"
-        >
-          <v-btn
-            v-if="!xs && (lightboxIndex > 0 || windowStartOffset > 0)"
-            icon="mdi-chevron-left"
-            variant="text"
-            color="white"
-            size="large"
-            class="position-absolute lightbox-nav-btn lightbox-nav-left"
-            aria-label="Previous photo"
-            data-testid="library-lightbox-prev-btn"
-            @click="stepLightbox(-1)"
-          />
-
-          <video
-            v-if="activeLightboxItem.media_type === 'video' && activeLightboxItem.file_url"
-            :key="`vid-${activeLightboxItem.id}`"
-            :src="activeLightboxItem.file_url"
-            controls
-            autoplay
-            playsinline
-            class="lightbox-video"
-            data-testid="lightbox-video-player"
-          />
-          <video
-            v-else-if="showingLiveVideo && activeLightboxItem.live_video_url"
-            :key="`live-${activeLightboxItem.id}`"
-            :src="activeLightboxItem.live_video_url"
-            controls
-            autoplay
-            loop
-            playsinline
-            class="lightbox-video"
-            data-testid="lightbox-live-video-player"
-          />
-          <img
-            v-else-if="activeLightboxItem.thumb_url"
-            :key="`img-${activeLightboxItem.id}`"
-            :src="`${activeLightboxItem.thumb_url}?size=1200`"
-            :alt="activeLightboxItem.original_filename"
-            class="lightbox-img"
-            data-testid="lightbox-photo-img"
-          />
-
-          <v-btn
-            v-if="!xs && (lightboxIndex < items.length - 1 || hasMore)"
-            icon="mdi-chevron-right"
-            variant="text"
-            color="white"
-            size="large"
-            class="position-absolute lightbox-nav-btn lightbox-nav-right"
-            aria-label="Next photo"
-            data-testid="library-lightbox-next-btn"
-            @click="stepLightbox(1)"
-          />
-        </div>
-
-        <!-- Lightbox Metadata Footer -->
-        <div
-          class="d-flex flex-wrap align-center justify-space-between ga-2 px-4 py-3 text-caption border-t"
-          style="border-color: rgba(255, 255, 255, 0.12) !important; color: rgba(255, 255, 255, 0.8)"
-        >
-          <div class="d-flex flex-wrap align-center ga-2">
-            <v-chip size="x-small" variant="tonal" color="primary">
-              {{ activeLightboxItem.source_account }}
-            </v-chip>
-            <span>{{ formatDateTime(activeLightboxItem.capture_date) }}</span>
-            <span v-if="activeLightboxItem.width && activeLightboxItem.height">
-              · {{ activeLightboxItem.width }} × {{ activeLightboxItem.height }}
-            </span>
-            <span>· {{ formatBytes(activeLightboxItem.file_size) }}</span>
-            <v-chip
-              v-if="activeLightboxItem.has_gps"
-              :href="`/api/media/maps/${activeLightboxItem.id}`"
-              target="_blank"
-              rel="noopener noreferrer"
-              link
-              size="x-small"
-              variant="tonal"
-              color="success"
-              prepend-icon="mdi-map-marker-outline"
-              append-icon="mdi-open-in-new"
-              data-testid="library-lightbox-gps-chip"
-              @click.stop
+        <!-- Lightbox Body: Stage Column + Optional Docked/Overlay Info Drawer -->
+        <div class="d-flex flex-grow-1 overflow-hidden position-relative lightbox-body">
+          <div class="d-flex flex-column flex-grow-1 min-w-0 overflow-hidden">
+            <!-- Lightbox Main Stage -->
+            <div
+              class="flex-grow-1 position-relative d-flex align-center justify-center pa-3 pa-sm-6 overflow-hidden lightbox-stage"
+              data-testid="library-lightbox-stage"
+              @touchstart.passive="onLightboxTouchStart"
+              @touchmove.passive="onLightboxTouchMove"
+              @touchend="onLightboxTouchEnd"
+              @touchcancel="onLightboxTouchCancel"
             >
-              GPS
-              <v-tooltip activator="parent" location="top">
-                Open location in Google Maps
-              </v-tooltip>
-            </v-chip>
-            <v-chip
-              v-if="activeLightboxItem.live_video_filename"
-              size="x-small"
-              variant="tonal"
-              color="info"
-              prepend-icon="mdi-motion-play-outline"
+              <v-btn
+                v-if="!xs && (lightboxIndex > 0 || windowStartOffset > 0)"
+                icon="mdi-chevron-left"
+                variant="text"
+                color="white"
+                size="large"
+                class="position-absolute lightbox-nav-btn lightbox-nav-left"
+                aria-label="Previous photo"
+                data-testid="library-lightbox-prev-btn"
+                @click="stepLightbox(-1)"
+              />
+
+              <video
+                v-if="activeLightboxItem.media_type === 'video' && activeLightboxItem.file_url"
+                :key="`vid-${activeLightboxItem.id}`"
+                :src="activeLightboxItem.file_url"
+                controls
+                autoplay
+                playsinline
+                class="lightbox-video"
+                data-testid="lightbox-video-player"
+              />
+              <video
+                v-else-if="showingLiveVideo && activeLightboxItem.live_video_url"
+                :key="`live-${activeLightboxItem.id}`"
+                :src="activeLightboxItem.live_video_url"
+                controls
+                autoplay
+                loop
+                playsinline
+                class="lightbox-video"
+                data-testid="lightbox-live-video-player"
+              />
+              <img
+                v-else-if="activeLightboxItem.thumb_url"
+                :key="`img-${activeLightboxItem.id}`"
+                :src="`${activeLightboxItem.thumb_url}?size=1200`"
+                :alt="activeLightboxItem.original_filename"
+                class="lightbox-img"
+                data-testid="lightbox-photo-img"
+              />
+
+              <v-btn
+                v-if="!xs && (lightboxIndex < items.length - 1 || hasMore)"
+                icon="mdi-chevron-right"
+                variant="text"
+                color="white"
+                size="large"
+                class="position-absolute lightbox-nav-btn lightbox-nav-right"
+                aria-label="Next photo"
+                data-testid="library-lightbox-next-btn"
+                @click="stepLightbox(1)"
+              />
+            </div>
+
+            <!-- Lightbox Metadata Footer -->
+            <div
+              class="d-flex flex-wrap align-center justify-space-between ga-2 px-4 py-3 text-caption border-t"
+              style="border-color: rgba(255, 255, 255, 0.12) !important; color: rgba(255, 255, 255, 0.8)"
             >
-              Live Photo ({{ activeLightboxItem.live_video_filename }})
-            </v-chip>
+              <div class="d-flex flex-wrap align-center ga-2">
+                <v-chip size="x-small" variant="tonal" color="primary">
+                  {{ activeLightboxItem.source_account }}
+                </v-chip>
+                <span>{{ formatDateTime(activeLightboxItem.capture_date) }}</span>
+                <span v-if="activeLightboxItem.width && activeLightboxItem.height">
+                  · {{ activeLightboxItem.width }} × {{ activeLightboxItem.height }}
+                </span>
+                <span>· {{ formatBytes(activeLightboxItem.file_size) }}</span>
+                <v-chip
+                  v-if="activeLightboxItem.has_gps"
+                  :href="`/api/media/maps/${activeLightboxItem.id}`"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  link
+                  size="x-small"
+                  variant="tonal"
+                  color="success"
+                  prepend-icon="mdi-map-marker-outline"
+                  append-icon="mdi-open-in-new"
+                  data-testid="library-lightbox-gps-chip"
+                  @click.stop
+                >
+                  GPS
+                  <v-tooltip activator="parent" location="top">
+                    Open location in Google Maps
+                  </v-tooltip>
+                </v-chip>
+                <v-chip
+                  v-if="activeLightboxItem.live_video_filename"
+                  size="x-small"
+                  variant="tonal"
+                  color="info"
+                  prepend-icon="mdi-motion-play-outline"
+                >
+                  Live Photo ({{ activeLightboxItem.live_video_filename }})
+                </v-chip>
+              </div>
+              <code class="mono-code text-truncate" style="max-width: 100%; opacity: 0.72">
+                {{ activeLightboxItem.dest_path }}
+              </code>
+            </div>
           </div>
-          <code class="mono-code text-truncate" style="max-width: 100%; opacity: 0.72">
-            {{ activeLightboxItem.dest_path }}
-          </code>
+
+          <!-- Mobile Overlay Scrim -->
+          <div
+            v-if="infoDrawerOpen && smAndDown"
+            class="lightbox-info-scrim"
+            data-testid="lightbox-info-scrim"
+            @click="infoDrawerOpen = false"
+          />
+
+          <!-- Docked Desktop Side Panel / Mobile Overlay Drawer -->
+          <LightboxInfoDrawer
+            v-if="infoDrawerOpen"
+            :item="activeLightboxItem"
+            :metadata="activeItemMetadata"
+            :loading="metadataLoading"
+            :error="metadataError"
+            :overlay="smAndDown"
+            @close="infoDrawerOpen = false"
+            @retry="loadActiveItemMetadata(true)"
+          />
         </div>
       </v-card>
     </v-dialog>
@@ -658,6 +722,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useDisplay } from 'vuetify'
 import AppDialog from '../components/AppDialog.vue'
+import LightboxInfoDrawer from '../components/LightboxInfoDrawer.vue'
 import {
   api,
   formatBytes,
@@ -667,13 +732,14 @@ import {
   type LibrarySortOption,
   type LibraryTimelineBucket,
   type LibraryTimelineYear,
+  type MediaMetadataResponse,
 } from '../api/client'
 import { useAppState } from '../composables/useAppState'
 import { useNotifications } from '../composables/useNotifications'
 
 const PAGE_SIZE = 80
 
-const { xs } = useDisplay()
+const { xs, smAndDown } = useDisplay()
 const { accounts, loadStatus } = useAppState()
 const { notify } = useNotifications()
 
@@ -703,6 +769,12 @@ const failedThumbs = ref<Set<number>>(new Set())
 const lightboxOpen = ref(false)
 const lightboxIndex = ref(0)
 const showingLiveVideo = ref(false)
+const infoDrawerOpen = ref(false)
+const metadataCache = new Map<number, MediaMetadataResponse>()
+const activeItemMetadata = ref<MediaMetadataResponse | null>(null)
+const metadataLoading = ref(false)
+const metadataError = ref<string | null>(null)
+let metadataRequestSeq = 0
 
 // Purge dialog state
 const purgeDialogOpen = ref(false)
@@ -806,9 +878,67 @@ const activeLightboxItem = computed<LibraryMediaItem | null>(() => {
   return items.value[lightboxIndex.value] ?? null
 })
 
-watch(activeLightboxItem, () => {
+watch(activeLightboxItem, (item) => {
   showingLiveVideo.value = false
+  if (!item) {
+    activeItemMetadata.value = null
+    metadataLoading.value = false
+    metadataError.value = null
+    return
+  }
+  if (infoDrawerOpen.value) {
+    void loadActiveItemMetadata(false)
+  } else {
+    activeItemMetadata.value = metadataCache.get(item.id) ?? null
+    metadataError.value = null
+  }
 })
+
+watch(infoDrawerOpen, (open) => {
+  if (open && activeLightboxItem.value) {
+    void loadActiveItemMetadata(false)
+  }
+})
+
+function toggleInfoDrawer(): void {
+  infoDrawerOpen.value = !infoDrawerOpen.value
+}
+
+async function loadActiveItemMetadata(forceRefresh = false): Promise<void> {
+  const item = activeLightboxItem.value
+  if (!item) return
+  const targetId = item.id
+  if (!forceRefresh && metadataCache.has(targetId)) {
+    activeItemMetadata.value = metadataCache.get(targetId) ?? null
+    metadataLoading.value = false
+    metadataError.value = null
+    return
+  }
+
+  const seq = ++metadataRequestSeq
+  activeItemMetadata.value = metadataCache.get(targetId) ?? null
+  metadataLoading.value = true
+  metadataError.value = null
+  try {
+    const res = await api.getMediaMetadata(targetId)
+    if (metadataCache.size >= 150) {
+      const oldestKey = metadataCache.keys().next().value
+      if (oldestKey !== undefined) metadataCache.delete(oldestKey)
+    }
+    metadataCache.set(targetId, res)
+    if (seq === metadataRequestSeq && activeLightboxItem.value?.id === targetId) {
+      activeItemMetadata.value = res
+    }
+  } catch (err) {
+    if (seq === metadataRequestSeq && activeLightboxItem.value?.id === targetId) {
+      metadataError.value = err instanceof Error ? err.message : 'Failed to load EXIF metadata'
+    }
+  } finally {
+    if (seq === metadataRequestSeq) {
+      metadataLoading.value = false
+    }
+  }
+}
 
 // Timeline scrubber markers & thumb calculation
 const activeScrubberOffset = computed(() => {
@@ -1163,14 +1293,28 @@ function onLightboxTouchCancel(): void {
 
 function onKeyDown(ev: KeyboardEvent): void {
   if (!lightboxOpen.value || purgeDialogOpen.value) return
+  const target = ev.target as HTMLElement | null
+  if (
+    target &&
+    (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+  ) {
+    return
+  }
   if (ev.key === 'ArrowLeft') {
     ev.preventDefault()
     stepLightbox(-1)
   } else if (ev.key === 'ArrowRight') {
     ev.preventDefault()
     stepLightbox(1)
+  } else if ((ev.key === 'i' || ev.key === 'I') && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+    ev.preventDefault()
+    toggleInfoDrawer()
   } else if (ev.key === 'Escape') {
-    lightboxOpen.value = false
+    if (infoDrawerOpen.value && smAndDown.value) {
+      infoDrawerOpen.value = false
+    } else {
+      lightboxOpen.value = false
+    }
   }
 }
 
@@ -1186,6 +1330,9 @@ async function confirmPurge(): Promise<void> {
   try {
     const res = await api.purgeLibraryMedia(pendingPurgeIds.value, true)
     const purgedSet = new Set(res.purged_ids)
+    for (const id of res.purged_ids) {
+      metadataCache.delete(id)
+    }
     items.value = items.value.filter((item) => !purgedSet.has(item.id))
 
     const nextSelected = new Set(selectedIds.value)

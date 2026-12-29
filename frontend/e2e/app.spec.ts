@@ -1175,15 +1175,50 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await page.getByTestId('library-lightbox-close-btn').click()
     await expect(page.getByTestId('library-jump-banner')).toBeHidden()
 
-    // Open Live Photo still in lightbox and verify Play Live toggle + navigation
+    // Open Live Photo still in lightbox and verify Info/EXIF drawer, Play Live toggle, and navigation
     const liveTile = page.locator('.library-tile', { has: page.locator('[data-testid^="live-badge-"]') }).first()
     await liveTile.click()
     await expect(page.getByTestId('library-lightbox')).toBeVisible()
     await expect(page.getByTestId('lightbox-live-toggle-btn')).toBeVisible()
+    await expect(page.getByTestId('lightbox-info-btn')).toBeVisible()
+    await expect(page.getByTestId('lightbox-info-drawer')).toHaveCount(0)
+
+    // Open Lightbox Info/EXIF drawer via button and verify embedded EXIF/XMP/IPTC + DB record details
+    await page.getByTestId('lightbox-info-btn').click()
+    const infoDrawer = page.getByTestId('lightbox-info-drawer')
+    await expect(infoDrawer).toBeVisible()
+    await expect(page.getByTestId('info-favorite-chip')).toContainText('Favorite')
+    await expect(page.getByTestId('info-caption-text')).toContainText(
+      'Golden hour over the coastal ridge',
+    )
+    await expect(page.getByTestId('info-person-Alice Example')).toBeVisible()
+    await expect(page.getByTestId('info-person-Bob Example')).toBeVisible()
+    await expect(page.getByTestId('info-keywords-list')).toContainText('Summer Trip')
+    await expect(page.getByTestId('info-camera-name')).toContainText('Apple iPhone 15 Pro')
+    await expect(page.getByTestId('info-exposure-pills')).toContainText('ƒ/1.8')
+    await expect(page.getByTestId('info-exposure-pills')).toContainText('1/250 s')
+    await expect(page.getByTestId('info-exposure-pills')).toContainText('ISO 100')
+    await expect(page.getByTestId('info-gps-coords')).toContainText('37.77490, -122.41940')
+    await expect(page.getByTestId('info-gps-maps-btn')).toHaveAttribute(
+      'href',
+      /https:\/\/www\.google\.com\/maps\?q=37\.7749/,
+    )
+    await expect(page.getByTestId('info-live-photo-row')).toContainText('IMG_4821.MOV')
+    await expect(page.getByTestId('info-account-chip')).toContainText('alice')
+    await expect(page.getByTestId('info-dest-path')).toContainText('IMG_4821.HEIC')
     await page.waitForTimeout(250)
     await page.screenshot({
       path: path.join(SCREENSHOT_DIR, 'vuetify-26-library-lightbox-dark.png'),
     })
+
+    // Keyboard shortcut 'i' closes and re-opens the Info drawer cleanly
+    await page.keyboard.press('i')
+    await expect(infoDrawer).toHaveCount(0)
+    await page.keyboard.press('i')
+    await expect(infoDrawer).toBeVisible()
+    await page.getByTestId('lightbox-info-close-btn').click()
+    await expect(infoDrawer).toHaveCount(0)
+
     await page.getByTestId('lightbox-live-toggle-btn').click()
     await expect(page.getByTestId('lightbox-live-video-player')).toBeVisible()
     await page.getByTestId('library-lightbox-close-btn').click()
@@ -1284,6 +1319,19 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await expect(page.getByTestId('library-lightbox-filename')).not.toHaveText(firstMobileName)
     await swipeLibraryStage(100, 400, 300, 395)
     await expect(page.getByTestId('library-lightbox-filename')).toHaveText(firstMobileName)
+
+    // Verify mobile Info/EXIF drawer opens as a clean bottom overlay sheet with zero horizontal overflow
+    await page.getByTestId('lightbox-info-btn').click()
+    await expect(page.getByTestId('lightbox-info-drawer')).toBeVisible()
+    await expect(page.getByTestId('lightbox-info-scrim')).toBeVisible()
+    await expect(page.getByTestId('info-filename')).toBeVisible()
+    const mobileDrawerOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth,
+    )
+    expect(mobileDrawerOverflow).toBe(false)
+    await page.getByTestId('lightbox-info-close-btn').click()
+    await expect(page.getByTestId('lightbox-info-drawer')).toHaveCount(0)
+
     await page.getByTestId('library-lightbox-close-btn').click()
     await expect(page.getByTestId('library-lightbox')).toBeHidden()
   })
