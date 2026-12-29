@@ -9,8 +9,12 @@ import logging
 import os
 from pathlib import Path
 import re
+import selectors
 import subprocess
+import threading
+import time
 from typing import Any, Optional
+import weakref
 from zoneinfo import ZoneInfo
 
 from .extractor import is_video_file
@@ -186,18 +190,284 @@ def _extract_int(tags: dict[str, Any], keys: tuple[str, ...]) -> Optional[int]:
     return None
 
 
+def _args_safe_for_stay_open(args: list[str]) -> bool:
+    """Return False if any arg cannot be passed unambiguously as a single `-@ -` line."""
+    for arg in args:
+        if not arg or "\n" in arg or "\r" in arg or "\x00" in arg:
+            return False
+        if arg.startswith("#"):
+            return False
+    return True
+
+
+def _terminate_process(proc: Optional[subprocess.Popen[bytes]], *, graceful: bool = True) -> None:
+    """Shut down and reap a persistent exiftool process cleanly."""
+    if proc is None:
+        return
+    try:
+        if proc.poll() is None:
+            if graceful and proc.stdin is not None:
+                try:
+                    proc.stdin.write(b"-stay_open\nFalse\n")
+                    proc.stdin.flush()
+                except OSError:
+                    pass
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=5.0)
+                except subprocess.TimeoutExpired:
+                    pass
+
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=2.0)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+
+            if proc.poll() is None:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+    finally:
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
+
+def _shutdown_proc_ref(
+    proc_ref: list[Optional[subprocess.Popen[bytes]]],
+    *,
+    graceful: bool = True,
+) -> None:
+    proc = proc_ref[0]
+    proc_ref[0] = None
+    _terminate_process(proc, graceful=graceful)
+
+
 class ExifToolWrapper:
-    """Thin, defensive wrapper around the `exiftool` CLI."""
+    """Defensive wrapper around `exiftool` using persistent `-stay_open` mode by default."""
 
-    def __init__(self, exiftool_bin: str = "exiftool") -> None:
+    def __init__(
+        self,
+        exiftool_bin: str = "exiftool",
+        *,
+        stay_open: bool = True,
+        command_timeout: float = 120.0,
+    ) -> None:
         self.exiftool_bin = exiftool_bin
+        self.stay_open = stay_open
+        self.command_timeout = command_timeout
+        self._lock = threading.RLock()
+        self._proc_ref: list[Optional[subprocess.Popen[bytes]]] = [None]
+        self._seq = 0
+        self._finalizer = weakref.finalize(self, _shutdown_proc_ref, self._proc_ref)
 
-    def _run(self, args: list[str]) -> subprocess.CompletedProcess[str]:
-        cmd = [self.exiftool_bin] + args
+    @property
+    def worker_pid(self) -> Optional[int]:
+        """PID of the currently running persistent exiftool worker, or None if not running."""
+        with self._lock:
+            proc = self._proc_ref[0]
+            if proc is not None and proc.poll() is None:
+                return proc.pid
+            return None
+
+    @property
+    def is_running(self) -> bool:
+        """Return True if a persistent exiftool worker process is currently alive."""
+        return self.worker_pid is not None
+
+    def close(self) -> None:
+        """Gracefully stop the persistent exiftool worker if running."""
+        with self._lock:
+            proc = self._proc_ref[0]
+            if proc is not None:
+                logger.debug("Stopping persistent exiftool -stay_open worker (pid=%s)", proc.pid)
+            _shutdown_proc_ref(self._proc_ref, graceful=True)
+
+    def __enter__(self) -> "ExifToolWrapper":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
+
+    def _start_process_locked(self) -> subprocess.Popen[bytes]:
+        proc = self._proc_ref[0]
+        if proc is not None and proc.poll() is None:
+            return proc
+        if proc is not None:
+            _shutdown_proc_ref(self._proc_ref, graceful=False)
         try:
-            return subprocess.run(cmd, capture_output=True, text=True, check=False)
+            proc = subprocess.Popen(
+                [self.exiftool_bin, "-stay_open", "True", "-@", "-"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                bufsize=0,
+            )
         except FileNotFoundError as exc:
             raise ExifToolError(f"exiftool binary not found: {self.exiftool_bin}") from exc
+        self._proc_ref[0] = proc
+        logger.debug("Started persistent exiftool -stay_open worker (pid=%d)", proc.pid)
+        return proc
+
+    def _run_oneshot(self, args: list[str]) -> subprocess.CompletedProcess[str]:
+        cmd = [self.exiftool_bin] + args
+        try:
+            return subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=self.command_timeout,
+            )
+        except FileNotFoundError as exc:
+            raise ExifToolError(f"exiftool binary not found: {self.exiftool_bin}") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise ExifToolError(
+                f"exiftool timed out after {self.command_timeout:g}s"
+            ) from exc
+
+    def _run_stay_open(self, args: list[str]) -> subprocess.CompletedProcess[str]:
+        cmd = [self.exiftool_bin] + args
+        with self._lock:
+            for attempt in range(2):
+                proc = self._start_process_locked()
+                assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+
+                self._seq += 1
+                seq = self._seq
+                stdout_sentinel = f"{{ready{seq}}}\n".encode("ascii")
+                stdout_sentinel_crlf = f"{{ready{seq}}}\r\n".encode("ascii")
+                status_re = re.compile(
+                    rf"(?:^|\r?\n)__photounbox_status_{seq}=(\d+)\r?\n$".encode("ascii")
+                )
+
+                payload = (
+                    "\n".join(
+                        [
+                            *args,
+                            "-echo4",
+                            f"__photounbox_status_{seq}=${{status}}",
+                            f"-execute{seq}",
+                        ]
+                    )
+                    + "\n"
+                ).encode("utf-8")
+
+                try:
+                    in_fd = proc.stdin.fileno()
+                    view = memoryview(payload)
+                    while view:
+                        written = os.write(in_fd, view)
+                        view = view[written:]
+                except OSError:
+                    logger.warning("Persistent exiftool pipe closed before write; restarting worker")
+                    _shutdown_proc_ref(self._proc_ref, graceful=False)
+                    if attempt == 0:
+                        continue
+                    raise ExifToolError("Failed to communicate with persistent exiftool worker")
+
+                out_fd = proc.stdout.fileno()
+                err_fd = proc.stderr.fileno()
+                out_chunks = bytearray()
+                err_chunks = bytearray()
+                stdout_done = False
+                stderr_done = False
+                eof_hit = False
+                returncode = 1
+                deadline = time.monotonic() + self.command_timeout
+
+                with selectors.DefaultSelector() as sel:
+                    sel.register(out_fd, selectors.EVENT_READ, data="stdout")
+                    sel.register(err_fd, selectors.EVENT_READ, data="stderr")
+
+                    while not (stdout_done and stderr_done):
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            logger.warning(
+                                "Persistent exiftool worker timed out after %gs; terminating",
+                                self.command_timeout,
+                            )
+                            _shutdown_proc_ref(self._proc_ref, graceful=False)
+                            raise ExifToolError(
+                                f"exiftool timed out after {self.command_timeout:g}s"
+                            )
+                        events = sel.select(timeout=min(remaining, 1.0))
+                        for key, _mask in events:
+                            chunk = os.read(key.fd, 65536)
+                            if not chunk:
+                                sel.unregister(key.fd)
+                                eof_hit = True
+                                if key.data == "stdout":
+                                    stdout_done = True
+                                else:
+                                    stderr_done = True
+                                continue
+
+                            if key.data == "stdout":
+                                out_chunks.extend(chunk)
+                                if out_chunks.endswith(stdout_sentinel):
+                                    del out_chunks[-len(stdout_sentinel) :]
+                                    sel.unregister(key.fd)
+                                    stdout_done = True
+                                elif out_chunks.endswith(stdout_sentinel_crlf):
+                                    del out_chunks[-len(stdout_sentinel_crlf) :]
+                                    sel.unregister(key.fd)
+                                    stdout_done = True
+                            else:
+                                err_chunks.extend(chunk)
+                                match = status_re.search(err_chunks)
+                                if match is not None:
+                                    returncode = int(match.group(1))
+                                    cut_at = match.start()
+                                    if cut_at > 0:
+                                        if err_chunks[cut_at : cut_at + 2] == b"\r\n":
+                                            cut_at += 2
+                                        elif err_chunks[cut_at : cut_at + 1] in (b"\n", b"\r"):
+                                            cut_at += 1
+                                    del err_chunks[cut_at:]
+                                    sel.unregister(key.fd)
+                                    stderr_done = True
+
+                if eof_hit:
+                    exit_code = proc.poll()
+                    logger.warning(
+                        "Persistent exiftool worker exited unexpectedly (code=%s); will restart on next command",
+                        exit_code,
+                    )
+                    _shutdown_proc_ref(self._proc_ref, graceful=False)
+                    stderr_text = err_chunks.decode("utf-8", errors="replace")
+                    if not stderr_text.strip():
+                        stderr_text = f"exiftool worker exited unexpectedly (code={exit_code})"
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        returncode=exit_code if exit_code not in (None, 0) else 1,
+                        stdout=out_chunks.decode("utf-8", errors="replace"),
+                        stderr=stderr_text,
+                    )
+
+                return subprocess.CompletedProcess(
+                    cmd,
+                    returncode=returncode,
+                    stdout=out_chunks.decode("utf-8", errors="replace"),
+                    stderr=err_chunks.decode("utf-8", errors="replace"),
+                )
+
+            raise ExifToolError("Failed to execute exiftool command")
+
+    def _run(self, args: list[str]) -> subprocess.CompletedProcess[str]:
+        if not self.stay_open or not _args_safe_for_stay_open(args):
+            return self._run_oneshot(args)
+        return self._run_stay_open(args)
 
     def read_metadata(self, file_path: Path, tz: ZoneInfo) -> ExistingMetadata:
         """Read existing capture date, GPS, description, and dimensions from a file."""

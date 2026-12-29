@@ -95,6 +95,7 @@ class SyncPipeline:
     ) -> None:
         self.config = config
         self.drive_fetcher = drive_fetcher or GoogleDriveFetcher(config)
+        self._owns_exiftool = exiftool is None
         self.exiftool = exiftool or ExifToolWrapper()
         self.cancel_event = cancel_event
         self.progress = progress
@@ -322,6 +323,8 @@ class SyncPipeline:
                 summary.accounts[acc_name].log(logger, dry_run=self.config.dry_run)
 
         finally:
+            if self._owns_exiftool:
+                self.exiftool.close()
             if db is not None:
                 db.close()
                 if not self.config.dry_run:

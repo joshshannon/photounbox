@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
+import signal
 import subprocess
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from photounbox.exif_writer import ExifToolWrapper
+from photounbox.exif_writer import ExifToolError, ExifToolWrapper
 from photounbox.takeout_matcher import GpsCoordinates
 
 from conftest import make_minimal_video, save_image
@@ -177,3 +179,172 @@ def test_rescue_metadata_copies_missing_gps_and_description(tmp_path: Path) -> N
     assert winner_meta.has_gps is True
     assert pytest.approx(winner_meta.gps.latitude, abs=1e-4) == 48.8566
     assert winner_meta.description == "Paris trip"
+
+
+def test_stay_open_reuses_single_worker_pid_and_closes_cleanly(tmp_path: Path) -> None:
+    """Persistent -stay_open mode reuses one exiftool PID across reads/writes and reaps on exit."""
+    img1 = save_image(tmp_path / "one.jpg", seed=10)
+    img2 = save_image(tmp_path / "two.jpg", seed=11)
+    tz = ZoneInfo("America/New_York")
+    epoch = int(datetime(2024, 8, 12, 18, 0, 0, tzinfo=timezone.utc).timestamp())
+
+    with ExifToolWrapper() as exif:
+        assert exif.is_running is False
+        assert exif.worker_pid is None
+
+        existing1 = exif.read_metadata(img1, tz)
+        pid_after_first = exif.worker_pid
+        assert pid_after_first is not None
+        assert exif.is_running is True
+
+        exif.apply_metadata(
+            img1,
+            taken_epoch_utc=epoch,
+            gps=GpsCoordinates(latitude=40.7128, longitude=-74.0060),
+            description="Persistent worker test",
+            existing=existing1,
+            tz=tz,
+        )
+        assert exif.worker_pid == pid_after_first
+
+        existing2 = exif.read_metadata(img2, tz)
+        assert exif.worker_pid == pid_after_first
+
+        exif.apply_metadata(
+            img2,
+            taken_epoch_utc=epoch + 60,
+            gps=None,
+            description="Second image",
+            existing=existing2,
+            tz=tz,
+        )
+        assert exif.worker_pid == pid_after_first
+
+        reread1 = exif.read_metadata(img1, tz)
+        assert reread1.description == "Persistent worker test"
+        assert reread1.has_gps is True
+        assert exif.worker_pid == pid_after_first
+
+    assert exif.is_running is False
+    assert exif.worker_pid is None
+
+
+def test_stay_open_restarts_automatically_after_worker_crash(tmp_path: Path) -> None:
+    """If the persistent exiftool process dies unexpectedly, the next command restarts it transparently."""
+    img = save_image(tmp_path / "recover.jpg", seed=12)
+    tz = ZoneInfo("UTC")
+
+    with ExifToolWrapper() as exif:
+        exif.read_metadata(img, tz)
+        first_pid = exif.worker_pid
+        assert first_pid is not None
+
+        os.kill(first_pid, signal.SIGKILL)
+        # Reap/wait briefly so OS marks process exited before next call
+        proc = exif._proc_ref[0]
+        assert proc is not None
+        proc.wait(timeout=5)
+
+        epoch = int(datetime(2024, 9, 1, 10, 0, 0, tzinfo=timezone.utc).timestamp())
+        res = exif.apply_metadata(
+            img,
+            taken_epoch_utc=epoch,
+            gps=None,
+            description="Recovered cleanly",
+            existing=exif.read_metadata(img, tz),
+            tz=tz,
+        )
+        assert res.metadata_written is True
+        second_pid = exif.worker_pid
+        assert second_pid is not None
+        assert second_pid != first_pid
+
+        reread = exif.read_metadata(img, tz)
+        assert reread.description == "Recovered cleanly"
+
+
+def test_stay_open_survives_per_file_write_error(tmp_path: Path) -> None:
+    """A misnamed/unwritable file raises ExifToolError without breaking the persistent worker."""
+    good_jpg = save_image(tmp_path / "good.jpg", seed=13)
+    fake_png = tmp_path / "misnamed.png"
+    fake_png.write_bytes(good_jpg.read_bytes())
+    tz = ZoneInfo("UTC")
+    epoch = int(datetime(2024, 10, 5, 14, 0, 0, tzinfo=timezone.utc).timestamp())
+
+    with ExifToolWrapper() as exif:
+        existing_bad = exif.read_metadata(fake_png, tz)
+        pid_before = exif.worker_pid
+        assert pid_before is not None
+
+        with pytest.raises(ExifToolError, match="Not a valid PNG"):
+            exif.apply_metadata(
+                fake_png,
+                taken_epoch_utc=epoch,
+                gps=None,
+                description="Should fail",
+                existing=existing_bad,
+                tz=tz,
+            )
+
+        # Persistent worker remains alive and handles the next valid image cleanly
+        assert exif.worker_pid == pid_before
+        existing_good = exif.read_metadata(good_jpg, tz)
+        res = exif.apply_metadata(
+            good_jpg,
+            taken_epoch_utc=epoch,
+            gps=None,
+            description="After error",
+            existing=existing_good,
+            tz=tz,
+        )
+        assert res.metadata_written is True
+        assert exif.worker_pid == pid_before
+        assert exif.read_metadata(good_jpg, tz).description == "After error"
+
+
+def test_stay_open_multiline_description_and_unicode_filename(tmp_path: Path) -> None:
+    """Multi-line descriptions safely fall back to one-shot mode without disturbing stay_open."""
+    img = save_image(tmp_path / "café_🌅_(1).jpg", seed=14)
+    tz = ZoneInfo("UTC")
+    epoch = int(datetime(2024, 11, 2, 16, 30, 0, tzinfo=timezone.utc).timestamp())
+    caption = "First line\nSecond line with #hashtag & 日本語"
+
+    with ExifToolWrapper() as exif:
+        existing = exif.read_metadata(img, tz)
+        pid_before = exif.worker_pid
+        assert pid_before is not None
+
+        res = exif.apply_metadata(
+            img,
+            taken_epoch_utc=epoch,
+            gps=None,
+            description=caption,
+            existing=existing,
+            tz=tz,
+        )
+        assert res.metadata_written is True
+        # One-shot fallback did not break or restart the persistent worker
+        assert exif.worker_pid == pid_before
+
+        reread = exif.read_metadata(img, tz)
+        assert reread.description == caption
+
+
+def test_oneshot_mode_never_spawns_persistent_worker(tmp_path: Path) -> None:
+    """stay_open=False executes via one-shot subprocesses and leaves no worker running."""
+    img = save_image(tmp_path / "oneshot.jpg", seed=15)
+    tz = ZoneInfo("UTC")
+    exif = ExifToolWrapper(stay_open=False)
+
+    meta = exif.read_metadata(img, tz)
+    assert meta.width == 400
+    assert meta.height == 300
+    assert exif.is_running is False
+    assert exif.worker_pid is None
+
+
+def test_missing_exiftool_binary_raises_error(tmp_path: Path) -> None:
+    img = save_image(tmp_path / "bin.jpg", seed=16)
+    exif = ExifToolWrapper(exiftool_bin="definitely-missing-exiftool-binary")
+    with pytest.raises(ExifToolError, match="not found"):
+        exif.read_metadata(img, ZoneInfo("UTC"))

@@ -552,3 +552,5 @@ def test_exiftool_rescue_warning_does_not_fail_batch(
     assert not zip2.exists()
     with DedupeDB(app_config.db_path) as db:
         assert db.is_batch_completed("account_b", "takeout-20260906T000000Z")
+    # SyncPipeline owns its default ExifToolWrapper and shuts down the persistent worker on exit
+    assert pipeline.exiftool.is_running is False

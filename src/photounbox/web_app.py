@@ -1051,7 +1051,7 @@ def create_web_app(
             raise HTTPException(status_code=404, detail="Media file not found on disk")
 
         try:
-            exiftool = coordinator._exiftool or ExifToolWrapper()
+            exiftool = coordinator._exiftool or ExifToolWrapper(stay_open=False)
             meta = exiftool.read_metadata(file_path, config.get_zoneinfo())
         except ExifToolError as exc:
             raise HTTPException(

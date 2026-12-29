@@ -164,9 +164,34 @@ def reconcile_existing_edits(
     if not config.db_path.exists():
         return summary
 
+    owns_tool = exiftool is None
     tool = exiftool or ExifToolWrapper()
     tz = config.get_zoneinfo()
     window_sec = config.phash_window_hours * 3600
+
+    try:
+        return _reconcile_existing_edits_with_tool(
+            config=config,
+            summary=summary,
+            tool=tool,
+            tz=tz,
+            window_sec=window_sec,
+            dry_run=dry_run,
+        )
+    finally:
+        if owns_tool:
+            tool.close()
+
+
+def _reconcile_existing_edits_with_tool(
+    *,
+    config: AppConfig,
+    summary: EditReconcileSummary,
+    tool: ExifToolWrapper,
+    tz: ZoneInfo,
+    window_sec: int,
+    dry_run: bool,
+) -> EditReconcileSummary:
 
     with DedupeDB(config.db_path) as db:
         all_rows = db.list_reconcile_candidates()
