@@ -48,6 +48,13 @@ updates:
     cooldown:
       default-days: 3
     open-pull-requests-limit: 5
+    ignore:
+      # TypeScript 7 (tsgo) drops the Node ./lib/tsc API required by vue-tsc
+      - dependency-name: "typescript"
+        versions: [">= 7.0.0"]
+      # Vite 8 currently declares peerOptional sass-embedded@^1.70.0
+      - dependency-name: "sass-embedded"
+        versions: [">= 2.0.0"]
     groups:
       frontend-minor-and-patch:
         update-types:

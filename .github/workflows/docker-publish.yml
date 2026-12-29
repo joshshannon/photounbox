@@ -7,6 +7,12 @@ on:
     paths-ignore:
       - 'README.md'
       - 'docs/**'
+  pull_request:
+    branches:
+      - main
+    paths-ignore:
+      - 'README.md'
+      - 'docs/**'
   schedule:
     # Weekly Sunday 02:00 EST / 03:00 EDT (07:00 UTC)
     - cron: '0 7 * * 0'
@@ -22,12 +28,11 @@ on:
         default: false
 
 concurrency:
-  group: docker-publish-${{ github.ref }}
-  cancel-in-progress: false
+  group: docker-publish-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
   test:
@@ -42,17 +47,23 @@ jobs:
       - name: Detect UI-relevant changes
         id: changes
         run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          else
+            BASE_SHA="${{ github.event.before }}"
+          fi
+
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] \
             || [ "${{ github.event_name }}" = "schedule" ] \
-            || [ -z "${{ github.event.before }}" ] \
-            || [ "${{ github.event.before }}" = "0000000000000000000000000000000000000000" ] \
-            || ! git cat-file -e "${{ github.event.before }}^{commit}" 2>/dev/null; then
+            || [ -z "$BASE_SHA" ] \
+            || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ] \
+            || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
             echo "run_playwright=true" >> "$GITHUB_OUTPUT"
             echo "Running Playwright E2E (scheduled/manual trigger or full-history fallback)"
             exit 0
           fi
 
-          CHANGED=$(git diff --name-only "${{ github.event.before }}" "${{ github.sha }}")
+          CHANGED=$(git diff --name-only "$BASE_SHA" "${{ github.sha }}")
           echo "Changed files:"
           echo "$CHANGED"
           if echo "$CHANGED" | grep -qE '^(frontend/|src/photounbox/(web_app|auth_session|google_oauth|config)\.py|scripts/seed_dev_data\.py|Dockerfile|docker/|\.github/workflows/docker-publish\.yml)'; then
@@ -78,7 +89,7 @@ jobs:
           cache-from: |
             type=gha,scope=ci-amd64
             type=gha,scope=publish-multiarch
-          cache-to: type=gha,scope=ci-amd64,mode=max
+          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,scope=ci-amd64,mode=max' || '' }}
 
       - name: Run Python pytest suite inside test container
         run: |
@@ -96,7 +107,7 @@ jobs:
           cache-from: |
             type=gha,scope=ci-amd64
             type=gha,scope=publish-multiarch
-          cache-to: type=gha,scope=ci-amd64,mode=max
+          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,scope=ci-amd64,mode=max' || '' }}
 
       - name: Scan production image with Trivy
         uses: aquasecurity/trivy-action@v0.36.0
@@ -234,8 +245,12 @@ jobs:
 
   publish:
     name: Build & Push Multi-Arch Image to GHCR
+    if: github.event_name != 'pull_request'
     needs: test
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
