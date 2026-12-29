@@ -125,8 +125,9 @@ class AppConfig:
     auth_session_secret: str = ""
     auth_session_ttl_hours: int = 168
 
-    # Notifications (Ntfy)
+    # Notifications (Ntfy) & stale Takeout renewal alerts
     ntfy_url: str = ""
+    stale_export_alert_days: int = 40
 
     # Schedule & pipeline behavior
     schedule_cron: str = "0 3 * * *"
@@ -561,8 +562,18 @@ class AppConfig:
                         self.ntfy_url if self.ntfy_url else "Disabled",
                         "Disabled",
                         bool(self.ntfy_url),
-                        "Combined Ntfy server URL and topic (e.g. http://ntfy/photounbox) for sync, auth, backup, and restart alerts",
+                        "Combined Ntfy server URL and topic (e.g. http://ntfy/photounbox) for sync, auth, backup, renewal, and restart alerts",
                         value_type="code" if self.ntfy_url else "text",
+                    ),
+                    _val_item(
+                        "STALE_EXPORT_ALERT_DAYS",
+                        "Stale Takeout Alert Threshold",
+                        f"{self.stale_export_alert_days} days"
+                        if self.stale_export_alert_days > 0
+                        else "Disabled (0)",
+                        f"{defaults.stale_export_alert_days} days",
+                        self.stale_export_alert_days != defaults.stale_export_alert_days,
+                        "Flag an enabled account and send an Ntfy renewal reminder after this many days without a new Takeout export (0 disables)",
                     ),
                 ],
             },
@@ -615,6 +626,9 @@ def load_app_config(env: Optional[Mapping[str, str]] = None) -> AppConfig:
         auth_session_secret=source.get("AUTH_SESSION_SECRET", "").strip(),
         auth_session_ttl_hours=_parse_int(source.get("AUTH_SESSION_TTL_HOURS"), 168, minimum=1),
         ntfy_url=_parse_ntfy_url(source.get("NTFY_URL")),
+        stale_export_alert_days=_parse_int(
+            source.get("STALE_EXPORT_ALERT_DAYS"), 40, minimum=0
+        ),
         schedule_cron=source.get("SCHEDULE_CRON", "0 3 * * *").strip(),
         backup_cron=source.get("BACKUP_CRON", "0 2 * * *").strip(),
         backup_retention_count=_parse_int(

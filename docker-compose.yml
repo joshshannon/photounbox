@@ -21,6 +21,7 @@ services:
 
       # Optional Ntfy push notifications (combined server URL + topic; leave empty to disable)
       # NTFY_URL: "${NTFY_URL:-http://ntfy/photounbox}"
+      STALE_EXPORT_ALERT_DAYS: "${STALE_EXPORT_ALERT_DAYS:-40}"
 
       # Sync schedule & safety guardrails
       SCHEDULE_CRON: "${SCHEDULE_CRON:-0 3 * * *}"

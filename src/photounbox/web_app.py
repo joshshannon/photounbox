@@ -384,6 +384,7 @@ def create_web_app(
                 "phash_window_hours": config.phash_window_hours,
                 "edit_policy": config.edit_policy,
                 "run_log_retention_days": config.run_log_retention_days,
+                "stale_export_alert_days": config.stale_export_alert_days,
                 "tz": config.tz,
             },
             "logs": get_recent_logs(log_lines),
@@ -495,7 +496,14 @@ def create_web_app(
     @app.get("/api/accounts")
     def list_accounts() -> dict[str, Any]:
         with DedupeDB(config.db_path) as db:
-            accounts = [a.to_public_dict() for a in db.list_accounts()]
+            latest_exports = db.get_latest_export_timestamps()
+            accounts = [
+                a.to_public_dict(
+                    last_export_at=latest_exports.get(a.name),
+                    stale_threshold_days=config.stale_export_alert_days,
+                )
+                for a in db.list_accounts()
+            ]
         return {"accounts": accounts}
 
     @app.post("/api/accounts/oauth/start")
@@ -639,9 +647,15 @@ def create_web_app(
                 drive_folder=payload.drive_folder,
                 enabled=payload.enabled,
             )
+            latest_exports = db.get_latest_export_timestamps() if updated is not None else {}
         if updated is None:
             raise HTTPException(status_code=404, detail="Account not found")
-        return {"account": updated.to_public_dict()}
+        return {
+            "account": updated.to_public_dict(
+                last_export_at=latest_exports.get(updated.name),
+                stale_threshold_days=config.stale_export_alert_days,
+            )
+        }
 
     @app.delete("/api/accounts/{account_id}")
     def delete_account(account_id: int) -> dict[str, Any]:

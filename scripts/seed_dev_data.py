@@ -323,6 +323,32 @@ def seed_dev_environment(
             last_sync_at=(now - timedelta(days=30)).isoformat(),
         )
 
+        # Record completed Takeout export batches per account (alice=fresh, bob=46d stale, archive=60d disabled)
+        alice_export_iso = (now - timedelta(hours=4)).isoformat()
+        bob_export_iso = (now - timedelta(days=46)).isoformat()
+        archive_export_iso = (now - timedelta(days=60)).isoformat()
+        db.record_batch(
+            "alice",
+            "takeout-20260805T030000Z",
+            "completed",
+            {"new_imported": 12},
+            processed_at=alice_export_iso,
+        )
+        db.record_batch(
+            "bob",
+            "takeout-20260620T030000Z",
+            "completed",
+            {"new_imported": 8},
+            processed_at=bob_export_iso,
+        )
+        db.record_batch(
+            "archive",
+            "takeout-20260606T030000Z",
+            "completed",
+            {"new_imported": 1},
+            processed_at=archive_export_iso,
+        )
+
         # 2. Active photos + 2 perceptual duplicate pairs in /dupes_review/
         dt1 = datetime(2025, 7, 14, 19, 22, 10, tzinfo=timezone.utc)
         w1_path = photos_dir / "2025" / "07" / "2025-07-14_15-22-10_IMG_4821.HEIC"
@@ -367,8 +393,8 @@ def seed_dev_environment(
                 capture_date=(dt1 + timedelta(minutes=2)).isoformat(),
                 capture_epoch=int((dt1 + timedelta(minutes=2)).timestamp()),
                 source_account="bob",
-                export_batch_id="takeout-20260715T080000Z",
-                processed_at=(now - timedelta(hours=4)).isoformat(),
+                export_batch_id="takeout-20260620T030000Z",
+                processed_at=bob_export_iso,
                 status="quarantined",
                 duplicate_of_id=w1_id,
                 hamming_distance=1,
@@ -397,8 +423,8 @@ def seed_dev_environment(
                 capture_date=dt2.isoformat(),
                 capture_epoch=int(dt2.timestamp()),
                 source_account="bob",
-                export_batch_id="takeout-20260805T030000Z",
-                processed_at=(now - timedelta(hours=6)).isoformat(),
+                export_batch_id="takeout-20260620T030000Z",
+                processed_at=bob_export_iso,
                 status="active",
             )
         )
@@ -471,8 +497,8 @@ def seed_dev_environment(
                 capture_date=vid_dt.isoformat(),
                 capture_epoch=int(vid_dt.timestamp()),
                 source_account="bob",
-                export_batch_id="takeout-20260805T030000Z",
-                processed_at=(now - timedelta(hours=6)).isoformat(),
+                export_batch_id="takeout-20260620T030000Z",
+                processed_at=bob_export_iso,
                 status="active",
             )
         )
@@ -518,7 +544,13 @@ def seed_dev_environment(
                     capture_epoch=int(g_dt.timestamp()),
                     source_account=g_acc,
                     export_batch_id="takeout-20260805T030000Z",
-                    processed_at=(now - timedelta(hours=10)).isoformat(),
+                    processed_at=(
+                        bob_export_iso
+                        if g_acc == "bob"
+                        else archive_export_iso
+                        if g_acc == "archive"
+                        else (now - timedelta(hours=10)).isoformat()
+                    ),
                     status="active",
                 )
             )
@@ -542,7 +574,7 @@ def seed_dev_environment(
                     capture_epoch=int(dt1.timestamp()),
                     source_account="bob",
                     export_batch_id="takeout-20260601T030000Z",
-                    processed_at=(now - timedelta(days=12)).isoformat(),
+                    processed_at=(now - timedelta(days=52)).isoformat(),
                     status="purged",
                     duplicate_of_id=w1_id,
                     hamming_distance=3,

@@ -143,7 +143,11 @@ class NtfyNotifier:
         if actions:
             formatted_actions: list[str] = []
             for label, path in actions:
-                url = self._app_url(path)
+                url = (
+                    path
+                    if path.startswith(("http://", "https://"))
+                    else self._app_url(path)
+                )
                 if url:
                     safe_label = _ascii_header(label).replace(",", "").replace(";", "")
                     formatted_actions.append(f"view, {safe_label}, {_ascii_header(url)}")
@@ -348,6 +352,44 @@ class NtfyNotifier:
             tags=["key"],
             click_path="/accounts",
             actions=[("Reconnect Account", "/accounts")],
+        )
+
+    def notify_account_stale_export(
+        self,
+        *,
+        account_name: str,
+        days_since_export: int,
+        threshold_days: int,
+        last_export_at: Optional[str] = None,
+        email: Optional[str] = None,
+    ) -> bool:
+        """Alert when an enabled account has not received a new Takeout export within threshold_days."""
+        if not self.enabled:
+            return False
+        acct_label = f"'{account_name}' ({email})" if email else f"'{account_name}'"
+        day_word = "day" if days_since_export == 1 else "days"
+        if last_export_at:
+            detail = (
+                f"No new Google Takeout export has been processed for {acct_label} in "
+                f"{days_since_export} {day_word} (threshold: {threshold_days} days).\n"
+                "Google Takeout schedules expire after 1 year — verify or renew the scheduled export."
+            )
+        else:
+            detail = (
+                f"No Google Takeout export has been processed for {acct_label} since connecting "
+                f"{days_since_export} {day_word} ago (threshold: {threshold_days} days).\n"
+                "Verify that a scheduled Google Photos Takeout export is active for this account."
+            )
+        return self.send(
+            title=f"PhotoUnbox: Takeout Renewal Needed ({account_name})",
+            message=detail,
+            priority="default",
+            tags=["calendar"],
+            click_path="/accounts",
+            actions=[
+                ("View Accounts", "/accounts"),
+                ("Open Takeout", "https://takeout.google.com/"),
+            ],
         )
 
     def notify_backup_failed(

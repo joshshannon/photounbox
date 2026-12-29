@@ -76,6 +76,7 @@ export interface AppConfigSummary {
   phash_window_hours: number
   edit_policy?: EditPolicy | string
   run_log_retention_days?: number
+  stale_export_alert_days?: number
   tz: string
 }
 
@@ -145,6 +146,9 @@ export interface AccountItem {
   status: 'healthy' | 'needs_reauth' | 'error' | string
   last_error: string | null
   last_sync_at: string | null
+  last_export_at?: string | null
+  days_since_export?: number | null
+  stale_export?: boolean
   token_expiry: string | null
   scopes: string[]
   created_at: string | null

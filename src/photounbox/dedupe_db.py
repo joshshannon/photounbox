@@ -107,6 +107,73 @@ CREATE TABLE IF NOT EXISTS sync_runs (
 """
 
 
+def _parse_utc_iso(raw: Optional[str]) -> Optional[datetime]:
+    if not raw or not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    if cleaned.endswith("Z"):
+        cleaned = cleaned[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(cleaned)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+@dataclass(frozen=True)
+class AccountExportFreshness:
+    """Computed Takeout export freshness state for a connected Google account."""
+
+    last_export_at: Optional[str]
+    days_since_export: Optional[int]
+    stale_export: bool
+
+
+def evaluate_account_freshness(
+    account: "AccountRecord",
+    last_export_at: Optional[str],
+    *,
+    threshold_days: int = 40,
+    now_utc: Optional[datetime] = None,
+) -> AccountExportFreshness:
+    """Evaluate how long it has been since an account processed a Takeout export."""
+    now = now_utc or datetime.now(timezone.utc)
+    ref_iso = last_export_at or account.created_at
+    ref_dt = _parse_utc_iso(ref_iso)
+    days_since: Optional[int] = None
+    if ref_dt is not None:
+        elapsed_sec = max(0.0, (now - ref_dt).total_seconds())
+        days_since = int(elapsed_sec // 86400)
+    is_stale = bool(
+        account.enabled
+        and threshold_days > 0
+        and days_since is not None
+        and days_since >= threshold_days
+    )
+    return AccountExportFreshness(
+        last_export_at=last_export_at,
+        days_since_export=days_since,
+        stale_export=is_stale,
+    )
+
+
+def should_send_stale_export_alert(
+    account: "AccountRecord",
+    freshness: AccountExportFreshness,
+) -> bool:
+    """Return True if an Ntfy renewal reminder should be emitted for this stale account."""
+    if not freshness.stale_export or not account.enabled:
+        return False
+    # Accounts needing OAuth re-auth already receive urgent re-auth notifications
+    if account.status == "needs_reauth":
+        return False
+    return True
+
+
 @dataclass
 class AccountRecord:
     """Connected Google Drive account stored in SQLite with OAuth 2.0 refresh token."""
@@ -127,8 +194,20 @@ class AccountRecord:
     updated_at: Optional[str] = None
     id: Optional[int] = None
 
-    def to_public_dict(self) -> dict[str, Any]:
+    def to_public_dict(
+        self,
+        *,
+        last_export_at: Optional[str] = None,
+        stale_threshold_days: int = 40,
+        now_utc: Optional[datetime] = None,
+    ) -> dict[str, Any]:
         """Serialize account metadata for the Web UI without leaking OAuth tokens."""
+        freshness = evaluate_account_freshness(
+            self,
+            last_export_at,
+            threshold_days=stale_threshold_days,
+            now_utc=now_utc,
+        )
         return {
             "id": self.id,
             "name": self.name,
@@ -138,6 +217,9 @@ class AccountRecord:
             "status": self.status,
             "last_error": self.last_error,
             "last_sync_at": self.last_sync_at,
+            "last_export_at": freshness.last_export_at,
+            "days_since_export": freshness.days_since_export,
+            "stale_export": freshness.stale_export,
             "token_expiry": self.token_expiry,
             "scopes": self.scopes or [],
             "created_at": self.created_at,
@@ -591,6 +673,38 @@ class DedupeDB:
             (status, last_error, last_sync_at, now_iso, account_id),
         )
         self._conn.commit()
+
+    def get_latest_export_timestamps(self) -> dict[str, str]:
+        """Return the newest completed export timestamp (UTC ISO) per account name."""
+        latest: dict[str, tuple[datetime, str]] = {}
+
+        def _consider(account_name: str, raw_ts: Optional[str]) -> None:
+            dt = _parse_utc_iso(raw_ts)
+            if dt is None or not raw_ts:
+                return
+            existing = latest.get(account_name)
+            if existing is None or dt > existing[0]:
+                latest[account_name] = (dt, raw_ts)
+
+        for row in self._conn.execute(
+            """
+            SELECT account, processed_at
+            FROM processed_batches
+            WHERE status = 'completed'
+            """
+        ).fetchall():
+            _consider(str(row["account"]), row["processed_at"])
+
+        for row in self._conn.execute(
+            """
+            SELECT source_account, MAX(processed_at) AS max_processed_at
+            FROM media_files
+            GROUP BY source_account
+            """
+        ).fetchall():
+            _consider(str(row["source_account"]), row["max_processed_at"])
+
+        return {acc: raw for acc, (_dt, raw) in latest.items()}
 
     def delete_account(self, account_id: int) -> bool:
         cur = self._conn.execute("DELETE FROM accounts WHERE id = ?", (account_id,))
@@ -1579,8 +1693,10 @@ class DedupeDB:
         batch_id: str,
         status: str,
         stats: dict[str, Any],
+        *,
+        processed_at: Optional[str] = None,
     ) -> None:
-        now_iso = datetime.now(timezone.utc).isoformat()
+        now_iso = processed_at or datetime.now(timezone.utc).isoformat()
         self._conn.execute(
             """
             INSERT INTO processed_batches (account, batch_id, status, stats_json, processed_at)

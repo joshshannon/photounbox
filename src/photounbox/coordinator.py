@@ -11,7 +11,7 @@ from typing import Callable, Optional
 
 from .backup_db import BackupResult, create_db_backup
 from .config import AppConfig
-from .dedupe_db import DedupeDB
+from .dedupe_db import DedupeDB, evaluate_account_freshness, should_send_stale_export_alert
 from .drive_fetcher import GoogleDriveFetcher
 from .edit_reconciler import EditReconcileSummary, reconcile_existing_edits
 from .exif_writer import ExifToolWrapper
@@ -255,6 +255,8 @@ class SyncCoordinator:
                 duration_seconds=time.monotonic() - started_monotonic,
                 failure_details=summary.collect_failure_details(),
             )
+            if not dry_run and not local_only:
+                self.check_stale_account_exports(account_filter=account_filter)
             return summary
         except SyncCancelledError as exc:
             logger.warning("Sync run %s cancelled cleanly: %s", run_id, exc)
@@ -329,6 +331,52 @@ class SyncCoordinator:
             self._cancel_event.clear()
             self._active_run = None
             self._lock.release()
+
+    def check_stale_account_exports(
+        self,
+        *,
+        account_filter: Optional[str] = None,
+        now_utc: Optional[datetime] = None,
+    ) -> list[str]:
+        """Check enabled accounts for overdue Takeout exports and emit per-account Ntfy reminders."""
+        threshold = self.config.stale_export_alert_days
+        if threshold <= 0 or not self.config.db_path.exists():
+            return []
+
+        now = now_utc or datetime.now(timezone.utc)
+        alerted_accounts: list[str] = []
+        try:
+            with DedupeDB(self.config.db_path) as db:
+                latest_exports = db.get_latest_export_timestamps()
+                for acc in db.list_accounts(enabled_only=True):
+                    if account_filter and acc.name != account_filter:
+                        continue
+                    freshness = evaluate_account_freshness(
+                        acc,
+                        latest_exports.get(acc.name),
+                        threshold_days=threshold,
+                        now_utc=now,
+                    )
+                    if not should_send_stale_export_alert(acc, freshness):
+                        continue
+                    days_since = freshness.days_since_export or threshold
+                    logger.warning(
+                        "Account %s has not received a Takeout export in %d day(s) (threshold=%d)",
+                        acc.name,
+                        days_since,
+                        threshold,
+                    )
+                    if self.notifier.notify_account_stale_export(
+                        account_name=acc.name,
+                        days_since_export=days_since,
+                        threshold_days=threshold,
+                        last_export_at=freshness.last_export_at,
+                        email=acc.email,
+                    ):
+                        alerted_accounts.append(acc.name)
+        except Exception as exc:
+            logger.warning("Could not evaluate stale Takeout exports: %s", exc)
+        return alerted_accounts
 
     def run_db_backup(self, *, notify_on_failure: bool = False) -> BackupResult:
         """Create an online SQLite hot backup in BACKUP_DIR and enforce retention."""

@@ -172,7 +172,9 @@
                 <v-avatar
                   :color="
                     acc.status === 'healthy'
-                      ? 'success'
+                      ? acc.stale_export
+                        ? 'warning'
+                        : 'success'
                       : acc.status === 'needs_reauth'
                         ? 'warning'
                         : 'error'
@@ -182,15 +184,33 @@
                 >
                   <v-icon
                     :icon="
-                      acc.status === 'healthy' ? 'mdi-cloud-check-outline' : 'mdi-account-alert-outline'
+                      acc.status === 'healthy'
+                        ? acc.stale_export
+                          ? 'mdi-calendar-alert'
+                          : 'mdi-cloud-check-outline'
+                        : 'mdi-account-alert-outline'
                     "
                   />
                 </v-avatar>
               </template>
 
-              <v-list-item-title class="font-weight-medium d-flex align-center ga-2">
+              <v-list-item-title class="font-weight-medium d-flex flex-wrap align-center ga-2">
                 <span>{{ acc.name }}</span>
                 <v-chip v-if="!acc.enabled" size="x-small" variant="tonal">Disabled</v-chip>
+                <v-chip
+                  v-if="acc.stale_export"
+                  size="x-small"
+                  variant="tonal"
+                  color="warning"
+                  prepend-icon="mdi-calendar-alert"
+                  :data-testid="`dashboard-stale-badge-${acc.name}`"
+                >
+                  Takeout Stale ({{ acc.days_since_export }}d)
+                  <v-tooltip activator="parent" location="top">
+                    No Takeout export processed in {{ acc.days_since_export }} days (threshold:
+                    {{ status?.config.stale_export_alert_days ?? 40 }} days)
+                  </v-tooltip>
+                </v-chip>
               </v-list-item-title>
               <v-list-item-subtitle>
                 {{ acc.email || '—' }} · Folder: <span class="mono-code">{{ acc.drive_folder }}</span>
@@ -346,10 +366,10 @@ function runDurationLabel(run: SyncRunItem): string {
 }
 
 const healthyAccountsCount = computed(
-  () => accounts.value.filter((a) => a.status === 'healthy').length,
+  () => accounts.value.filter((a) => a.status === 'healthy' && !a.stale_export).length,
 )
 const attentionAccountsCount = computed(
-  () => accounts.value.filter((a) => a.status !== 'healthy').length,
+  () => accounts.value.filter((a) => a.status !== 'healthy' || Boolean(a.stale_export)).length,
 )
 const recentRuns = computed(() => runs.value.slice(0, 5))
 </script>

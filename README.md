@@ -11,7 +11,7 @@ A self-hosted, multi-account, viewer-agnostic Docker container that automaticall
 - **Pure Python + `exiftool` only** — zero coupling to Immich, `immich-go`, Plex, or any photo manager's API or database, and **no `rclone`, `ffmpeg`, or manual config files**.
 - **Built-in Material Design 3 Web UI (Vue 3 + Vite + Vuetify 4, port `8080`)** — Light / Dark / System mode, Dashboard with live active sync progress, **Photo Library** browser (timeline scrubber, video & Live Photo playback, multi-select permanent purge), 1-click Google OAuth 2.0 account connect/reconnect, **Sync Runs History** (with per-run logs & run deletion), dedicated **Container Logs**, side-by-side **Dupes Review** (with full-screen decision lightbox, keyboard shortcuts, swipe, and clickable Google Maps GPS links), and read-only **System Config** with Database Backups and Ntfy testing.
 - **Automated nightly SQLite backups & self-healing library restore** — hot SQLite snapshots in `/backups` remember all accounts and duplicate/purge decisions without backing up raw photo files; restoring `sync.db` and re-syncing Takeouts automatically restores missing library files while keeping purged/superseded items skipped.
-- **Ntfy push notifications** — single `NTFY_URL` env var sends alerts for manual runs, non-skipped scheduled runs (start & finish), Google OAuth re-auth failures, scheduled backup errors, and interrupted container restarts.
+- **Ntfy push notifications & renewal reminders** — single `NTFY_URL` env var sends alerts for manual runs, non-skipped scheduled runs (start & finish), Google OAuth re-auth failures, per-account stale Takeout renewal reminders (`STALE_EXPORT_ALERT_DAYS`, default 40 days), scheduled backup errors, and interrupted container restarts.
 - **Single-container deployment** — multi-stage Docker build compiles the Vue SPA in `node:26-slim` and serves only static assets from the final hardened Chainguard `wolfi-base` (Python 3.15, non-root) runtime.
 - **No album clutter, no leftover `.json` sidecars** — `/photos` is a plain, self-contained `YYYY/MM/` tree readable by any photo viewer or file browser.
 - **Multi-account & idempotent** — safely merges exports from multiple Google accounts (e.g., you + spouse) and handles Google's annual full re-exports without duplicating files.
@@ -148,7 +148,7 @@ Log in to [Google Takeout](https://takeout.google.com/) separately for **each** 
    - **File type & size:** `.zip` (e.g., `10 GB` or `50 GB` split size — multi-part zips are handled automatically).
 4. Click **Create export**.
 
-> **Annual Renewal Note:** Google Takeout schedules expire after **1 year**. Set a yearly reminder to restart the Takeout schedule on each account. When you restart it next year, Google begins with a **full export** again — `/data/sync.db`'s exact + perceptual deduplication makes full re-exports completely safe and idempotent.
+> **Annual Renewal Note:** Google Takeout schedules expire after **1 year**. PhotoUnbox automatically tracks each connected account's last processed Takeout export, flags overdue accounts with a **Takeout Stale** badge in the UI, and sends a per-account Ntfy renewal reminder after `STALE_EXPORT_ALERT_DAYS` (default `40` days) with no new export. When you restart the schedule next year, Google begins with a **full export** again — `/data/sync.db`'s exact + perceptual deduplication makes full re-exports completely safe and idempotent.
 
 ---
 
@@ -214,7 +214,8 @@ docker run --rm -v "$(pwd)/tests:/app/tests:ro" photounbox:test
 | `SCHEDULE_CRON` | `0 3 * * *` | 5-field cron schedule (in container `TZ`). |
 | `BACKUP_CRON` | `0 2 * * *` | 5-field cron schedule for nightly online SQLite backups to `BACKUP_DIR` (`off` disables). |
 | `BACKUP_RETENTION_COUNT` | `7` | Number of most recent SQLite backup files to retain in `BACKUP_DIR` (`0` keeps all). |
-| `NTFY_URL` | *(empty)* | Optional combined Ntfy server URL and topic (e.g., `http://ntfy/photounbox`) for sync, OAuth re-auth, backup failure, and restart alerts. |
+| `NTFY_URL` | *(empty)* | Optional combined Ntfy server URL and topic (e.g., `http://ntfy/photounbox`) for sync, OAuth re-auth, renewal, backup failure, and restart alerts. |
+| `STALE_EXPORT_ALERT_DAYS` | `40` | Flag enabled accounts with a **Takeout Stale** badge in the UI and send a per-account Ntfy renewal reminder on each sync after N days without a processed Takeout export (`0` disables). |
 | `RUN_ON_STARTUP` | `false` | Run an immediate sync pass when starting in `daemon` mode. |
 | `DRY_RUN` | `false` | Simulate scheduled runs without modifying `/photos`, `/dupes_review`, SQLite, or Drive. |
 | `DELETE_FROM_DRIVE` | `false` | Delete processed Takeout zips from Drive **only** after a zero-error batch when `DRY_RUN=false`. |

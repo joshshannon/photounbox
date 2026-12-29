@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -294,3 +294,199 @@ def test_web_api_config_and_test_notification_endpoint(app_config: AppConfig) ->
         fail_resp = client_enabled.post("/api/notifications/test")
         assert fail_resp.status_code == 502
         assert "unreachable" in fail_resp.json()["detail"]
+
+
+def test_stale_export_alert_config_default_custom_and_disable() -> None:
+    cfg_default = load_app_config({})
+    assert cfg_default.stale_export_alert_days == 40
+
+    cfg_custom = load_app_config({"STALE_EXPORT_ALERT_DAYS": "65"})
+    assert cfg_custom.stale_export_alert_days == 65
+    sections = {s["id"]: s for s in cfg_custom.to_public_config_sections()}
+    notif_items = {item["env"]: item for item in sections["notifications"]["items"]}
+    assert notif_items["STALE_EXPORT_ALERT_DAYS"]["value"] == "65 days"
+    assert notif_items["STALE_EXPORT_ALERT_DAYS"]["default_value"] == "40 days"
+    assert notif_items["STALE_EXPORT_ALERT_DAYS"]["is_custom"] is True
+
+    cfg_off = load_app_config({"STALE_EXPORT_ALERT_DAYS": "0"})
+    assert cfg_off.stale_export_alert_days == 0
+    sections_off = {s["id"]: s for s in cfg_off.to_public_config_sections()}
+    notif_off = {item["env"]: item for item in sections_off["notifications"]["items"]}
+    assert notif_off["STALE_EXPORT_ALERT_DAYS"]["value"] == "Disabled (0)"
+
+    with pytest.raises(ConfigError):
+        load_app_config({"STALE_EXPORT_ALERT_DAYS": "-5"})
+
+
+def test_per_account_stale_export_alerts_reset_and_web_api(
+    app_config: AppConfig,
+) -> None:
+    """Checks each enabled account independently, exposes per-account stale badges via API,
+    sends one Ntfy message per stale account on each sync, and clears when a fresh batch lands."""
+    app_config.ntfy_url = "http://ntfy/photounbox"
+    app_config.base_url = "https://photos.example.com"
+    app_config.stale_export_alert_days = 40
+    app_config.data_dir.mkdir(parents=True, exist_ok=True)
+
+    now = datetime.now(timezone.utc)
+    with DedupeDB(app_config.db_path) as db:
+        # 1. alice: enabled, healthy, last export 45 days ago -> STALE + Ntfy alert
+        db.upsert_account(
+            name="alice",
+            email="alice@example.com",
+            drive_folder="Takeout",
+            access_token="t1",
+            refresh_token="r1",
+            enabled=True,
+        )
+        db.record_batch(
+            "alice",
+            "takeout-alice-old",
+            "completed",
+            {"new_imported": 10},
+            processed_at=(now - timedelta(days=45)).isoformat(),
+        )
+
+        # 2. bob: enabled, healthy, never exported, connected 42 days ago -> STALE + Ntfy alert
+        bob = db.upsert_account(
+            name="bob",
+            email="bob@example.com",
+            drive_folder="Takeout",
+            access_token="t2",
+            refresh_token="r2",
+            enabled=True,
+        )
+        db._conn.execute(
+            "UPDATE accounts SET created_at = ? WHERE id = ?",
+            ((now - timedelta(days=42)).isoformat(), bob.id),
+        )
+        db._conn.commit()
+
+        # 3. carol: enabled, healthy, last export 12 days ago -> FRESH (no badge, no alert)
+        db.upsert_account(
+            name="carol",
+            email="carol@example.com",
+            drive_folder="Takeout",
+            access_token="t3",
+            refresh_token="r3",
+            enabled=True,
+        )
+        db.record_batch(
+            "carol",
+            "takeout-carol-fresh",
+            "completed",
+            {"new_imported": 5},
+            processed_at=(now - timedelta(days=12)).isoformat(),
+        )
+
+        # 4. dave: disabled, last export 90 days ago -> NOT stale (disabled)
+        db.upsert_account(
+            name="dave",
+            email="dave@example.com",
+            drive_folder="Takeout",
+            access_token="t4",
+            refresh_token="r4",
+            enabled=False,
+        )
+        db.record_batch(
+            "dave",
+            "takeout-dave-old",
+            "completed",
+            {"new_imported": 3},
+            processed_at=(now - timedelta(days=90)).isoformat(),
+        )
+
+        # 5. eve: enabled, needs_reauth, last export 60 days ago -> stale badge in UI,
+        #    but skipped for stale Ntfy (already receives urgent re-auth alerts)
+        eve = db.upsert_account(
+            name="eve",
+            email="eve@example.com",
+            drive_folder="Takeout",
+            access_token="t5",
+            refresh_token="r5",
+            enabled=True,
+        )
+        db.update_account_status(eve.id, status="needs_reauth", last_error="revoked")
+        db.record_batch(
+            "eve",
+            "takeout-eve-old",
+            "completed",
+            {"new_imported": 2},
+            processed_at=(now - timedelta(days=60)).isoformat(),
+        )
+
+    notifier = NtfyNotifier.from_config(app_config)
+    sent: list[dict[str, Any]] = []
+    notifier.send = lambda **kwargs: sent.append(kwargs) or True  # type: ignore[method-assign]
+
+    def _list_batches_for_account(account: Any, **_kwargs: Any) -> list[Any]:
+        if account.name == "eve":
+            raise DriveAuthError("OAuth refresh token revoked")
+        return []
+
+    fetcher = MagicMock(spec=GoogleDriveFetcher)
+    fetcher.list_batches.side_effect = _list_batches_for_account
+    coordinator = SyncCoordinator(
+        app_config,
+        drive_fetcher_factory=lambda _cfg: fetcher,
+        notifier=notifier,
+    )
+    app = create_web_app(app_config, coordinator)
+    client = TestClient(app)
+
+    status_resp = client.get("/api/status").json()
+    assert status_resp["config"]["stale_export_alert_days"] == 40
+
+    accounts_by_name = {a["name"]: a for a in client.get("/api/accounts").json()["accounts"]}
+    assert accounts_by_name["alice"]["stale_export"] is True
+    assert accounts_by_name["alice"]["days_since_export"] == 45
+    assert accounts_by_name["alice"]["last_export_at"] is not None
+
+    assert accounts_by_name["bob"]["stale_export"] is True
+    assert accounts_by_name["bob"]["days_since_export"] == 42
+    assert accounts_by_name["bob"]["last_export_at"] is None
+
+    assert accounts_by_name["carol"]["stale_export"] is False
+    assert accounts_by_name["carol"]["days_since_export"] == 12
+
+    assert accounts_by_name["dave"]["stale_export"] is False
+    assert accounts_by_name["dave"]["days_since_export"] == 90
+
+    assert accounts_by_name["eve"]["stale_export"] is True
+    assert accounts_by_name["eve"]["days_since_export"] == 60
+
+    # Triggering a scheduled cron sync emits ONE renewal message per healthy stale account
+    # (alice & bob) and skips eve (which receives the urgent Re-auth Required alert instead).
+    coordinator.run_blocking(trigger="cron", dry_run=False, local_only=False)
+    by_title = {msg["title"]: msg for msg in sent}
+    assert "PhotoUnbox: Takeout Renewal Needed (alice)" in by_title
+    assert "PhotoUnbox: Takeout Renewal Needed (bob)" in by_title
+    assert "PhotoUnbox: Takeout Renewal Needed (eve)" not in by_title
+    assert "PhotoUnbox: Re-auth Required (eve)" in by_title
+    assert "45 days" in by_title["PhotoUnbox: Takeout Renewal Needed (alice)"]["message"]
+    assert "alice@example.com" in by_title["PhotoUnbox: Takeout Renewal Needed (alice)"]["message"]
+    assert by_title["PhotoUnbox: Takeout Renewal Needed (alice)"]["tags"] == ["calendar"]
+    assert ("Open Takeout", "https://takeout.google.com/") in by_title[
+        "PhotoUnbox: Takeout Renewal Needed (alice)"
+    ]["actions"]
+    assert "since connecting 42 days ago" in by_title["PhotoUnbox: Takeout Renewal Needed (bob)"]["message"]
+    sent.clear()
+
+    # Running again while still stale continues reminding on every sync until resolved
+    alerted_again = coordinator.check_stale_account_exports()
+    assert set(alerted_again) == {"alice", "bob"}
+    assert len(sent) == 2
+    sent.clear()
+
+    # When a new Takeout batch completes for alice, her stale state clears and only bob alerts
+    with DedupeDB(app_config.db_path) as db:
+        db.record_batch("alice", "takeout-alice-new", "completed", {"new_imported": 4})
+
+    accounts_after = {a["name"]: a for a in client.get("/api/accounts").json()["accounts"]}
+    assert accounts_after["alice"]["stale_export"] is False
+    assert accounts_after["alice"]["days_since_export"] == 0
+
+    alerted_after_alice_renewed = coordinator.check_stale_account_exports()
+    assert alerted_after_alice_renewed == ["bob"]
+    assert len(sent) == 1
+    assert sent[0]["title"] == "PhotoUnbox: Takeout Renewal Needed (bob)"

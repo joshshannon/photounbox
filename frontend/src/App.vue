@@ -328,8 +328,11 @@ const runBadgeLabel = computed(() => {
   return xs.value ? 'Syncing' : 'Sync Running'
 })
 
-const needsReauthCount = computed(
-  () => accounts.value.filter((a) => a.status === 'needs_reauth' || a.status === 'error').length,
+const accountsAttentionCount = computed(
+  () =>
+    accounts.value.filter(
+      (a) => a.status === 'needs_reauth' || a.status === 'error' || Boolean(a.stale_export),
+    ).length,
 )
 
 const navItems = computed(() => [
@@ -347,7 +350,7 @@ const navItems = computed(() => [
     to: '/accounts',
     label: 'Google Accounts',
     icon: 'mdi-account-multiple-outline',
-    badge: needsReauthCount.value,
+    badge: accountsAttentionCount.value,
     badgeColor: 'warning',
   },
   { name: 'runs', to: '/runs', label: 'Sync Runs', icon: 'mdi-history', badge: 0, badgeColor: 'primary' },

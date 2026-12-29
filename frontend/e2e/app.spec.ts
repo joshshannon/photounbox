@@ -46,6 +46,9 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await expect(page.getByTestId('kpi-library-subtitle')).toHaveText('Active unique files in /photos')
     await expect(page.getByTestId('kpi-library-card')).not.toContainText('Edits:')
     await expect(page.getByTestId('kpi-accounts-count')).toContainText('3')
+    await expect(page.getByTestId('dashboard-stale-badge-bob')).toContainText('Takeout Stale')
+    await expect(page.getByTestId('dashboard-stale-badge-alice')).toHaveCount(0)
+    await expect(page.getByTestId('dashboard-stale-badge-archive')).toHaveCount(0)
     await expect(page.getByTestId('kpi-quarantined')).toContainText('2')
 
     // Clicking the Library Photos KPI card navigates to /library
@@ -101,6 +104,10 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await expect(page).toHaveTitle('PhotoUnbox - Google Accounts')
     await expect(page.getByTestId('accounts-table')).toContainText('alice@example.com')
     await expect(page.getByTestId('accounts-table')).toContainText('Needs Re-auth')
+    await expect(page.getByTestId('stale-exports-banner')).toContainText('bob')
+    await expect(page.getByTestId('stale-export-badge-bob')).toContainText('Takeout Stale (46d)')
+    await expect(page.getByTestId('stale-export-badge-alice')).toHaveCount(0)
+    await expect(page.getByTestId('stale-export-badge-archive')).toHaveCount(0)
     await expect(page.getByTestId('redirect-uri-chip')).toHaveCount(0)
 
     // Dark screenshot
@@ -960,6 +967,8 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await expect(page.getByTestId('config-section-storage_runtime')).toBeVisible()
     await expect(page.getByTestId('config-section-notifications')).toBeVisible()
     await expect(page.getByTestId('config-row-NTFY_URL')).toBeVisible()
+    await expect(page.getByTestId('config-row-STALE_EXPORT_ALERT_DAYS')).toBeVisible()
+    await expect(page.getByTestId('config-value-STALE_EXPORT_ALERT_DAYS')).toContainText('40 days')
     await expect(page.getByTestId('ntfy-test-btn')).toBeDisabled()
     await expect(page.getByTestId('config-row-BACKUP_CRON')).toBeVisible()
     await expect(page.getByTestId('config-row-BACKUP_RETENTION_COUNT')).toBeVisible()

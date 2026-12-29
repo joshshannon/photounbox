@@ -69,6 +69,42 @@
       </v-card-text>
     </v-card>
 
+    <!-- Stale Takeout Renewal Alert Banner -->
+    <v-alert
+      v-if="staleAccounts.length > 0"
+      type="warning"
+      variant="tonal"
+      rounded="xl"
+      class="mb-5"
+      data-testid="stale-exports-banner"
+    >
+      <div class="d-flex flex-wrap align-center justify-space-between ga-3">
+        <div>
+          <div class="font-weight-medium mb-1">
+            Google Takeout renewal needed for
+            {{ staleAccounts.map((a) => a.name).join(', ') }}
+          </div>
+          <div class="text-body-2">
+            No new Takeout export has been processed within the
+            <strong>{{ staleThresholdDays }}-day</strong> alert window. Google Takeout schedules
+            expire after 1 year — verify or restart scheduled exports for the flagged account(s).
+          </div>
+        </div>
+        <v-btn
+          variant="tonal"
+          color="warning"
+          size="small"
+          prepend-icon="mdi-open-in-new"
+          href="https://takeout.google.com/"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="open-takeout-renewal-btn"
+        >
+          Open Google Takeout
+        </v-btn>
+      </div>
+    </v-alert>
+
     <!-- Connected Accounts Table -->
     <v-card class="md3-card">
       <v-card-item class="py-4 px-5">
@@ -102,7 +138,7 @@
               variant="outlined"
               hide-details
               class="mono-code"
-              style="width: 138px"
+              style="width: 120px"
               :aria-label="`Drive folder for ${item.name}`"
               :data-testid="`folder-input-${item.name}`"
             />
@@ -121,36 +157,51 @@
 
         <template #item.status="{ item }">
           <div class="py-2">
-            <v-chip
-              size="small"
-              variant="tonal"
-              :color="
-                item.status === 'healthy'
-                  ? 'success'
-                  : item.status === 'needs_reauth'
-                    ? 'warning'
-                    : 'error'
-              "
-              :prepend-icon="
-                item.status === 'healthy'
-                  ? 'mdi-check-circle-outline'
-                  : item.status === 'needs_reauth'
-                    ? 'mdi-key-alert-outline'
-                    : 'mdi-alert-circle-outline'
-              "
-            >
-              {{
-                item.status === 'healthy'
-                  ? 'Healthy'
-                  : item.status === 'needs_reauth'
-                    ? 'Needs Re-auth'
-                    : 'Error'
-              }}
-            </v-chip>
+            <div class="d-flex flex-wrap align-center ga-1">
+              <v-chip
+                size="small"
+                variant="tonal"
+                :color="
+                  item.status === 'healthy'
+                    ? 'success'
+                    : item.status === 'needs_reauth'
+                      ? 'warning'
+                      : 'error'
+                "
+                :prepend-icon="
+                  item.status === 'healthy'
+                    ? 'mdi-check-circle-outline'
+                    : item.status === 'needs_reauth'
+                      ? 'mdi-key-alert-outline'
+                      : 'mdi-alert-circle-outline'
+                "
+              >
+                {{
+                  item.status === 'healthy'
+                    ? 'Healthy'
+                    : item.status === 'needs_reauth'
+                      ? 'Needs Re-auth'
+                      : 'Error'
+                }}
+              </v-chip>
+              <v-chip
+                v-if="item.stale_export"
+                size="small"
+                variant="tonal"
+                color="warning"
+                prepend-icon="mdi-calendar-alert"
+                :data-testid="`stale-export-badge-${item.name}`"
+              >
+                Takeout Stale ({{ item.days_since_export }}d)
+                <v-tooltip activator="parent" location="top">
+                  {{ staleTooltip(item) }}
+                </v-tooltip>
+              </v-chip>
+            </div>
             <div
               v-if="item.last_error"
               class="text-caption text-error mt-1"
-              style="max-width: 185px; white-space: normal; line-height: 1.35"
+              style="max-width: 175px; white-space: normal; line-height: 1.35"
             >
               {{ item.last_error }}
             </div>
@@ -171,7 +222,22 @@
         </template>
 
         <template #item.last_sync_at="{ item }">
-          <span class="text-body-2 text-no-wrap">{{ formatDateTime(item.last_sync_at) }}</span>
+          <div class="py-2">
+            <div class="text-body-2 text-no-wrap">{{ formatDateTime(item.last_sync_at) }}</div>
+            <div
+              :class="[
+                'text-caption text-no-wrap',
+                item.stale_export ? 'text-warning font-weight-medium' : 'text-medium-emphasis',
+              ]"
+              :data-testid="`last-export-${item.name}`"
+            >
+              Export:
+              {{ item.last_export_at ? formatShortDate(item.last_export_at) : 'Never' }}
+              <v-tooltip v-if="item.last_export_at" activator="parent" location="top">
+                Last completed Takeout export: {{ formatDateTime(item.last_export_at) }}
+              </v-tooltip>
+            </div>
+          </div>
         </template>
 
         <template #item.actions="{ item }">
@@ -239,7 +305,7 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import AppDialog from '../components/AppDialog.vue'
 import { api, formatDateTime, type AccountItem } from '../api/client'
 import { useAppState } from '../composables/useAppState'
@@ -256,6 +322,28 @@ const folderDrafts = reactive<Record<number, string>>({})
 const deleteDialogOpen = ref(false)
 const pendingDelete = ref<AccountItem | null>(null)
 
+const staleThresholdDays = computed(() => status.value?.config.stale_export_alert_days ?? 40)
+const staleAccounts = computed(() => accounts.value.filter((a) => Boolean(a.stale_export)))
+
+function formatShortDate(iso: string | null | undefined): string {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  return d.toLocaleDateString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  })
+}
+
+function staleTooltip(acc: AccountItem): string {
+  const days = acc.days_since_export ?? staleThresholdDays.value
+  if (acc.last_export_at) {
+    return `No new Takeout export processed in ${days} days (threshold: ${staleThresholdDays.value} days). Check or renew your Google Takeout schedule.`
+  }
+  return `No Takeout export has been processed since connecting ${days} days ago (threshold: ${staleThresholdDays.value} days).`
+}
+
 watch(
   accounts,
   (list) => {
@@ -269,7 +357,7 @@ watch(
 const headers = [
   { title: 'Account', key: 'name', sortable: true },
   { title: 'Drive Folder', key: 'drive_folder', sortable: false },
-  { title: 'Token Status', key: 'status', sortable: true },
+  { title: 'Status', key: 'status', sortable: true },
   { title: 'Enabled', key: 'enabled', sortable: false },
   { title: 'Last Sync', key: 'last_sync_at', sortable: true },
   { title: 'Actions', key: 'actions', align: 'end' as const, sortable: false },
