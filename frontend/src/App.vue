@@ -172,6 +172,7 @@
       <!-- MD3 Navigation Drawer positioned below full-width Top App Bar -->
       <v-navigation-drawer
         v-model="drawerOpen"
+        touchless
         width="264"
         border="end"
         data-testid="nav-drawer"
