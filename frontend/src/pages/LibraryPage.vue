@@ -428,17 +428,35 @@
       <v-card v-if="activeLightboxItem" color="#0b0d12" class="d-flex flex-column lightbox-card">
         <!-- Lightbox Top Bar -->
         <div
-          class="d-flex align-center justify-space-between ga-2 px-3 px-sm-5 py-2 py-sm-3 border-b"
+          class="d-flex align-center justify-space-between ga-2 px-3 px-sm-5 py-2 py-sm-3 border-b flex-shrink-0 overflow-hidden"
           style="border-color: rgba(255, 255, 255, 0.12) !important"
+          data-testid="library-lightbox-topbar"
         >
-          <div class="d-flex align-center ga-2 min-w-0 flex-grow-1">
+          <div class="d-flex flex-column flex-sm-row align-start align-sm-center ga-0 ga-sm-2 min-w-0 flex-grow-1 overflow-hidden">
             <span
-              class="text-subtitle-2 font-weight-bold text-white text-truncate"
+              class="text-subtitle-2 font-weight-bold text-white text-truncate min-w-0"
+              style="max-width: 100%"
               data-testid="library-lightbox-filename"
             >
               {{ activeLightboxItem.original_filename }}
             </span>
-            <v-chip size="x-small" variant="tonal" color="primary" class="flex-shrink-0">
+            <span
+              v-if="xs"
+              class="text-caption text-medium-emphasis text-no-wrap"
+              style="font-size: 0.7rem !important; line-height: 1.2 !important"
+              data-testid="library-lightbox-counter"
+            >
+              {{ (windowStartOffset + lightboxIndex + 1).toLocaleString() }} /
+              {{ totalCount.toLocaleString() }}
+            </span>
+            <v-chip
+              v-else
+              size="x-small"
+              variant="tonal"
+              color="primary"
+              class="flex-shrink-0"
+              data-testid="library-lightbox-counter"
+            >
               {{ (windowStartOffset + lightboxIndex + 1).toLocaleString() }} /
               {{ totalCount.toLocaleString() }}
             </v-chip>
@@ -447,11 +465,11 @@
           <div class="d-flex align-center flex-shrink-0 ga-1 ga-sm-2">
             <v-btn
               v-if="activeLightboxItem.live_video_url"
-              size="small"
-              :density="xs ? 'comfortable' : 'default'"
+              :size="xs ? 'default' : 'small'"
               :variant="showingLiveVideo ? 'flat' : 'tonal'"
               color="primary"
               :icon="xs"
+              :class="{ 'lightbox-mobile-icon-btn': xs }"
               :prepend-icon="xs ? undefined : (showingLiveVideo ? 'mdi-image-outline' : 'mdi-motion-play-outline')"
               :aria-label="showingLiveVideo ? 'Show Photo' : 'Play Live'"
               data-testid="lightbox-live-toggle-btn"
@@ -460,71 +478,62 @@
               <v-icon
                 v-if="xs"
                 :icon="showingLiveVideo ? 'mdi-image-outline' : 'mdi-motion-play-outline'"
-                size="18"
+                size="22"
               />
               <template v-else>{{ showingLiveVideo ? 'Show Photo' : 'Play Live' }}</template>
             </v-btn>
+            <template v-if="!xs">
+              <v-btn
+                size="small"
+                :variant="infoDrawerOpen ? 'flat' : 'tonal'"
+                :color="infoDrawerOpen ? 'primary' : 'white'"
+                :prepend-icon="infoDrawerOpen ? 'mdi-information' : 'mdi-information-outline'"
+                :aria-label="infoDrawerOpen ? 'Hide info and EXIF' : 'Show info and EXIF'"
+                :aria-pressed="infoDrawerOpen"
+                data-testid="lightbox-info-btn"
+                @click="toggleInfoDrawer"
+              >
+                Info
+                <v-tooltip activator="parent" location="bottom">
+                  Info &amp; EXIF (I)
+                </v-tooltip>
+              </v-btn>
+              <v-btn
+                v-if="activeLightboxItem.file_url"
+                size="small"
+                variant="tonal"
+                color="secondary"
+                prepend-icon="mdi-download-outline"
+                aria-label="Download original file"
+                :href="`${activeLightboxItem.file_url}?download=true`"
+                data-testid="lightbox-download-btn"
+              >
+                Download
+              </v-btn>
+              <v-btn
+                size="small"
+                variant="tonal"
+                color="error"
+                prepend-icon="mdi-delete-forever-outline"
+                aria-label="Purge file"
+                data-testid="lightbox-purge-btn"
+                @click="openPurgeDialog([activeLightboxItem.id])"
+              >
+                Purge
+              </v-btn>
+            </template>
             <v-btn
-              size="small"
-              :density="xs ? 'comfortable' : 'default'"
-              :variant="infoDrawerOpen ? 'flat' : 'tonal'"
-              :color="infoDrawerOpen ? 'primary' : 'white'"
-              :icon="xs"
-              :prepend-icon="xs ? undefined : (infoDrawerOpen ? 'mdi-information' : 'mdi-information-outline')"
-              :aria-label="infoDrawerOpen ? 'Hide info and EXIF' : 'Show info and EXIF'"
-              :aria-pressed="infoDrawerOpen"
-              data-testid="lightbox-info-btn"
-              @click="toggleInfoDrawer"
-            >
-              <v-icon
-                v-if="xs"
-                :icon="infoDrawerOpen ? 'mdi-information' : 'mdi-information-outline'"
-                size="18"
-              />
-              <template v-else>Info</template>
-              <v-tooltip v-if="!xs" activator="parent" location="bottom">
-                Info &amp; EXIF (I)
-              </v-tooltip>
-            </v-btn>
-            <v-btn
-              v-if="activeLightboxItem.file_url"
-              size="small"
-              :density="xs ? 'comfortable' : 'default'"
-              variant="tonal"
-              color="secondary"
-              :icon="xs"
-              :prepend-icon="xs ? undefined : 'mdi-download-outline'"
-              aria-label="Download original file"
-              :href="`${activeLightboxItem.file_url}?download=true`"
-              data-testid="lightbox-download-btn"
-            >
-              <v-icon v-if="xs" icon="mdi-download-outline" size="18" />
-              <template v-else>Download</template>
-            </v-btn>
-            <v-btn
-              size="small"
-              :density="xs ? 'comfortable' : 'default'"
-              variant="tonal"
-              color="error"
-              :icon="xs"
-              :prepend-icon="xs ? undefined : 'mdi-delete-forever-outline'"
-              aria-label="Purge file"
-              data-testid="lightbox-purge-btn"
-              @click="openPurgeDialog([activeLightboxItem.id])"
-            >
-              <v-icon v-if="xs" icon="mdi-delete-forever-outline" size="18" />
-              <template v-else>Purge</template>
-            </v-btn>
-            <v-btn
-              icon="mdi-close"
+              icon
               variant="text"
               color="white"
-              size="small"
-              :density="xs ? 'comfortable' : 'default'"
+              :size="xs ? 'default' : 'small'"
+              :class="{ 'lightbox-mobile-icon-btn': xs }"
               aria-label="Close lightbox"
               data-testid="library-lightbox-close-btn"
               @click="lightboxOpen = false"
-            />
+            >
+              <v-icon icon="mdi-close" :size="xs ? 24 : 20" />
+            </v-btn>
           </div>
         </div>
 
@@ -595,52 +604,107 @@
               />
             </div>
 
-            <!-- Lightbox Metadata Footer -->
+            <!-- Lightbox Metadata Footer & Mobile Bottom Action Bar -->
             <div
-              class="d-flex flex-wrap align-center justify-space-between ga-2 px-4 py-3 text-caption border-t"
+              :class="[
+                'px-3 px-sm-4 py-2 py-sm-3 text-caption border-t flex-shrink-0',
+                { 'lightbox-bottom-bar': xs },
+              ]"
               style="border-color: rgba(255, 255, 255, 0.12) !important; color: rgba(255, 255, 255, 0.8)"
             >
-              <div class="d-flex flex-wrap align-center ga-2">
-                <v-chip size="x-small" variant="tonal" color="primary">
-                  {{ activeLightboxItem.source_account }}
-                </v-chip>
-                <span>{{ formatDateTime(activeLightboxItem.capture_date) }}</span>
-                <span v-if="activeLightboxItem.width && activeLightboxItem.height">
-                  · {{ activeLightboxItem.width }} × {{ activeLightboxItem.height }}
-                </span>
-                <span>· {{ formatBytes(activeLightboxItem.file_size) }}</span>
-                <v-chip
-                  v-if="activeLightboxItem.has_gps"
-                  :href="`/api/media/maps/${activeLightboxItem.id}`"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  link
-                  size="x-small"
-                  variant="tonal"
-                  color="success"
-                  prepend-icon="mdi-map-marker-outline"
-                  append-icon="mdi-open-in-new"
-                  data-testid="library-lightbox-gps-chip"
-                  @click.stop
+              <div class="d-flex flex-wrap align-center justify-space-between ga-2">
+                <div class="d-flex flex-wrap align-center ga-2">
+                  <v-chip size="x-small" variant="tonal" color="primary">
+                    {{ activeLightboxItem.source_account }}
+                  </v-chip>
+                  <span>{{ formatDateTime(activeLightboxItem.capture_date) }}</span>
+                  <span v-if="activeLightboxItem.width && activeLightboxItem.height">
+                    · {{ activeLightboxItem.width }} × {{ activeLightboxItem.height }}
+                  </span>
+                  <span>· {{ formatBytes(activeLightboxItem.file_size) }}</span>
+                  <v-chip
+                    v-if="activeLightboxItem.has_gps"
+                    :href="`/api/media/maps/${activeLightboxItem.id}`"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    link
+                    size="x-small"
+                    variant="tonal"
+                    color="success"
+                    prepend-icon="mdi-map-marker-outline"
+                    append-icon="mdi-open-in-new"
+                    data-testid="library-lightbox-gps-chip"
+                    @click.stop
+                  >
+                    GPS
+                    <v-tooltip activator="parent" location="top">
+                      Open location in Google Maps
+                    </v-tooltip>
+                  </v-chip>
+                  <v-chip
+                    v-if="activeLightboxItem.live_video_filename"
+                    size="x-small"
+                    variant="tonal"
+                    color="info"
+                    prepend-icon="mdi-motion-play-outline"
+                  >
+                    Live Photo ({{ activeLightboxItem.live_video_filename }})
+                  </v-chip>
+                </div>
+                <code
+                  v-if="!xs"
+                  class="mono-code text-truncate"
+                  style="max-width: 100%; opacity: 0.72"
                 >
-                  GPS
-                  <v-tooltip activator="parent" location="top">
-                    Open location in Google Maps
-                  </v-tooltip>
-                </v-chip>
-                <v-chip
-                  v-if="activeLightboxItem.live_video_filename"
-                  size="x-small"
-                  variant="tonal"
-                  color="info"
-                  prepend-icon="mdi-motion-play-outline"
-                >
-                  Live Photo ({{ activeLightboxItem.live_video_filename }})
-                </v-chip>
+                  {{ activeLightboxItem.dest_path }}
+                </code>
               </div>
-              <code class="mono-code text-truncate" style="max-width: 100%; opacity: 0.72">
-                {{ activeLightboxItem.dest_path }}
-              </code>
+
+              <!-- Thumb-Friendly Mobile Action Bar (44px+ touch targets) -->
+              <div
+                v-if="xs"
+                class="lightbox-mobile-action-grid mt-3"
+                data-testid="library-lightbox-mobile-actions"
+              >
+                <v-btn
+                  :variant="infoDrawerOpen ? 'flat' : 'tonal'"
+                  :color="infoDrawerOpen ? 'primary' : 'white'"
+                  rounded="lg"
+                  class="lightbox-mobile-action-btn"
+                  :prepend-icon="infoDrawerOpen ? 'mdi-information' : 'mdi-information-outline'"
+                  :aria-label="infoDrawerOpen ? 'Hide info and EXIF' : 'Show info and EXIF'"
+                  :aria-pressed="infoDrawerOpen"
+                  data-testid="lightbox-info-btn"
+                  @click="toggleInfoDrawer"
+                >
+                  Info
+                </v-btn>
+                <v-btn
+                  v-if="activeLightboxItem.file_url"
+                  variant="tonal"
+                  color="secondary"
+                  rounded="lg"
+                  class="lightbox-mobile-action-btn"
+                  prepend-icon="mdi-download-outline"
+                  aria-label="Download original file"
+                  :href="`${activeLightboxItem.file_url}?download=true`"
+                  data-testid="lightbox-download-btn"
+                >
+                  Download
+                </v-btn>
+                <v-btn
+                  variant="tonal"
+                  color="error"
+                  rounded="lg"
+                  class="lightbox-mobile-action-btn"
+                  prepend-icon="mdi-delete-forever-outline"
+                  aria-label="Purge file"
+                  data-testid="lightbox-purge-btn"
+                  @click="openPurgeDialog([activeLightboxItem.id])"
+                >
+                  Purge
+                </v-btn>
+              </div>
             </div>
           </div>
 

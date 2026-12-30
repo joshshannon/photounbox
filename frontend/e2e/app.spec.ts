@@ -1381,9 +1381,70 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     })
 
     // Verify horizontal touch swipe left/right works on mobile full-screen lightbox
+    // and that long filenames truncate cleanly without pushing top-bar action icons off-screen
     await page.locator('.library-tile').first().click()
     await expect(page.getByTestId('library-lightbox')).toBeVisible()
     const firstMobileName = await page.getByTestId('library-lightbox-filename').innerText()
+
+    // Inject a very long Pixel-style filename in the DOM to verify truncation never clips right-side icons
+    // and that mobile controls provide comfortable >= 44px touch targets
+    await page.getByTestId('library-lightbox-filename').evaluate((el) => {
+      el.textContent = 'PXL_20261125_213541480.TS-000~3_LONG_FILENAME_EXAMPLE.jpg'
+    })
+    await page.waitForTimeout(150)
+    await expect(page.getByTestId('library-lightbox-mobile-actions')).toBeVisible()
+    const mobileLightboxMetrics = await page.evaluate(() => {
+      const topbar = document.querySelector('[data-testid="library-lightbox-topbar"]') as HTMLElement
+      const filename = document.querySelector(
+        '[data-testid="library-lightbox-filename"]',
+      ) as HTMLElement
+      const infoBtn = document.querySelector('[data-testid="lightbox-info-btn"]') as HTMLElement
+      const dlBtn = document.querySelector('[data-testid="lightbox-download-btn"]') as HTMLElement
+      const purgeBtn = document.querySelector('[data-testid="lightbox-purge-btn"]') as HTMLElement
+      const closeBtn = document.querySelector(
+        '[data-testid="library-lightbox-close-btn"]',
+      ) as HTMLElement
+      const fRect = filename.getBoundingClientRect()
+      const cRect = closeBtn.getBoundingClientRect()
+      const iRect = infoBtn.getBoundingClientRect()
+      const dRect = dlBtn.getBoundingClientRect()
+      const pRect = purgeBtn.getBoundingClientRect()
+      return {
+        viewportWidth: window.innerWidth,
+        topbarOverflow: topbar.scrollWidth > topbar.clientWidth + 1,
+        filenameRight: fRect.right,
+        closeLeft: cRect.left,
+        closeRight: cRect.right,
+        closeWidth: cRect.width,
+        closeHeight: cRect.height,
+        infoHeight: iRect.height,
+        dlHeight: dRect.height,
+        purgeHeight: pRect.height,
+        purgeRight: pRect.right,
+      }
+    })
+    expect(mobileLightboxMetrics.topbarOverflow).toBe(false)
+    expect(mobileLightboxMetrics.closeLeft).toBeGreaterThanOrEqual(
+      mobileLightboxMetrics.filenameRight - 1,
+    )
+    expect(mobileLightboxMetrics.closeRight).toBeLessThanOrEqual(
+      mobileLightboxMetrics.viewportWidth + 1,
+    )
+    expect(mobileLightboxMetrics.closeWidth).toBeGreaterThanOrEqual(44)
+    expect(mobileLightboxMetrics.closeHeight).toBeGreaterThanOrEqual(44)
+    expect(mobileLightboxMetrics.infoHeight).toBeGreaterThanOrEqual(44)
+    expect(mobileLightboxMetrics.dlHeight).toBeGreaterThanOrEqual(44)
+    expect(mobileLightboxMetrics.purgeHeight).toBeGreaterThanOrEqual(44)
+    expect(mobileLightboxMetrics.purgeRight).toBeLessThanOrEqual(
+      mobileLightboxMetrics.viewportWidth + 1,
+    )
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-32-library-lightbox-mobile-dark.png'),
+    })
+    // Restore original filename text before swipe assertion
+    await page.getByTestId('library-lightbox-filename').evaluate((el, orig) => {
+      el.textContent = orig
+    }, firstMobileName)
     const swipeLibraryStage = async (startX: number, startY: number, endX: number, endY: number) => {
       await page.getByTestId('library-lightbox-stage').evaluate(
         (el, coords) => {
