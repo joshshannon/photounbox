@@ -42,6 +42,8 @@ class ActiveRunInfo:
     account_filter: Optional[str]
     local_only: bool
     started_at: str
+    force_resync: bool = False
+    batch_filter: Optional[str] = None
     cancelling: bool = False
     progress: RunProgressTracker = field(default_factory=RunProgressTracker)
 
@@ -155,6 +157,8 @@ class SyncCoordinator:
         dry_run: bool,
         account_filter: Optional[str],
         local_only: bool,
+        force_resync: bool = False,
+        batch_filter: Optional[str] = None,
     ) -> Optional[int]:
         """Record run start synchronously while holding self._lock (before worker starts)."""
         run_id: Optional[int] = None
@@ -179,6 +183,8 @@ class SyncCoordinator:
             account_filter=account_filter,
             local_only=local_only,
             started_at=datetime.now(timezone.utc).isoformat(),
+            force_resync=force_resync,
+            batch_filter=batch_filter,
             cancelling=False,
         )
         return run_id
@@ -190,6 +196,8 @@ class SyncCoordinator:
         dry_run: bool,
         account_filter: Optional[str],
         local_only: bool,
+        force_resync: bool = False,
+        batch_filter: Optional[str] = None,
     ) -> RunSummary:
         run_cfg = replace(self.config, dry_run=dry_run)
         fetcher = (
@@ -230,14 +238,21 @@ class SyncCoordinator:
         try:
             active_info = self._active_run
             logger.info(
-                "Starting sync run #%s (trigger=%s, dry_run=%s, local_only=%s, account=%s)",
+                "Starting sync run #%s (trigger=%s, dry_run=%s, local_only=%s, account=%s, force_resync=%s, batch=%s)",
                 run_id if run_id is not None else "ad-hoc",
                 active_info.trigger if active_info else "unknown",
                 dry_run,
                 local_only,
                 account_filter or "all",
+                force_resync,
+                batch_filter or "all",
             )
-            summary = pipeline.run(account_filter=account_filter, local_only=local_only)
+            summary = pipeline.run(
+                account_filter=account_filter,
+                local_only=local_only,
+                force_resync=force_resync,
+                batch_filter=batch_filter,
+            )
             final_status = "completed" if summary.total_errors == 0 else "completed_with_errors"
             summary_dict = summary.to_dict()
             if run_id is not None:
@@ -451,6 +466,8 @@ class SyncCoordinator:
         dry_run: Optional[bool] = None,
         account_filter: Optional[str] = None,
         local_only: bool = False,
+        force_resync: bool = False,
+        batch_filter: Optional[str] = None,
     ) -> RunSummary:
         """Acquire the run lock and execute one sync pass synchronously."""
         effective_dry_run = self.config.dry_run if dry_run is None else dry_run
@@ -461,12 +478,16 @@ class SyncCoordinator:
             dry_run=effective_dry_run,
             account_filter=account_filter,
             local_only=local_only,
+            force_resync=force_resync,
+            batch_filter=batch_filter,
         )
         return self._execute(
             run_id=run_id,
             dry_run=effective_dry_run,
             account_filter=account_filter,
             local_only=local_only,
+            force_resync=force_resync,
+            batch_filter=batch_filter,
         )
 
     def trigger_async(
@@ -476,6 +497,8 @@ class SyncCoordinator:
         dry_run: Optional[bool] = None,
         account_filter: Optional[str] = None,
         local_only: bool = False,
+        force_resync: bool = False,
+        batch_filter: Optional[str] = None,
     ) -> None:
         """Start a sync pass in a background daemon thread; raises if already running."""
         effective_dry_run = self.config.dry_run if dry_run is None else dry_run
@@ -487,6 +510,8 @@ class SyncCoordinator:
             dry_run=effective_dry_run,
             account_filter=account_filter,
             local_only=local_only,
+            force_resync=force_resync,
+            batch_filter=batch_filter,
         )
 
         def _worker() -> None:
@@ -496,6 +521,8 @@ class SyncCoordinator:
                     dry_run=effective_dry_run,
                     account_filter=account_filter,
                     local_only=local_only,
+                    force_resync=force_resync,
+                    batch_filter=batch_filter,
                 )
             except Exception:
                 # Already logged inside _execute

@@ -311,23 +311,41 @@
             :data-testid="`drive-account-card-${acc.name}`"
           >
             <div>
-              <div class="d-flex align-center justify-space-between ga-2 mb-3">
+              <div class="d-flex flex-wrap align-center justify-space-between ga-2 mb-3">
                 <div class="d-flex align-center ga-2 min-w-0">
                   <v-icon icon="mdi-google-drive" size="16" color="primary" />
                   <span class="text-overline text-medium-emphasis">Google Drive</span>
                 </div>
-                <v-btn
-                  variant="tonal"
-                  size="x-small"
-                  color="primary"
-                  prepend-icon="mdi-refresh"
-                  :loading="Boolean(checkingAccountDrive[acc.id])"
-                  :disabled="!status?.config.oauth_configured || checkingAllDrive"
-                  :data-testid="`check-drive-btn-${acc.name}`"
-                  @click="checkSingleDrive(acc)"
-                >
-                  Check Drive
-                </v-btn>
+                <div class="d-flex flex-wrap align-center ga-1">
+                  <v-btn
+                    v-if="(acc.completed_batches_count ?? 0) > 0"
+                    variant="text"
+                    size="x-small"
+                    color="warning"
+                    prepend-icon="mdi-backup-restore"
+                    :disabled="status?.running"
+                    :aria-label="`Clear synced batches for ${acc.name}`"
+                    :data-testid="`reset-all-batches-btn-${acc.name}`"
+                    @click="openResetBatchDialog(acc, null)"
+                  >
+                    Clear Synced ({{ acc.completed_batches_count }})
+                    <v-tooltip activator="parent" location="top">
+                      Clear completed batch flags so exports can be reprocessed on the next sync
+                    </v-tooltip>
+                  </v-btn>
+                  <v-btn
+                    variant="tonal"
+                    size="x-small"
+                    color="primary"
+                    prepend-icon="mdi-refresh"
+                    :loading="Boolean(checkingAccountDrive[acc.id])"
+                    :disabled="!status?.config.oauth_configured || checkingAllDrive"
+                    :data-testid="`check-drive-btn-${acc.name}`"
+                    @click="checkSingleDrive(acc)"
+                  >
+                    Check Drive
+                  </v-btn>
+                </div>
               </div>
 
               <!-- Not checked yet -->
@@ -480,22 +498,40 @@
                           · {{ formatBytes(batch.total_bytes) }}
                         </div>
                       </div>
-                      <v-chip
-                        size="x-small"
-                        variant="tonal"
-                        :color="batchStateColor(batch.state)"
-                        :prepend-icon="batchStateIcon(batch.state)"
-                      >
-                        {{ batchStateLabel(batch) }}
-                        <v-tooltip
-                          v-if="batch.state === 'incomplete' && batch.part_numbers.length"
-                          activator="parent"
-                          location="top"
+                      <div class="d-flex align-center ga-2 flex-shrink-0">
+                        <v-chip
+                          size="x-small"
+                          variant="tonal"
+                          :color="batchStateColor(batch.state)"
+                          :prepend-icon="batchStateIcon(batch.state)"
                         >
-                          Found parts: {{ batch.part_numbers.join(', ') }} (waiting for missing
-                          parts)
-                        </v-tooltip>
-                      </v-chip>
+                          {{ batchStateLabel(batch) }}
+                          <v-tooltip
+                            v-if="batch.state === 'incomplete' && batch.part_numbers.length"
+                            activator="parent"
+                            location="top"
+                          >
+                            Found parts: {{ batch.part_numbers.join(', ') }} (waiting for missing
+                            parts)
+                          </v-tooltip>
+                        </v-chip>
+                        <v-btn
+                          v-if="batch.state === 'completed'"
+                          variant="tonal"
+                          color="warning"
+                          size="x-small"
+                          prepend-icon="mdi-backup-restore"
+                          :disabled="status?.running"
+                          :aria-label="`Clear synced status for ${batch.batch_id}`"
+                          :data-testid="`reset-batch-btn-${acc.name}-${batch.batch_id}`"
+                          @click="openResetBatchDialog(acc, batch.batch_id)"
+                        >
+                          Reset
+                          <v-tooltip activator="parent" location="top">
+                            Clear Synced flag so this batch runs again on the next sync
+                          </v-tooltip>
+                        </v-btn>
+                      </div>
                     </div>
                   </div>
                   <div v-else class="text-caption text-medium-emphasis">
@@ -646,6 +682,55 @@
       </template>
     </AppDialog>
 
+    <!-- Confirm Reset Synced Batches Dialog -->
+    <AppDialog
+      v-model="resetBatchDialogOpen"
+      :title="
+        pendingResetBatch?.batchId
+          ? 'Clear synced status for batch?'
+          : `Clear synced status for '${pendingResetBatch?.account.name ?? ''}'?`
+      "
+      :max-width="460"
+      close-label="Cancel"
+      close-aria-label="Close clear synced status dialog"
+      test-id="reset-batches-dialog"
+      close-icon-test-id="close-reset-batches-icon-btn"
+      body-class="text-body-2 text-medium-emphasis"
+    >
+      <p class="mb-3">
+        <template v-if="pendingResetBatch?.batchId">
+          This removes the completed record for
+          <code class="mono-code">{{ pendingResetBatch.batchId }}</code> from
+          <code class="mono-code">processed_batches</code> in
+          <code class="mono-code">/data/sync.db</code>.
+        </template>
+        <template v-else>
+          This removes all completed batch records for
+          <strong>{{ pendingResetBatch?.account.name }}</strong> from
+          <code class="mono-code">processed_batches</code> in
+          <code class="mono-code">/data/sync.db</code>.
+        </template>
+      </p>
+      <p class="mb-0">
+        No sync will be started automatically. The export will be eligible to run on your next
+        Dry-Run, Live Sync, or scheduled run. Existing files in
+        <code class="mono-code">/photos</code> and purge decisions stay intact, and matching zips
+        already in <code class="mono-code">/staging</code> will be reused without re-downloading.
+      </p>
+      <template #actions>
+        <v-btn
+          variant="flat"
+          color="warning"
+          prepend-icon="mdi-backup-restore"
+          :loading="resettingBatches"
+          data-testid="confirm-reset-batches-btn"
+          @click="confirmResetBatches"
+        >
+          Clear Synced Flag
+        </v-btn>
+      </template>
+    </AppDialog>
+
     <!-- Confirm Delete Account Dialog -->
     <AppDialog
       v-model="deleteDialogOpen"
@@ -709,6 +794,9 @@ const takeoutFolderRules = [
 
 const deleteDialogOpen = ref(false)
 const pendingDelete = ref<AccountItem | null>(null)
+const resetBatchDialogOpen = ref(false)
+const pendingResetBatch = ref<{ account: AccountItem; batchId: string | null } | null>(null)
+const resettingBatches = ref(false)
 const driveStatuses = reactive<Record<number, AccountDriveStatus>>({})
 const checkingAllDrive = ref(false)
 const checkingAccountDrive = reactive<Record<number, boolean>>({})
@@ -913,6 +1001,62 @@ async function toggleEnabled(acc: AccountItem, enabled: boolean): Promise<void> 
     await loadAccounts()
   } catch (err) {
     notify(err instanceof Error ? err.message : 'Failed to update account state', 'error')
+  }
+}
+
+function openResetBatchDialog(acc: AccountItem, batchId: string | null): void {
+  pendingResetBatch.value = { account: acc, batchId }
+  resetBatchDialogOpen.value = true
+}
+
+async function confirmResetBatches(): Promise<void> {
+  const target = pendingResetBatch.value
+  if (!target) return
+  resettingBatches.value = true
+  try {
+    const res = await api.resetAccountBatches(target.account.id, target.batchId)
+    resetBatchDialogOpen.value = false
+    if (res.drive_status) {
+      driveStatuses[target.account.id] = res.drive_status
+    } else {
+      const existing = driveStatuses[target.account.id]
+      if (existing && existing.ok && Array.isArray(existing.batches)) {
+        const updatedBatches = existing.batches.map((b) =>
+          b.state === 'completed' && (!target.batchId || b.batch_id === target.batchId)
+            ? { ...b, state: 'ready', settle_remaining_seconds: null }
+            : b,
+        )
+        const pendingBatches = updatedBatches.filter((b) => b.state !== 'completed')
+        driveStatuses[target.account.id] = {
+          ...existing,
+          batches: updatedBatches,
+          summary: {
+            pending_batches: pendingBatches.length,
+            pending_bytes: pendingBatches.reduce((sum, b) => sum + Math.max(0, b.total_bytes), 0),
+            ready_batches: updatedBatches.filter((b) => b.state === 'ready').length,
+            settling_batches: updatedBatches.filter((b) => b.state === 'settling').length,
+            incomplete_batches: updatedBatches.filter((b) => b.state === 'incomplete').length,
+            completed_batches: updatedBatches.filter((b) => b.state === 'completed').length,
+          },
+        }
+      }
+    }
+    await loadAccounts()
+    if (target.batchId) {
+      notify(
+        `Cleared synced flag for '${target.batchId}' — ready for next sync`,
+        'success',
+      )
+    } else {
+      notify(
+        `Cleared ${res.cleared_count} synced batch ${res.cleared_count === 1 ? 'flag' : 'flags'} for '${target.account.name}' — ready for next sync`,
+        'success',
+      )
+    }
+  } catch (err) {
+    notify(err instanceof Error ? err.message : 'Failed to clear synced batch status', 'error')
+  } finally {
+    resettingBatches.value = false
   }
 }
 

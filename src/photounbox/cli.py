@@ -59,6 +59,17 @@ def build_parser() -> argparse.ArgumentParser:
             default=None,
             help="Override KEEP_STAGING_ZIPS=true (retain Takeout .zip archives in /staging after completed runs).",
         )
+        sub.add_argument(
+            "--force-resync",
+            action="store_true",
+            default=False,
+            help="Re-process Takeout batches even if already marked completed in /data/sync.db.",
+        )
+        sub.add_argument(
+            "--batch",
+            default=None,
+            help="Limit sync to a single Takeout batch ID (e.g. takeout-20261229T030000Z).",
+        )
 
     run_parser = subparsers.add_parser("run", help="Execute a single sync pass and exit.")
     _add_common_flags(run_parser)
@@ -205,6 +216,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             dry_run=config.dry_run,
             account_filter=args.account,
             local_only=args.local_only,
+            force_resync=bool(args.force_resync),
+            batch_filter=args.batch,
         )
         return 0 if summary.total_errors == 0 else 1
 

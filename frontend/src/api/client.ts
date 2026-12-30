@@ -183,10 +183,20 @@ export interface AccountItem {
   last_export_at?: string | null
   days_since_export?: number | null
   stale_export?: boolean
+  completed_batches_count?: number
   token_expiry: string | null
   scopes: string[]
   created_at: string | null
   updated_at: string | null
+}
+
+export interface ResetAccountBatchesResponse {
+  account_id: number
+  account_name: string
+  batch_id: string | null
+  cleared_count: number
+  account: AccountItem
+  drive_status: AccountDriveStatus | null
 }
 
 export interface DriveQuotaInfo {
@@ -615,10 +625,22 @@ export const api = {
     })
   },
 
+  resetAccountBatches(
+    id: number,
+    batchId?: string | null,
+  ): Promise<ResetAccountBatchesResponse> {
+    const qs = batchId ? `?batch_id=${encodeURIComponent(batchId)}` : ''
+    return request<ResetAccountBatchesResponse>(`/api/accounts/${id}/batches${qs}`, {
+      method: 'DELETE',
+    })
+  },
+
   triggerSync(payload: {
     dry_run?: boolean | null
     account?: string | null
     local_only?: boolean
+    force_resync?: boolean
+    batch_id?: string | null
   }): Promise<{ started: boolean; dry_run: boolean }> {
     return request<{ started: boolean; dry_run: boolean }>('/api/sync/run', {
       method: 'POST',

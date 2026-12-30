@@ -31,7 +31,13 @@ from .backup_db import BACKUP_PREFIX, create_hot_sqlite_copy, list_db_backups
 from .config import AppConfig
 from .coordinator import SyncAlreadyRunningError, SyncCoordinator
 from .dedupe_db import DedupeDB, MediaRecord
-from .drive_fetcher import DriveAuthError, DriveFetchError, GoogleDriveFetcher
+from .drive_fetcher import (
+    DriveAuthError,
+    DriveFetchError,
+    GoogleDriveFetcher,
+    _parse_iso_time,
+    _parts_are_contiguous,
+)
 from .exif_writer import ExifToolError, ExifToolWrapper
 from .extractor import VIDEO_EXTENSIONS
 from .google_oauth import GoogleOAuthManager, OAuthFlowError
@@ -84,6 +90,8 @@ class SyncTriggerRequest(BaseModel):
     dry_run: Optional[bool] = None
     account: Optional[str] = None
     local_only: bool = False
+    force_resync: bool = False
+    batch_id: Optional[str] = None
 
 
 class PurgeBatchRequest(BaseModel):
@@ -469,6 +477,8 @@ def create_web_app(
                     "dry_run": active.dry_run,
                     "account_filter": active.account_filter,
                     "local_only": active.local_only,
+                    "force_resync": active.force_resync,
+                    "batch_filter": active.batch_filter,
                     "started_at": active.started_at,
                     "cancelling": active.cancelling,
                     "progress": active.progress.snapshot(),
@@ -675,10 +685,12 @@ def create_web_app(
     def list_accounts() -> dict[str, Any]:
         with DedupeDB(config.db_path) as db:
             latest_exports = db.get_latest_export_timestamps()
+            completed_counts = db.get_completed_batch_counts()
             accounts = [
                 a.to_public_dict(
                     last_export_at=latest_exports.get(a.name),
                     stale_threshold_days=config.stale_export_alert_days,
+                    completed_batches_count=completed_counts.get(a.name, 0),
                 )
                 for a in db.list_accounts()
             ]
@@ -863,6 +875,7 @@ def create_web_app(
                 enabled=payload.enabled,
             )
             latest_exports = db.get_latest_export_timestamps() if updated is not None else {}
+            completed_counts = db.get_completed_batch_counts() if updated is not None else {}
         if updated is None:
             raise HTTPException(status_code=404, detail="Account not found")
         if payload.drive_folder is not None:
@@ -872,7 +885,126 @@ def create_web_app(
             "account": updated.to_public_dict(
                 last_export_at=latest_exports.get(updated.name),
                 stale_threshold_days=config.stale_export_alert_days,
+                completed_batches_count=completed_counts.get(updated.name, 0),
             )
+        }
+
+    def _recompute_cached_drive_status_after_reset(
+        cached: dict[str, Any],
+        *,
+        cleared_batch_id: Optional[str],
+    ) -> dict[str, Any]:
+        """Reclassify cleared 'completed' batches in a cached Drive inspection payload without a Drive call."""
+        if not cached.get("ok") or not isinstance(cached.get("batches"), list):
+            return cached
+        now = datetime.now(timezone.utc)
+        settle = config.drive_settle_seconds
+        updated_batches: list[dict[str, Any]] = []
+        ready_count = 0
+        settling_count = 0
+        incomplete_count = 0
+        completed_count = 0
+        pending_bytes = 0
+
+        for raw_batch in cached["batches"]:
+            batch = dict(raw_batch)
+            b_id = str(batch.get("batch_id", ""))
+            state = str(batch.get("state", ""))
+            batch_bytes = max(0, int(batch.get("total_bytes") or 0))
+            if state == "completed" and (cleared_batch_id is None or b_id == cleared_batch_id):
+                part_nums = [int(p) for p in (batch.get("part_numbers") or []) if p is not None]
+                newest_mod = _parse_iso_time(batch.get("newest_modified_at"))
+                settle_remaining: Optional[int] = None
+                if not _parts_are_contiguous(part_nums):
+                    state = "incomplete"
+                elif settle > 0 and newest_mod is not None:
+                    age_sec = (now - newest_mod).total_seconds()
+                    if age_sec < settle:
+                        state = "settling"
+                        settle_remaining = max(1, int(settle - age_sec))
+                    else:
+                        state = "ready"
+                else:
+                    state = "ready"
+                batch["state"] = state
+                batch["settle_remaining_seconds"] = settle_remaining
+
+            if state == "completed":
+                completed_count += 1
+            elif state == "incomplete":
+                incomplete_count += 1
+                pending_bytes += batch_bytes
+            elif state == "settling":
+                settling_count += 1
+                pending_bytes += batch_bytes
+            else:
+                ready_count += 1
+                pending_bytes += batch_bytes
+            updated_batches.append(batch)
+
+        state_order = {"ready": 0, "settling": 1, "incomplete": 2, "completed": 3}
+        updated_batches.sort(key=lambda b: (state_order.get(b["state"], 9), b["batch_id"]))
+
+        updated = dict(cached)
+        updated["batches"] = updated_batches
+        updated["summary"] = {
+            "pending_batches": ready_count + settling_count + incomplete_count,
+            "pending_bytes": pending_bytes,
+            "ready_batches": ready_count,
+            "settling_batches": settling_count,
+            "incomplete_batches": incomplete_count,
+            "completed_batches": completed_count,
+        }
+        return updated
+
+    @app.delete("/api/accounts/{account_id}/batches")
+    def reset_account_batches(
+        account_id: int,
+        batch_id: Optional[str] = Query(default=None),
+    ) -> dict[str, Any]:
+        """Clear processed_batches completed flag(s) for an account without starting a sync."""
+        if coordinator.is_running:
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot clear synced batch status while a sync run is in progress.",
+            )
+        clean_batch_id = batch_id.strip() if batch_id else None
+        with DedupeDB(config.db_path) as db:
+            acc = db.get_account_by_id(account_id)
+            if acc is None:
+                raise HTTPException(status_code=404, detail="Account not found")
+            cleared = db.clear_processed_batches(acc.name, batch_id=clean_batch_id or None)
+            latest_exports = db.get_latest_export_timestamps()
+            completed_counts = db.get_completed_batch_counts()
+
+        logger.info(
+            "Cleared %d processed_batches row(s) for account=%s (batch_id=%s)",
+            cleared,
+            acc.name,
+            clean_batch_id or "all",
+        )
+
+        updated_drive_status: Optional[dict[str, Any]] = None
+        with drive_status_lock:
+            cached = drive_status_cache.get(account_id)
+            if cached is not None:
+                updated_drive_status = _recompute_cached_drive_status_after_reset(
+                    cached,
+                    cleared_batch_id=clean_batch_id or None,
+                )
+                drive_status_cache[account_id] = updated_drive_status
+
+        return {
+            "account_id": account_id,
+            "account_name": acc.name,
+            "batch_id": clean_batch_id or None,
+            "cleared_count": cleared,
+            "account": acc.to_public_dict(
+                last_export_at=latest_exports.get(acc.name),
+                stale_threshold_days=config.stale_export_alert_days,
+                completed_batches_count=completed_counts.get(acc.name, 0),
+            ),
+            "drive_status": updated_drive_status,
         }
 
     @app.delete("/api/accounts/{account_id}")
@@ -891,12 +1023,15 @@ def create_web_app(
 
     @app.post("/api/sync/run", status_code=202)
     def trigger_sync(payload: SyncTriggerRequest) -> dict[str, Any]:
+        clean_batch_id = payload.batch_id.strip() if payload.batch_id else None
         try:
             coordinator.trigger_async(
                 trigger="manual",
                 dry_run=payload.dry_run,
                 account_filter=payload.account,
                 local_only=payload.local_only,
+                force_resync=payload.force_resync,
+                batch_filter=clean_batch_id or None,
             )
         except SyncAlreadyRunningError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -905,6 +1040,8 @@ def create_web_app(
             "dry_run": config.dry_run if payload.dry_run is None else payload.dry_run,
             "account": payload.account,
             "local_only": payload.local_only,
+            "force_resync": payload.force_resync,
+            "batch_id": clean_batch_id or None,
         }
 
     @app.post("/api/sync/cancel")

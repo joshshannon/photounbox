@@ -747,3 +747,57 @@ def test_drive_download_reuses_staged_zips_and_cli_flag(
     assert downloaded_ids == ["id1"]
     assert refreshed == [p1, p2]
     assert p1.read_bytes() == z1_content
+
+
+def test_force_resync_and_clear_processed_batches_reprocesses_completed_drive_batch(
+    app_config: AppConfig, tmp_path: Path
+) -> None:
+    """Clearing processed_batches or passing force_resync=True allows a previously completed
+    Drive batch to be reprocessed cleanly without duplicating media."""
+    with DedupeDB(app_config.db_path) as db:
+        db.upsert_account(
+            name="account_a",
+            email="a@example.com",
+            drive_folder="Takeout",
+            access_token="tok",
+            refresh_token="ref",
+        )
+    img_bytes = save_image(tmp_path / "resync.jpg", seed=141).read_bytes()
+    src_zip = write_zip(
+        tmp_path / "resync.zip",
+        {
+            "Takeout/Google Photos/Photos from 2024/IMG_RESYNC.jpg": img_bytes,
+            "Takeout/Google Photos/Photos from 2024/IMG_RESYNC.jpg.json": make_takeout_json(
+                title="IMG_RESYNC.jpg", taken_ts=1718454600
+            ),
+        },
+    )
+
+    batch_id = "takeout-20261010T000000Z"
+    fetcher1 = _FakeDriveFetcher(app_config, src_zip, batch_id=batch_id)
+    first = SyncPipeline(app_config, drive_fetcher=fetcher1).run()
+    assert first.accounts["account_a"].new_imported == 1
+
+    # Normal repeat run skips completed batch
+    fetcher2 = _FakeDriveFetcher(app_config, src_zip, batch_id=batch_id)
+    skipped = SyncPipeline(app_config, drive_fetcher=fetcher2).run()
+    assert skipped.accounts["account_a"].batches_processed == 0
+
+    # force_resync=True with batch_filter re-runs the completed batch idempotently
+    fetcher3 = _FakeDriveFetcher(app_config, src_zip, batch_id=batch_id)
+    forced = SyncPipeline(app_config, drive_fetcher=fetcher3).run(
+        force_resync=True, batch_filter=batch_id
+    )
+    assert forced.accounts["account_a"].batches_processed == 1
+    assert forced.accounts["account_a"].exact_dupes_skipped_same_account == 1
+
+    # Deleting from processed_batches lets the next normal sync pick it up again (e.g. to restore a missing file)
+    imported_photo = next(app_config.photos_dir.rglob("*.jpg"))
+    imported_photo.unlink()
+    with DedupeDB(app_config.db_path) as db:
+        assert db.clear_processed_batches("account_a", batch_id=batch_id) == 1
+    fetcher4 = _FakeDriveFetcher(app_config, src_zip, batch_id=batch_id)
+    restored = SyncPipeline(app_config, drive_fetcher=fetcher4).run()
+    assert restored.accounts["account_a"].batches_processed == 1
+    assert restored.accounts["account_a"].restored_missing == 1
+    assert imported_photo.is_file()

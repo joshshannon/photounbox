@@ -1697,3 +1697,129 @@ def test_drive_quota_and_pending_batches_inspection_and_web_api(
 
     # 404 on unknown account ID
     assert client.post("/api/accounts/999999/drive-status").status_code == 404
+
+
+def test_web_ui_reset_account_batches_clears_completed_flag_without_starting_sync(
+    app_config: AppConfig,
+) -> None:
+    """DELETE /api/accounts/{id}/batches clears processed_batches rows and updates cached Drive
+    batch state from completed -> ready without triggering a sync or mutating media_files."""
+    from unittest.mock import MagicMock
+    from photounbox.drive_fetcher import GoogleDriveFetcher
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with DedupeDB(app_config.db_path) as db:
+        alice = db.upsert_account(
+            name="alice",
+            email="alice@example.com",
+            drive_folder="Takeout",
+            access_token="tok",
+            refresh_token="ref",
+            enabled=True,
+        )
+        assert alice.id is not None
+        db.record_batch("alice", "takeout-20261101T030000Z", "completed", {"new_imported": 10})
+        db.record_batch("alice", "takeout-20261201T030000Z", "completed", {"new_imported": 5})
+
+    cached_payload = {
+        "account_id": alice.id,
+        "account_name": "alice",
+        "ok": True,
+        "error": None,
+        "error_kind": None,
+        "checked_at": now_iso,
+        "quota": {
+            "limit_bytes": 100 * 1024**3,
+            "usage_bytes": 40 * 1024**3,
+            "drive_bytes": 30 * 1024**3,
+            "trash_bytes": 0,
+            "free_bytes": 60 * 1024**3,
+            "used_percent": 40.0,
+            "status": "ok",
+        },
+        "folder": {
+            "path": "Takeout",
+            "found": True,
+            "total_files": 2,
+            "total_bytes": 3 * 1024**3,
+            "zip_count": 2,
+            "zip_bytes": 3 * 1024**3,
+        },
+        "summary": {
+            "pending_batches": 0,
+            "pending_bytes": 0,
+            "ready_batches": 0,
+            "settling_batches": 0,
+            "incomplete_batches": 0,
+            "completed_batches": 2,
+        },
+        "batches": [
+            {
+                "batch_id": "takeout-20261101T030000Z",
+                "state": "completed",
+                "parts_count": 1,
+                "part_numbers": [1],
+                "total_bytes": 1 * 1024**3,
+                "newest_modified_at": "2026-11-01T03:00:00+00:00",
+                "settle_remaining_seconds": None,
+            },
+            {
+                "batch_id": "takeout-20261201T030000Z",
+                "state": "completed",
+                "parts_count": 1,
+                "part_numbers": [1],
+                "total_bytes": 2 * 1024**3,
+                "newest_modified_at": "2026-12-01T03:00:00+00:00",
+                "settle_remaining_seconds": None,
+            },
+        ],
+    }
+
+    fake_fetcher = MagicMock(spec=GoogleDriveFetcher)
+    fake_fetcher.inspect_account_drive.return_value = cached_payload
+    coordinator = SyncCoordinator(
+        app_config,
+        drive_fetcher_factory=lambda _cfg: fake_fetcher,
+    )
+    app = create_web_app(app_config, coordinator)
+    client = TestClient(app)
+
+    # Accounts list reports completed_batches_count == 2
+    accs = client.get("/api/accounts").json()["accounts"]
+    assert accs[0]["completed_batches_count"] == 2
+
+    # Populate Drive status cache
+    assert client.post(f"/api/accounts/{alice.id}/drive-status").status_code == 200
+
+    # Clear ONLY one specific batch -> flips it to ready, keeps the other completed, does NOT start sync
+    resp1 = client.delete(
+        f"/api/accounts/{alice.id}/batches?batch_id=takeout-20261101T030000Z"
+    )
+    assert resp1.status_code == 200
+    body1 = resp1.json()
+    assert body1["cleared_count"] == 1
+    assert body1["account"]["completed_batches_count"] == 1
+    assert coordinator.is_running is False
+    assert body1["drive_status"]["summary"]["pending_batches"] == 1
+    assert body1["drive_status"]["summary"]["ready_batches"] == 1
+    assert body1["drive_status"]["summary"]["completed_batches"] == 1
+    by_id1 = {b["batch_id"]: b for b in body1["drive_status"]["batches"]}
+    assert by_id1["takeout-20261101T030000Z"]["state"] == "ready"
+    assert by_id1["takeout-20261201T030000Z"]["state"] == "completed"
+
+    with DedupeDB(app_config.db_path) as db:
+        assert db.is_batch_completed("alice", "takeout-20261101T030000Z") is False
+        assert db.is_batch_completed("alice", "takeout-20261201T030000Z") is True
+
+    # Clear remaining completed batches for alice
+    resp2 = client.delete(f"/api/accounts/{alice.id}/batches")
+    assert resp2.status_code == 200
+    body2 = resp2.json()
+    assert body2["cleared_count"] == 1
+    assert body2["account"]["completed_batches_count"] == 0
+    assert body2["drive_status"]["summary"]["pending_batches"] == 2
+    assert body2["drive_status"]["summary"]["completed_batches"] == 0
+    assert coordinator.is_running is False
+
+    # Unknown account returns 404
+    assert client.delete("/api/accounts/999999/batches").status_code == 404

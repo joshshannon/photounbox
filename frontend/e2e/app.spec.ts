@@ -231,7 +231,7 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
                 ready_batches: 1,
                 settling_batches: 1,
                 incomplete_batches: 0,
-                completed_batches: 0,
+                completed_batches: 1,
               },
               batches: [
                 {
@@ -251,6 +251,15 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
                   total_bytes: 4.4 * 1024 ** 3,
                   newest_modified_at: nowIso,
                   settle_remaining_seconds: 180,
+                },
+                {
+                  batch_id: 'takeout-20260805T030000Z',
+                  state: 'completed',
+                  parts_count: 1,
+                  part_numbers: [1],
+                  total_bytes: 3.1 * 1024 ** 3,
+                  newest_modified_at: '2026-08-05T03:00:00Z',
+                  settle_remaining_seconds: null,
                 },
               ],
             },
@@ -280,12 +289,19 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await expect(
       page.getByTestId('drive-batch-alice-takeout-20261229T145000Z'),
     ).toContainText('Settling (3m left)')
+    await expect(
+      page.getByTestId('drive-batch-alice-takeout-20260805T030000Z'),
+    ).toContainText('Synced')
+    await expect(
+      page.getByTestId('reset-batch-btn-alice-takeout-20260805T030000Z'),
+    ).toBeVisible()
+    await expect(page.getByTestId('reset-all-batches-btn-alice')).toContainText('Clear Synced (1)')
     await expect(page.getByTestId('drive-error-bob')).toContainText('expired or revoked')
     if (await dismissToast.isVisible()) {
       await dismissToast.click()
     }
 
-    // Desktop Dark screenshot (with loaded Drive telemetry)
+    // Desktop Dark screenshot (with loaded Drive telemetry & Synced/Reset action)
     await page.evaluate(() => window.scrollTo(0, 0))
     await page.waitForTimeout(250)
     await page.screenshot({
@@ -318,6 +334,23 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
       fullPage: true,
     })
     await page.setViewportSize({ width: 1440, height: 900 })
+
+    // Verify clearing Synced flag on a completed batch flips it to Ready WITHOUT starting a sync
+    await page.getByTestId('reset-batch-btn-alice-takeout-20260805T030000Z').click()
+    await expect(page.getByTestId('reset-batches-dialog')).toBeVisible()
+    await expect(page.getByTestId('reset-batches-dialog')).toContainText(
+      'No sync will be started automatically',
+    )
+    await page.getByTestId('confirm-reset-batches-btn').click()
+    await expect(page.getByTestId('reset-batches-dialog')).toBeHidden()
+    await expect(page.getByTestId('app-snackbar')).toContainText(
+      "Cleared synced flag for 'takeout-20260805T030000Z'",
+    )
+    await expect(
+      page.getByTestId('drive-batch-alice-takeout-20260805T030000Z'),
+    ).toContainText('Ready')
+    await expect(page.getByTestId('reset-all-batches-btn-alice')).toHaveCount(0)
+    await expect(page.getByTestId('run-state-chip')).toContainText('Idle')
     await page.unroute('**/api/accounts/drive-status/refresh*')
   })
 

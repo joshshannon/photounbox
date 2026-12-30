@@ -113,6 +113,8 @@ class SyncPipeline:
         *,
         account_filter: Optional[str] = None,
         local_only: bool = False,
+        force_resync: bool = False,
+        batch_filter: Optional[str] = None,
     ) -> RunSummary:
         """Run one complete sync pass across all enabled accounts + local staging inbox."""
         summary = RunSummary()
@@ -196,14 +198,22 @@ class SyncPipeline:
 
                     pending_batches = []
                     for batch in batches:
+                        if batch_filter and batch.batch_id != batch_filter:
+                            continue
                         processed_drive_keys.add((batch.account, batch.batch_id))
                         if db.is_batch_completed(batch.account, batch.batch_id):
+                            if not force_resync:
+                                logger.info(
+                                    "Skipping already-completed Drive batch (%s, %s)",
+                                    batch.account,
+                                    batch.batch_id,
+                                )
+                                continue
                             logger.info(
-                                "Skipping already-completed Drive batch (%s, %s)",
+                                "Force-resyncing already-completed Drive batch (%s, %s)",
                                 batch.account,
                                 batch.batch_id,
                             )
-                            continue
                         pending_batches.append(batch)
 
                     if (
@@ -271,7 +281,9 @@ class SyncPipeline:
                 account_filter=account_filter,
                 exclude_keys=processed_drive_keys,
             )
-            if self.config.keep_staging_zips and db is not None:
+            if batch_filter:
+                local_batches = [b for b in local_batches if b.batch_id == batch_filter]
+            if self.config.keep_staging_zips and db is not None and not force_resync:
                 pending_local_batches: list[ExportBatch] = []
                 for batch in local_batches:
                     if db.is_batch_completed(batch.account, batch.batch_id):

@@ -200,6 +200,7 @@ class AccountRecord:
         last_export_at: Optional[str] = None,
         stale_threshold_days: int = 40,
         now_utc: Optional[datetime] = None,
+        completed_batches_count: int = 0,
     ) -> dict[str, Any]:
         """Serialize account metadata for the Web UI without leaking OAuth tokens."""
         freshness = evaluate_account_freshness(
@@ -220,6 +221,7 @@ class AccountRecord:
             "last_export_at": freshness.last_export_at,
             "days_since_export": freshness.days_since_export,
             "stale_export": freshness.stale_export,
+            "completed_batches_count": int(completed_batches_count),
             "token_expiry": self.token_expiry,
             "scopes": self.scopes or [],
             "created_at": self.created_at,
@@ -1748,6 +1750,35 @@ class DedupeDB:
             (account, batch_id),
         )
         return cur.fetchone() is not None
+
+    def get_completed_batch_counts(self) -> dict[str, int]:
+        """Return the number of completed processed_batches rows per account name."""
+        cur = self._conn.execute(
+            """
+            SELECT account, COUNT(*) AS cnt
+            FROM processed_batches
+            WHERE status = 'completed'
+            GROUP BY account
+            """
+        )
+        return {str(row["account"]): int(row["cnt"]) for row in cur.fetchall()}
+
+    def clear_processed_batches(
+        self, account: str, *, batch_id: Optional[str] = None
+    ) -> int:
+        """Delete processed_batches rows for an account (or single batch) so they can be resynced."""
+        if batch_id is not None:
+            cur = self._conn.execute(
+                "DELETE FROM processed_batches WHERE account = ? AND batch_id = ?",
+                (account, batch_id),
+            )
+        else:
+            cur = self._conn.execute(
+                "DELETE FROM processed_batches WHERE account = ?",
+                (account,),
+            )
+        self._conn.commit()
+        return cur.rowcount
 
     def start_sync_run(
         self,
