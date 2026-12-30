@@ -623,25 +623,6 @@
                   </span>
                   <span>· {{ formatBytes(activeLightboxItem.file_size) }}</span>
                   <v-chip
-                    v-if="activeLightboxItem.has_gps"
-                    :href="`/api/media/maps/${activeLightboxItem.id}`"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    link
-                    size="x-small"
-                    variant="tonal"
-                    color="success"
-                    prepend-icon="mdi-map-marker-outline"
-                    append-icon="mdi-open-in-new"
-                    data-testid="library-lightbox-gps-chip"
-                    @click.stop
-                  >
-                    GPS
-                    <v-tooltip activator="parent" location="top">
-                      Open location in Google Maps
-                    </v-tooltip>
-                  </v-chip>
-                  <v-chip
                     v-if="activeLightboxItem.live_video_filename"
                     size="x-small"
                     variant="tonal"

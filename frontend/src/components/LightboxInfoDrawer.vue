@@ -15,6 +15,15 @@
         <v-icon icon="mdi-information-outline" size="18" color="primary" />
         <span class="text-subtitle-2 font-weight-bold text-white">Info</span>
         <v-chip
+          v-if="sideBadge"
+          size="x-small"
+          :color="sideBadgeColor || 'secondary'"
+          variant="tonal"
+          data-testid="info-side-badge"
+        >
+          {{ sideBadge }}
+        </v-chip>
+        <v-chip
           v-if="metadata?.exif.favorited"
           size="x-small"
           color="amber"
@@ -151,7 +160,7 @@
         <!-- File & Resolution -->
         <div class="lightbox-info-row">
           <v-icon
-            :icon="item.media_type === 'video' ? 'mdi-movie-outline' : 'mdi-image-outline'"
+            :icon="itemMediaType === 'video' ? 'mdi-movie-outline' : 'mdi-image-outline'"
             size="18"
             class="lightbox-info-icon"
           />
@@ -409,15 +418,20 @@ import {
   formatDateTime,
   type LibraryMediaItem,
   type MediaMetadataResponse,
+  type MediaSummaryItem,
 } from '../api/client'
 import { useNotifications } from '../composables/useNotifications'
 
+type LightboxInfoItem = LibraryMediaItem | MediaSummaryItem
+
 const props = defineProps<{
-  item: LibraryMediaItem
+  item: LightboxInfoItem
   metadata: MediaMetadataResponse | null
   loading: boolean
   error: string | null
   overlay?: boolean
+  sideBadge?: string | null
+  sideBadgeColor?: string | null
 }>()
 
 defineEmits<{
@@ -472,9 +486,15 @@ const fileFormatBadge = computed(() => {
   return ext && ext.length <= 5 ? ext.toUpperCase() : null
 })
 
+const itemMediaType = computed(() => ('media_type' in props.item ? props.item.media_type : 'image'))
+
 const liveVideoInfo = computed(() => {
   if (props.metadata?.record.live_video) return props.metadata.record.live_video
-  if (props.item.live_video_filename && props.item.live_video_id !== null) {
+  if (
+    'live_video_filename' in props.item &&
+    props.item.live_video_filename &&
+    props.item.live_video_id !== null
+  ) {
     return {
       id: props.item.live_video_id,
       filename: props.item.live_video_filename,
@@ -499,7 +519,7 @@ function formatVideoDuration(sec: number): string {
 
 const hasVideoSpecs = computed(() => {
   const ex = props.metadata?.exif
-  if (!ex || props.item.media_type !== 'video') return false
+  if (!ex || itemMediaType.value !== 'video') return false
   return Boolean(
     ex.duration_seconds != null ||
       ex.frame_rate != null ||

@@ -666,26 +666,6 @@
               {{ previewItem.source_account }}
             </v-chip>
             <v-chip
-              v-if="previewItem?.has_gps"
-              :href="`/api/media/maps/${previewItem.id}`"
-              target="_blank"
-              rel="noopener noreferrer"
-              link
-              size="small"
-              variant="tonal"
-              color="success"
-              prepend-icon="mdi-map-marker-outline"
-              append-icon="mdi-open-in-new"
-              class="flex-shrink-0 d-none d-sm-inline-flex font-weight-medium"
-              data-testid="lightbox-gps-chip"
-              @click.stop
-            >
-              GPS
-              <v-tooltip activator="parent" location="bottom">
-                Open location in Google Maps
-              </v-tooltip>
-            </v-chip>
-            <v-chip
               v-if="previewPairIndex >= 0 && dupesTotal > 0"
               size="x-small"
               variant="tonal"
@@ -737,6 +717,23 @@
 
           <div class="d-flex align-center ga-1 flex-shrink-0">
             <v-btn
+              v-if="mdAndUp"
+              size="small"
+              :variant="infoDrawerOpen ? 'flat' : 'tonal'"
+              :color="infoDrawerOpen ? 'primary' : 'white'"
+              :prepend-icon="infoDrawerOpen ? 'mdi-information' : 'mdi-information-outline'"
+              :aria-label="infoDrawerOpen ? 'Hide info and EXIF' : 'Show info and EXIF'"
+              :aria-pressed="infoDrawerOpen"
+              class="mr-1"
+              data-testid="lightbox-info-btn"
+              @click="toggleInfoDrawer"
+            >
+              Info
+              <v-tooltip activator="parent" location="bottom">
+                Info &amp; EXIF (I)
+              </v-tooltip>
+            </v-btn>
+            <v-btn
               icon="mdi-chevron-up"
               color="white"
               size="small"
@@ -763,241 +760,268 @@
               <v-tooltip activator="parent" location="bottom">Next pair (↓)</v-tooltip>
             </v-btn>
             <v-btn
-              icon="mdi-close"
+              icon
               color="white"
+              variant="text"
+              :class="{ 'lightbox-mobile-icon-btn': !mdAndUp }"
               aria-label="Close preview"
               data-testid="close-lightbox-btn"
               @click="previewOpen = false"
-            />
+            >
+              <v-icon icon="mdi-close" :size="mdAndUp ? 22 : 24" />
+            </v-btn>
           </div>
         </v-toolbar>
 
-        <div
-          class="position-relative d-flex align-center justify-center flex-grow-1 overflow-hidden pa-3 pa-sm-6 lightbox-stage"
-          data-testid="lightbox-stage"
-          @touchstart.passive="onLightboxTouchStart"
-          @touchmove.passive="onLightboxTouchMove"
-          @touchend="onLightboxTouchEnd"
-          @touchcancel="resetLightboxTouch"
-        >
-          <!-- Side arrow buttons for desktop mouse switching -->
-          <v-btn
-            v-if="canTogglePreview"
-            icon="mdi-chevron-left"
-            color="white"
-            variant="tonal"
-            size="large"
-            class="position-absolute d-none d-sm-flex lightbox-nav-btn lightbox-nav-left"
-            aria-label="Switch photo"
-            data-testid="lightbox-prev-btn"
-            @click="togglePreviewSide"
-          />
-
-          <!-- Keep both 1200px images mounted with v-show for 0ms flicker-free visual comparison -->
-          <img
-            v-if="previewPair?.loser?.exists && previewPair?.loser?.thumb_url"
-            v-show="previewSide === 'loser'"
-            :src="`${previewPair.loser.thumb_url}?size=1200`"
-            :alt="previewPair.loser.filename"
-            class="lightbox-img"
-            data-testid="lightbox-loser-img"
-          />
-          <img
-            v-if="previewPair?.winner?.exists && previewPair?.winner?.thumb_url"
-            v-show="previewSide === 'winner'"
-            :src="`${previewPair.winner.thumb_url}?size=1200`"
-            :alt="previewPair.winner.filename"
-            class="lightbox-img"
-            data-testid="lightbox-winner-img"
-          />
-
-          <v-btn
-            v-if="canTogglePreview"
-            icon="mdi-chevron-right"
-            color="white"
-            variant="tonal"
-            size="large"
-            class="position-absolute d-none d-sm-flex lightbox-nav-btn lightbox-nav-right"
-            aria-label="Switch photo"
-            data-testid="lightbox-next-btn"
-            @click="togglePreviewSide"
-          />
-        </div>
-
-        <!-- Bottom bar: instant decision actions + keyboard shortcut legend -->
-        <div
-          v-if="previewItem && previewPair"
-          class="d-flex flex-column align-center ga-2 px-3 px-sm-4 pt-2 lightbox-bottom-bar border-t"
-          style="border-color: rgba(255, 255, 255, 0.12) !important; background: rgba(12, 14, 18, 0.94)"
-          data-testid="lightbox-bottom-bar"
-        >
-          <div class="d-flex d-sm-none flex-wrap align-center justify-center ga-2 text-caption text-grey-lighten-1">
-            <v-chip
-              v-if="previewItem.source_account"
-              size="x-small"
-              variant="tonal"
-              color="grey-lighten-2"
-              prepend-icon="mdi-account-outline"
-              class="font-weight-medium"
-              data-testid="lightbox-mobile-account-chip"
+        <!-- Lightbox Body: Stage + Bottom Bar Column + Optional Docked/Overlay Info Drawer -->
+        <div class="d-flex flex-grow-1 overflow-hidden position-relative lightbox-body">
+          <div class="d-flex flex-column flex-grow-1 min-w-0 overflow-hidden">
+            <div
+              class="position-relative d-flex align-center justify-center flex-grow-1 overflow-hidden pa-3 pa-sm-6 lightbox-stage"
+              data-testid="lightbox-stage"
+              @touchstart.passive="onLightboxTouchStart"
+              @touchmove.passive="onLightboxTouchMove"
+              @touchend="onLightboxTouchEnd"
+              @touchcancel="resetLightboxTouch"
             >
-              {{ previewItem.source_account }}
-            </v-chip>
-            <v-chip
-              v-if="previewItem.has_gps"
-              :href="`/api/media/maps/${previewItem.id}`"
-              target="_blank"
-              rel="noopener noreferrer"
-              link
-              size="x-small"
-              variant="tonal"
-              color="success"
-              prepend-icon="mdi-map-marker-outline"
-              append-icon="mdi-open-in-new"
-              class="font-weight-medium"
-              data-testid="lightbox-mobile-gps-chip"
-              @click.stop
-            >
-              GPS
-            </v-chip>
-            <span>
-              {{ previewItem.width || '?' }} × {{ previewItem.height || '?' }} ·
-              {{ formatBytes(previewItem.file_size) }}
-            </span>
-          </div>
-
-          <!-- Desktop (md+): inline instant decision buttons with keyboard shortcut hints -->
-          <div
-            v-if="mdAndUp"
-            class="d-flex flex-wrap align-center justify-center ga-2"
-            data-testid="lightbox-decision-bar"
-          >
-            <v-btn
-              size="small"
-              variant="flat"
-              color="error"
-              prepend-icon="mdi-delete-outline"
-              :loading="purging"
-              :disabled="purging"
-              data-testid="lightbox-purge-btn"
-              @click="executePurgeOne(previewPair, { advanceLightbox: true })"
-            >
-              Purge Quarantined
-              <kbd class="lightbox-kbd">P</kbd>
-            </v-btn>
-            <v-btn
-              size="small"
-              variant="tonal"
-              color="primary"
-              prepend-icon="mdi-content-copy"
-              :disabled="purging"
-              data-testid="lightbox-keep-both-btn"
-              @click="executeKeepBoth(previewPair, { advanceLightbox: true })"
-            >
-              Keep Both
-              <kbd class="lightbox-kbd">K</kbd>
-            </v-btn>
-            <v-btn
-              size="small"
-              variant="tonal"
-              color="secondary"
-              prepend-icon="mdi-swap-horizontal"
-              :disabled="purging || !previewPair.winner || !previewPair.winner?.exists"
-              data-testid="lightbox-swap-winner-btn"
-              @click="executeSwapWinner(previewPair, { advanceLightbox: true })"
-            >
-              Swap Winner
-              <kbd class="lightbox-kbd">S</kbd>
-            </v-btn>
-            <v-btn
-              size="small"
-              variant="outlined"
-              color="error"
-              prepend-icon="mdi-delete-forever-outline"
-              :disabled="purging || !previewPair.winner"
-              data-testid="lightbox-purge-both-btn"
-              @click="executePurgeBoth(previewPair, { advanceLightbox: true })"
-            >
-              Purge Both
-              <kbd class="lightbox-kbd">⇧P</kbd>
-            </v-btn>
-          </div>
-
-          <!-- Compact / Mobile (< md): comfortable thumb-sized split decision action -->
-          <div
-            v-else
-            class="d-flex flex-wrap align-center justify-center ga-2 w-100"
-            data-testid="lightbox-decision-bar"
-          >
-            <div class="split-action-group">
+              <!-- Side arrow buttons for desktop mouse switching -->
               <v-btn
-                size="default"
-                variant="flat"
-                color="error"
-                prepend-icon="mdi-delete-outline"
-                :loading="purging"
-                :disabled="purging"
-                class="split-action-primary px-5"
-                data-testid="lightbox-purge-mobile-btn"
-                @click="executePurgeOne(previewPair, { advanceLightbox: true })"
+                v-if="canTogglePreview"
+                icon="mdi-chevron-left"
+                color="white"
+                variant="tonal"
+                size="large"
+                class="position-absolute d-none d-sm-flex lightbox-nav-btn lightbox-nav-left"
+                aria-label="Switch photo"
+                data-testid="lightbox-prev-btn"
+                @click="togglePreviewSide"
+              />
+
+              <!-- Keep both 1200px images mounted with v-show for 0ms flicker-free visual comparison -->
+              <img
+                v-if="previewPair?.loser?.exists && previewPair?.loser?.thumb_url"
+                v-show="previewSide === 'loser'"
+                :src="`${previewPair.loser.thumb_url}?size=1200`"
+                :alt="previewPair.loser.filename"
+                class="lightbox-img"
+                data-testid="lightbox-loser-img"
+              />
+              <img
+                v-if="previewPair?.winner?.exists && previewPair?.winner?.thumb_url"
+                v-show="previewSide === 'winner'"
+                :src="`${previewPair.winner.thumb_url}?size=1200`"
+                :alt="previewPair.winner.filename"
+                class="lightbox-img"
+                data-testid="lightbox-winner-img"
+              />
+
+              <v-btn
+                v-if="canTogglePreview"
+                icon="mdi-chevron-right"
+                color="white"
+                variant="tonal"
+                size="large"
+                class="position-absolute d-none d-sm-flex lightbox-nav-btn lightbox-nav-right"
+                aria-label="Switch photo"
+                data-testid="lightbox-next-btn"
+                @click="togglePreviewSide"
+              />
+            </div>
+
+            <!-- Bottom bar: instant decision actions + keyboard shortcut legend -->
+            <div
+              v-if="previewItem && previewPair"
+              class="d-flex flex-column align-center ga-2 px-3 px-sm-4 pt-2 lightbox-bottom-bar border-t flex-shrink-0"
+              style="border-color: rgba(255, 255, 255, 0.12) !important; background: rgba(12, 14, 18, 0.94)"
+              data-testid="lightbox-bottom-bar"
+            >
+              <div class="d-flex d-sm-none flex-wrap align-center justify-center ga-2 text-caption text-grey-lighten-1">
+                <v-chip
+                  v-if="previewItem.source_account"
+                  size="x-small"
+                  variant="tonal"
+                  color="grey-lighten-2"
+                  prepend-icon="mdi-account-outline"
+                  class="font-weight-medium"
+                  data-testid="lightbox-mobile-account-chip"
+                >
+                  {{ previewItem.source_account }}
+                </v-chip>
+                <span>
+                  {{ previewItem.width || '?' }} × {{ previewItem.height || '?' }} ·
+                  {{ formatBytes(previewItem.file_size) }}
+                </span>
+              </div>
+
+              <!-- Desktop (md+): inline instant decision buttons with keyboard shortcut hints -->
+              <div
+                v-if="mdAndUp"
+                class="d-flex flex-wrap align-center justify-center ga-2"
+                data-testid="lightbox-decision-bar"
               >
-                Purge Quarantined
-              </v-btn>
-              <v-menu location="top end">
-                <template #activator="{ props }">
+                <v-btn
+                  size="small"
+                  variant="flat"
+                  color="error"
+                  prepend-icon="mdi-delete-outline"
+                  :loading="purging"
+                  :disabled="purging"
+                  data-testid="lightbox-purge-btn"
+                  @click="executePurgeOne(previewPair, { advanceLightbox: true })"
+                >
+                  Purge Quarantined
+                  <kbd class="lightbox-kbd">P</kbd>
+                </v-btn>
+                <v-btn
+                  size="small"
+                  variant="tonal"
+                  color="primary"
+                  prepend-icon="mdi-content-copy"
+                  :disabled="purging"
+                  data-testid="lightbox-keep-both-btn"
+                  @click="executeKeepBoth(previewPair, { advanceLightbox: true })"
+                >
+                  Keep Both
+                  <kbd class="lightbox-kbd">K</kbd>
+                </v-btn>
+                <v-btn
+                  size="small"
+                  variant="tonal"
+                  color="secondary"
+                  prepend-icon="mdi-swap-horizontal"
+                  :disabled="purging || !previewPair.winner || !previewPair.winner?.exists"
+                  data-testid="lightbox-swap-winner-btn"
+                  @click="executeSwapWinner(previewPair, { advanceLightbox: true })"
+                >
+                  Swap Winner
+                  <kbd class="lightbox-kbd">S</kbd>
+                </v-btn>
+                <v-btn
+                  size="small"
+                  variant="outlined"
+                  color="error"
+                  prepend-icon="mdi-delete-forever-outline"
+                  :disabled="purging || !previewPair.winner"
+                  data-testid="lightbox-purge-both-btn"
+                  @click="executePurgeBoth(previewPair, { advanceLightbox: true })"
+                >
+                  Purge Both
+                  <kbd class="lightbox-kbd">⇧P</kbd>
+                </v-btn>
+              </div>
+
+              <!-- Compact / Mobile (< md): thumb-sized Info button + split decision action -->
+              <div
+                v-else
+                class="d-flex align-center justify-center ga-2 w-100"
+                data-testid="lightbox-decision-bar"
+              >
+                <v-btn
+                  :variant="infoDrawerOpen ? 'flat' : 'tonal'"
+                  :color="infoDrawerOpen ? 'primary' : 'white'"
+                  rounded="lg"
+                  class="lightbox-mobile-action-btn flex-shrink-0"
+                  :prepend-icon="infoDrawerOpen ? 'mdi-information' : 'mdi-information-outline'"
+                  :aria-label="infoDrawerOpen ? 'Hide info and EXIF' : 'Show info and EXIF'"
+                  :aria-pressed="infoDrawerOpen"
+                  data-testid="lightbox-info-btn"
+                  @click="toggleInfoDrawer"
+                >
+                  Info
+                </v-btn>
+                <div class="split-action-group flex-grow-1" style="max-width: 260px">
                   <v-btn
-                    v-bind="props"
                     size="default"
                     variant="flat"
                     color="error"
+                    prepend-icon="mdi-delete-outline"
+                    :loading="purging"
                     :disabled="purging"
-                    class="split-action-menu"
-                    aria-label="More decision actions"
-                    data-testid="lightbox-actions-menu"
+                    class="split-action-primary lightbox-mobile-action-btn flex-grow-1"
+                    data-testid="lightbox-purge-mobile-btn"
+                    @click="executePurgeOne(previewPair, { advanceLightbox: true })"
                   >
-                    <v-icon icon="mdi-chevron-up" size="20" />
+                    Purge
                   </v-btn>
-                </template>
-                <v-list density="compact" nav rounded="lg" min-width="240">
-                  <v-list-item
-                    prepend-icon="mdi-content-copy"
-                    title="Keep Both"
-                    subtitle="Restore quarantined copy to /photos"
-                    rounded="lg"
-                    data-testid="lightbox-keep-both-option"
-                    @click="executeKeepBoth(previewPair, { advanceLightbox: true })"
-                  />
-                  <v-list-item
-                    prepend-icon="mdi-swap-horizontal"
-                    title="Swap Winner"
-                    subtitle="Keep this in /photos & purge old winner"
-                    rounded="lg"
-                    :disabled="!previewPair.winner || !previewPair.winner?.exists"
-                    data-testid="lightbox-swap-winner-option"
-                    @click="executeSwapWinner(previewPair, { advanceLightbox: true })"
-                  />
-                  <v-divider class="my-1" />
-                  <v-list-item
-                    prepend-icon="mdi-delete-forever-outline"
-                    title="Purge Both"
-                    subtitle="Delete quarantined copy & winner in /photos"
-                    base-color="error"
-                    rounded="lg"
-                    :disabled="!previewPair.winner"
-                    data-testid="lightbox-purge-both-option"
-                    @click="executePurgeBoth(previewPair, { advanceLightbox: true })"
-                  />
-                </v-list>
-              </v-menu>
+                  <v-menu location="top end">
+                    <template #activator="{ props }">
+                      <v-btn
+                        v-bind="props"
+                        size="default"
+                        variant="flat"
+                        color="error"
+                        :disabled="purging"
+                        class="split-action-menu lightbox-mobile-action-btn"
+                        aria-label="More decision actions"
+                        data-testid="lightbox-actions-menu"
+                      >
+                        <v-icon icon="mdi-chevron-up" size="20" />
+                      </v-btn>
+                    </template>
+                    <v-list density="compact" nav rounded="lg" min-width="240">
+                      <v-list-item
+                        prepend-icon="mdi-content-copy"
+                        title="Keep Both"
+                        subtitle="Restore quarantined copy to /photos"
+                        rounded="lg"
+                        data-testid="lightbox-keep-both-option"
+                        @click="executeKeepBoth(previewPair, { advanceLightbox: true })"
+                      />
+                      <v-list-item
+                        prepend-icon="mdi-swap-horizontal"
+                        title="Swap Winner"
+                        subtitle="Keep this in /photos & purge old winner"
+                        rounded="lg"
+                        :disabled="!previewPair.winner || !previewPair.winner?.exists"
+                        data-testid="lightbox-swap-winner-option"
+                        @click="executeSwapWinner(previewPair, { advanceLightbox: true })"
+                      />
+                      <v-divider class="my-1" />
+                      <v-list-item
+                        prepend-icon="mdi-delete-forever-outline"
+                        title="Purge Both"
+                        subtitle="Delete quarantined copy & winner in /photos"
+                        base-color="error"
+                        rounded="lg"
+                        :disabled="!previewPair.winner"
+                        data-testid="lightbox-purge-both-option"
+                        @click="executePurgeBoth(previewPair, { advanceLightbox: true })"
+                      />
+                    </v-list>
+                  </v-menu>
+                </div>
+              </div>
+
+              <div
+                class="text-caption text-grey d-none d-md-inline text-center"
+                data-testid="lightbox-shortcuts-hint"
+              >
+                ← / → / Space: Compare · ↑ / ↓: Prev / Next pair · I: Info · P: Purge · K: Keep Both · S: Swap Winner · Shift+P: Purge Both · Esc: Close
+              </div>
             </div>
           </div>
 
+          <!-- Mobile Overlay Scrim -->
           <div
-            class="text-caption text-grey d-none d-md-inline text-center"
-            data-testid="lightbox-shortcuts-hint"
-          >
-            ← / → / Space: Compare · ↑ / ↓: Prev / Next pair · P: Purge · K: Keep Both · S: Swap Winner · Shift+P: Purge Both · Esc: Close
-          </div>
+            v-if="infoDrawerOpen && !mdAndUp"
+            class="lightbox-info-scrim"
+            data-testid="lightbox-info-scrim"
+            @click="infoDrawerOpen = false"
+          />
+
+          <!-- Docked Desktop Side Panel / Mobile Overlay Drawer -->
+          <LightboxInfoDrawer
+            v-if="infoDrawerOpen && previewItem"
+            :item="previewItem"
+            :metadata="activeItemMetadata"
+            :loading="metadataLoading"
+            :error="metadataError"
+            :overlay="!mdAndUp"
+            :side-badge="previewSide === 'winner' ? 'Kept Winner' : 'Quarantined'"
+            :side-badge-color="previewSide === 'winner' ? 'success' : 'warning'"
+            @close="infoDrawerOpen = false"
+            @retry="retryLoadActiveMetadata"
+          />
         </div>
       </v-card>
     </v-dialog>
@@ -1183,6 +1207,7 @@
 import { useWindowVirtualizer } from '@tanstack/vue-virtual'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch, type ComponentPublicInstance } from 'vue'
 import AppDialog from '../components/AppDialog.vue'
+import LightboxInfoDrawer from '../components/LightboxInfoDrawer.vue'
 import { useDisplay } from 'vuetify'
 import {
   api,
@@ -1191,6 +1216,7 @@ import {
   type DupeMatchReasonFilter,
   type DupePairItem,
   type DupeSortOption,
+  type MediaMetadataResponse,
   type MediaSummaryItem,
 } from '../api/client'
 import { useAppState } from '../composables/useAppState'
@@ -1228,6 +1254,12 @@ let headerResizeObserver: ResizeObserver | null = null
 const previewOpen = ref(false)
 const previewPair = ref<DupePairItem | null>(null)
 const previewSide = ref<'loser' | 'winner'>('loser')
+const infoDrawerOpen = ref(false)
+const metadataCache = new Map<number, MediaMetadataResponse>()
+const activeItemMetadata = ref<MediaMetadataResponse | null>(null)
+const metadataLoading = ref(false)
+const metadataError = ref<string | null>(null)
+let metadataFetchSeq = 0
 const previewItem = computed<MediaSummaryItem | null>(() => {
   if (!previewPair.value) return null
   if (previewSide.value === 'winner' && previewPair.value.winner) {
@@ -1420,6 +1452,57 @@ function openPreview(pair: DupePairItem, side: 'loser' | 'winner'): void {
   previewOpen.value = true
 }
 
+async function loadActiveMetadata(recordId: number, force = false): Promise<void> {
+  const seq = ++metadataFetchSeq
+  metadataError.value = null
+  if (!force && metadataCache.has(recordId)) {
+    activeItemMetadata.value = metadataCache.get(recordId) ?? null
+    metadataLoading.value = false
+    return
+  }
+  activeItemMetadata.value = null
+  metadataLoading.value = true
+  try {
+    const data = await api.getMediaMetadata(recordId)
+    if (seq !== metadataFetchSeq) return
+    metadataCache.set(recordId, data)
+    activeItemMetadata.value = data
+  } catch (err) {
+    if (seq !== metadataFetchSeq) return
+    metadataError.value = err instanceof Error ? err.message : 'Failed to load EXIF metadata'
+  } finally {
+    if (seq === metadataFetchSeq) {
+      metadataLoading.value = false
+    }
+  }
+}
+
+function toggleInfoDrawer(): void {
+  infoDrawerOpen.value = !infoDrawerOpen.value
+  if (infoDrawerOpen.value && previewItem.value) {
+    void loadActiveMetadata(previewItem.value.id)
+  }
+}
+
+function retryLoadActiveMetadata(): void {
+  if (previewItem.value) {
+    void loadActiveMetadata(previewItem.value.id, true)
+  }
+}
+
+watch([previewOpen, infoDrawerOpen, previewItem], ([open, drawerOpen, item]) => {
+  if (!open) {
+    infoDrawerOpen.value = false
+    activeItemMetadata.value = null
+    metadataError.value = null
+    metadataLoading.value = false
+    return
+  }
+  if (drawerOpen && item) {
+    void loadActiveMetadata(item.id)
+  }
+})
+
 function togglePreviewSide(): void {
   if (!canTogglePreview.value) return
   previewSide.value = previewSide.value === 'winner' ? 'loser' : 'winner'
@@ -1481,6 +1564,12 @@ function handleLightboxKeydown(e: KeyboardEvent): void {
       target.tagName === 'SELECT' ||
       target.isContentEditable)
   ) {
+    return
+  }
+
+  if (e.key === 'i' || e.key === 'I') {
+    e.preventDefault()
+    toggleInfoDrawer()
     return
   }
 

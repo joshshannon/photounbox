@@ -881,16 +881,16 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
       fullPage: true,
     })
 
-    // Open full-size lightbox preview on winner, toggle between Kept Winner & Quarantined via button and keyboard, and close cleanly
+    // Open full-size lightbox preview on winner, toggle between Kept Winner & Quarantined via button and keyboard, and verify Info drawer
     await page.locator('[data-testid^="dupe-winner-img-"]').first().click()
     await expect(page.getByTestId('close-lightbox-btn')).toBeVisible()
     await expect(page.getByTestId('lightbox-side-badge')).toContainText('Kept Winner')
     await expect(page.getByTestId('lightbox-winner-img')).toBeVisible()
     await expect(page.getByTestId('lightbox-loser-img')).toBeHidden()
-    // Verify full-screen lightbox shows account chip, GPS maps link, decision buttons, pair counter, and no redundant Show Quarantined button
+    // Verify full-screen lightbox shows account chip, Info button (no redundant GPS chip in top bar), decision buttons, and pair counter
     await expect(page.getByTestId('lightbox-account-chip')).toContainText('alice')
-    await expect(page.getByTestId('lightbox-gps-chip')).toHaveAttribute('href', /\/api\/media\/maps\/\d+/)
-    await expect(page.getByTestId('lightbox-gps-chip')).toHaveAttribute('target', '_blank')
+    await expect(page.getByTestId('lightbox-gps-chip')).toHaveCount(0)
+    await expect(page.getByTestId('lightbox-info-btn')).toBeVisible()
     await expect(page.getByTestId('lightbox-pair-counter')).toContainText('1 / 2')
     await expect(page.getByTestId('lightbox-purge-btn')).toBeVisible()
     await expect(page.getByTestId('lightbox-keep-both-btn')).toBeVisible()
@@ -898,17 +898,32 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await expect(page.getByTestId('lightbox-purge-both-btn')).toBeVisible()
     await expect(page.getByTestId('lightbox-shortcuts-hint')).toBeVisible()
     await expect(page.getByTestId('lightbox-swap-btn')).toHaveCount(0)
+
+    // Open docked Info/EXIF drawer and verify GPS & EXIF live inside Info and update when toggling Winner <-> Quarantined
+    await page.getByTestId('lightbox-info-btn').click()
+    await expect(page.getByTestId('lightbox-info-drawer')).toBeVisible()
+    await expect(page.getByTestId('info-side-badge')).toContainText('Kept Winner')
+    await expect(page.getByTestId('info-gps-maps-btn')).toHaveAttribute(
+      'href',
+      /https:\/\/www\.google\.com\/maps\?q=37\.7749/,
+    )
     await page.waitForTimeout(250)
     await page.screenshot({
       path: path.join(SCREENSHOT_DIR, 'vuetify-11-lightbox-dark.png'),
     })
 
-    // Toggle to Quarantined via top segmented button and verify account chip updates to loser account
+    // Toggle to Quarantined via top segmented button and verify account chip & Info drawer update to loser
     await page.getByTestId('lightbox-toggle-loser').click()
     await expect(page.getByTestId('lightbox-side-badge')).toContainText('Quarantined')
     await expect(page.getByTestId('lightbox-account-chip')).toContainText('bob')
+    await expect(page.getByTestId('info-side-badge')).toContainText('Quarantined')
+    await expect(page.getByTestId('info-account-chip')).toContainText('bob')
     await expect(page.getByTestId('lightbox-loser-img')).toBeVisible()
     await expect(page.getByTestId('lightbox-winner-img')).toBeHidden()
+
+    // Keyboard shortcut 'i' closes Info drawer cleanly
+    await page.keyboard.press('i')
+    await expect(page.getByTestId('lightbox-info-drawer')).toHaveCount(0)
 
     // Toggle back to Kept Winner via keyboard ArrowRight
     await page.keyboard.press('ArrowRight')
@@ -1081,15 +1096,13 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await page.getByTestId('close-purge-all-icon-btn').click()
     await expect(mobileConfirmDialog).toBeHidden()
 
-    // Verify mobile lightbox supports horizontal touch swipe, account chip, GPS maps link, and compact split decision controls
+    // Verify mobile lightbox supports horizontal touch swipe, account chip, thumb-sized Info button (no redundant GPS chip), and split decision controls
     await page.locator('[data-testid^="dupe-winner-img-"]').first().scrollIntoViewIfNeeded()
     await page.locator('[data-testid^="dupe-winner-img-"]').first().click()
     await expect(page.getByTestId('lightbox-side-badge')).toContainText('Kept Winner')
     await expect(page.getByTestId('lightbox-mobile-account-chip')).toContainText('alice')
-    await expect(page.getByTestId('lightbox-mobile-gps-chip')).toHaveAttribute(
-      'href',
-      /\/api\/media\/maps\/\d+/,
-    )
+    await expect(page.getByTestId('lightbox-mobile-gps-chip')).toHaveCount(0)
+    await expect(page.getByTestId('lightbox-info-btn')).toBeVisible()
     await expect(page.getByTestId('lightbox-prev-btn')).toBeHidden()
     await expect(page.getByTestId('lightbox-purge-mobile-btn')).toBeVisible()
     await expect(page.getByTestId('lightbox-actions-menu')).toBeVisible()
@@ -1097,6 +1110,18 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await page.screenshot({
       path: path.join(SCREENSHOT_DIR, 'vuetify-26-dupes-lightbox-mobile-dark.png'),
     })
+
+    // Open mobile Info/EXIF overlay drawer and verify GPS maps link + zero horizontal overflow
+    await page.getByTestId('lightbox-info-btn').click()
+    await expect(page.getByTestId('lightbox-info-drawer')).toBeVisible()
+    await expect(page.getByTestId('lightbox-info-scrim')).toBeVisible()
+    await expect(page.getByTestId('info-gps-maps-btn')).toBeVisible()
+    await page.waitForTimeout(200)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-33-dupes-lightbox-info-mobile-dark.png'),
+    })
+    await page.getByTestId('lightbox-info-close-btn').click()
+    await expect(page.getByTestId('lightbox-info-drawer')).toHaveCount(0)
 
     const swipeLightbox = async (startX: number, startY: number, endX: number, endY: number) => {
       await page.getByTestId('lightbox-stage').evaluate(
