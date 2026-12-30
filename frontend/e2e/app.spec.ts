@@ -109,38 +109,64 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     expect(await page.evaluate(() => localStorage.getItem('photounbox-theme'))).toBe('auto')
   })
 
-  test('navigates Accounts page, edits folder inline, and captures screenshots', async ({
+  test('navigates Accounts page, edits folder inline, opens connect dialog, and captures desktop and mobile screenshots', async ({
     page,
   }) => {
     await page.goto('/accounts')
     await expect(page).toHaveTitle('PhotoUnbox - Google Accounts')
-    await expect(page.getByTestId('accounts-table')).toContainText('alice@example.com')
-    await expect(page.getByTestId('accounts-table')).toContainText('Needs Re-auth')
+    await expect(page.getByTestId('accounts-grid')).toBeVisible()
+    await expect(page.getByTestId('account-card-alice')).toContainText('alice@example.com')
+    await expect(page.getByTestId('account-card-bob')).toContainText('Needs Re-auth')
+    await expect(page.getByTestId('account-card-archive')).toContainText('Paused')
     await expect(page.getByTestId('stale-exports-banner')).toContainText('bob')
     await expect(page.getByTestId('stale-export-badge-bob')).toContainText('Takeout Stale (46d)')
     await expect(page.getByTestId('stale-export-badge-alice')).toHaveCount(0)
     await expect(page.getByTestId('stale-export-badge-archive')).toHaveCount(0)
     await expect(page.getByTestId('redirect-uri-chip')).toHaveCount(0)
+    await expect(page.getByTestId('open-connect-dialog-btn')).toBeVisible()
+    await expect(page.getByTestId('connect-account-dialog')).toHaveCount(0)
 
-    // Dark screenshot
+    // Switch to Dark theme before opening the modal dialog
     await page.getByTestId('theme-switcher').click()
     await page.getByTestId('theme-option-dark').click()
-    await page.evaluate(() => window.scrollTo(0, 0))
-    await page.waitForTimeout(250)
-    await page.screenshot({
-      path: path.join(SCREENSHOT_DIR, 'vuetify-03-accounts-dark.png'),
-      fullPage: true,
-    })
 
-    // Light screenshot
-    await page.getByTestId('theme-switcher').click()
-    await page.getByTestId('theme-option-light').click()
-    await page.evaluate(() => window.scrollTo(0, 0))
-    await page.waitForTimeout(250)
+    // Test Connect Google Account dialog inline validation and clean close
+    await page.getByTestId('open-connect-dialog-btn').click()
+    await expect(page.getByTestId('connect-account-dialog')).toBeVisible()
+    await expect(page.getByTestId('account-name-input')).toBeVisible()
+    await expect(page.getByTestId('account-folder-input')).toBeVisible()
+    await expect(page.getByTestId('connect-account-btn')).toBeEnabled()
+
+    // Submitting with empty label & cleared folder shows inline validation errors without navigating
+    await page.getByTestId('account-folder-input').locator('input').fill('')
+    await page.getByTestId('connect-account-btn').click()
+    await expect(page.getByTestId('connect-account-dialog')).toContainText(
+      'Account label is required.',
+    )
+    await expect(page.getByTestId('connect-account-dialog')).toContainText(
+      'Google Drive Takeout folder is required.',
+    )
+
+    // Invalid path characters in Account Label show inline error
+    await page.getByTestId('account-name-input').locator('input').fill('alice/bad')
+    await page.getByTestId('account-folder-input').locator('input').fill('Takeout')
+    await page.getByTestId('connect-account-btn').click()
+    await expect(page.getByTestId('connect-account-dialog')).toContainText(
+      'Account label cannot contain /, \\, or "..".',
+    )
+
+    // Valid values clear validation errors cleanly
+    await page.getByTestId('account-name-input').locator('input').fill('charlie')
+    await page.getByTestId('account-name-input').locator('input').blur()
+    await expect(page.getByTestId('connect-account-dialog')).not.toContainText(
+      'Account label cannot contain',
+    )
+    await page.waitForTimeout(200)
     await page.screenshot({
-      path: path.join(SCREENSHOT_DIR, 'vuetify-04-accounts-light.png'),
-      fullPage: true,
+      path: path.join(SCREENSHOT_DIR, 'vuetify-30-accounts-connect-dialog-dark.png'),
     })
+    await page.getByTestId('close-connect-dialog-icon-btn').click()
+    await expect(page.getByTestId('connect-account-dialog')).toBeHidden()
 
     // Test inline folder edit + revert back so demo state stays clean
     const folderInput = page.getByTestId('folder-input-alice').locator('input')
@@ -153,9 +179,12 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await folderInput.fill('Takeout')
     await page.getByTestId('folder-save-alice').click()
     await expect(folderInput).toHaveValue('Takeout')
+    const dismissToast = page.getByTestId('app-snackbar-dismiss')
+    if (await dismissToast.isVisible()) {
+      await dismissToast.click()
+    }
 
-    // Verify Google Drive Quota & Pending Exports panel renders unchecked state and live refresh results
-    await expect(page.getByTestId('drive-status-card')).toBeVisible()
+    // Verify integrated Google Drive section renders unchecked state and live refresh results
     await expect(page.getByTestId('drive-unchecked-alice')).toBeVisible()
 
     const accountsResp = await page.request.get('/api/accounts')
@@ -252,6 +281,43 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
       page.getByTestId('drive-batch-alice-takeout-20261229T145000Z'),
     ).toContainText('Settling (3m left)')
     await expect(page.getByTestId('drive-error-bob')).toContainText('expired or revoked')
+    if (await dismissToast.isVisible()) {
+      await dismissToast.click()
+    }
+
+    // Desktop Dark screenshot (with loaded Drive telemetry)
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await page.waitForTimeout(250)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-03-accounts-dark.png'),
+      fullPage: true,
+    })
+
+    // Desktop Light screenshot
+    await page.getByTestId('theme-switcher').click()
+    await page.getByTestId('theme-option-light').click()
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await page.waitForTimeout(250)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-04-accounts-light.png'),
+      fullPage: true,
+    })
+
+    // Mobile Dark screenshot (390x844) + zero horizontal overflow check
+    await page.getByTestId('theme-switcher').click()
+    await page.getByTestId('theme-option-dark').click()
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await page.waitForTimeout(250)
+    const mobileOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth,
+    )
+    expect(mobileOverflow).toBe(false)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-31-accounts-mobile-dark.png'),
+      fullPage: true,
+    })
+    await page.setViewportSize({ width: 1440, height: 900 })
     await page.unroute('**/api/accounts/drive-status/refresh*')
   })
 

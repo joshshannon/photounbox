@@ -1,73 +1,40 @@
 <template>
   <div>
-    <div class="mb-5">
-      <h1 class="page-heading">Google Accounts</h1>
-      <div class="text-body-2 text-medium-emphasis">
-        Connect multiple Google Drive accounts via OAuth 2.0 refresh tokens stored in /data/sync.db
+    <!-- Page Header -->
+    <div class="d-flex flex-wrap align-center justify-space-between ga-3 mb-5">
+      <div>
+        <h1 class="page-heading">Google Accounts</h1>
+        <div class="text-body-2 text-medium-emphasis">
+          Manage connected Google Drive accounts, OAuth health, storage quota, and pending Takeout
+          exports
+        </div>
+      </div>
+
+      <div class="d-flex flex-wrap align-center ga-2">
+        <v-btn
+          v-if="accounts.length > 0"
+          variant="tonal"
+          color="primary"
+          prepend-icon="mdi-cloud-refresh-outline"
+          :loading="checkingAllDrive"
+          :disabled="!status?.config.oauth_configured || enabledAccountsCount === 0"
+          data-testid="check-all-drive-btn"
+          @click="checkAllDrive"
+        >
+          Check All Drive
+        </v-btn>
+        <v-btn
+          variant="flat"
+          color="primary"
+          prepend-icon="mdi-plus"
+          :disabled="!status?.config.oauth_configured"
+          data-testid="open-connect-dialog-btn"
+          @click="openConnectDialog"
+        >
+          Connect Account
+        </v-btn>
       </div>
     </div>
-
-    <!-- Connect Account Card -->
-    <v-card class="md3-card mb-6">
-      <v-card-item class="py-4 px-5">
-        <v-card-title class="text-subtitle-1 font-weight-bold">Connect a Google Account</v-card-title>
-        <template v-if="status && !status.config.auth_enabled && accounts.length === 0" #append>
-          <v-chip
-            size="small"
-            variant="tonal"
-            append-icon="mdi-content-copy"
-            class="mono-code cursor-pointer"
-            data-testid="redirect-uri-chip"
-            @click="copyRedirectUri"
-          >
-            {{ status.config.oauth_redirect_uri || '—' }}
-            <v-tooltip activator="parent" location="bottom">Copy Authorized Redirect URI</v-tooltip>
-          </v-chip>
-        </template>
-      </v-card-item>
-      <v-divider />
-      <v-card-text class="pa-5">
-        <v-form @submit.prevent="onConnect">
-          <v-row align="start">
-            <v-col cols="12" sm="4">
-              <v-text-field
-                v-model="newName"
-                label="Account Label"
-                placeholder="alice"
-                hint="e.g., alice, bob"
-                persistent-hint
-                required
-                data-testid="account-name-input"
-              />
-            </v-col>
-            <v-col cols="12" sm="5">
-              <v-text-field
-                v-model="newFolder"
-                label="Google Drive Takeout Folder"
-                hint="Default Google Takeout folder is Takeout"
-                persistent-hint
-                data-testid="account-folder-input"
-              />
-            </v-col>
-            <v-col cols="12" sm="3" class="pt-sm-3">
-              <v-btn
-                type="submit"
-                variant="flat"
-                color="primary"
-                block
-                size="large"
-                prepend-icon="mdi-plus-circle-outline"
-                :loading="connecting"
-                :disabled="!status?.config.oauth_configured || !newName.trim()"
-                data-testid="connect-account-btn"
-              >
-                Connect Google
-              </v-btn>
-            </v-col>
-          </v-row>
-        </v-form>
-      </v-card-text>
-    </v-card>
 
     <!-- Stale Takeout Renewal Alert Banner -->
     <v-alert
@@ -105,438 +72,579 @@
       </div>
     </v-alert>
 
-    <!-- Connected Accounts Table -->
-    <v-card class="md3-card">
-      <v-card-item class="py-4 px-5">
-        <v-card-title class="text-subtitle-1 font-weight-bold">
-          Connected Accounts ({{ accounts.length }})
-        </v-card-title>
-      </v-card-item>
-      <v-divider />
-
-      <v-data-table
-        :headers="headers"
-        :items="accounts"
-        item-key="id"
-        density="comfortable"
-        :items-per-page="20"
-        no-data-text="No Google accounts connected yet. Connect an account above or drop Takeout zips in /staging for local-only mode."
-        data-testid="accounts-table"
+    <!-- Empty State -->
+    <v-card
+      v-if="accounts.length === 0"
+      class="md3-card pa-8 text-center"
+      data-testid="accounts-empty-state"
+    >
+      <v-avatar color="primary" variant="tonal" size="56" rounded="xl" class="mb-4">
+        <v-icon icon="mdi-google-drive" size="28" />
+      </v-avatar>
+      <div class="text-h6 font-weight-bold mb-2">No Google accounts connected yet</div>
+      <div class="text-body-2 text-medium-emphasis mx-auto mb-5" style="max-width: 480px">
+        Connect one or more Google accounts via OAuth 2.0 to automatically fetch scheduled Google
+        Photos Takeout archives, or drop <code class="mono-code">.zip</code> files into
+        <code class="mono-code">/staging</code> for local-only mode.
+      </div>
+      <div
+        v-if="status && !status.config.auth_enabled && status.config.oauth_redirect_uri"
+        class="mb-5"
       >
-        <template #item.name="{ item }">
-          <div class="py-2">
-            <div class="font-weight-medium">{{ item.name }}</div>
-            <div class="text-caption text-medium-emphasis">{{ item.email || '—' }}</div>
-          </div>
-        </template>
+        <div class="text-caption text-medium-emphasis mb-1">Authorized Redirect URI</div>
+        <v-chip
+          size="small"
+          variant="tonal"
+          append-icon="mdi-content-copy"
+          class="mono-code cursor-pointer"
+          data-testid="redirect-uri-chip"
+          @click="copyRedirectUri"
+        >
+          {{ status.config.oauth_redirect_uri }}
+          <v-tooltip activator="parent" location="bottom">Copy Authorized Redirect URI</v-tooltip>
+        </v-chip>
+      </div>
+      <v-btn
+        variant="flat"
+        color="primary"
+        size="large"
+        prepend-icon="mdi-plus-circle-outline"
+        :disabled="!status?.config.oauth_configured"
+        data-testid="empty-connect-account-btn"
+        @click="openConnectDialog"
+      >
+        Connect Google Account
+      </v-btn>
+    </v-card>
 
-        <template #item.drive_folder="{ item }">
-          <div class="d-flex align-center ga-1 py-1">
-            <v-text-field
-              v-model="folderDrafts[item.id]"
-              density="compact"
-              variant="outlined"
-              hide-details
-              class="mono-code"
-              style="width: 120px"
-              :aria-label="`Drive folder for ${item.name}`"
-              :data-testid="`folder-input-${item.name}`"
-            />
-            <v-btn
-              icon="mdi-content-save-outline"
-              variant="text"
-              color="primary"
-              size="small"
-              :disabled="folderDrafts[item.id] === item.drive_folder"
-              :aria-label="`Save folder for ${item.name}`"
-              :data-testid="`folder-save-${item.name}`"
-              @click="saveFolder(item)"
-            />
-          </div>
-        </template>
+    <!-- Unified Per-Account Cards -->
+    <v-row v-else data-testid="accounts-grid">
+      <v-col
+        v-for="acc in accounts"
+        :key="acc.id"
+        cols="12"
+        lg="6"
+      >
+        <v-card
+          :class="['md3-card h-100 d-flex flex-column', { 'account-card--disabled': !acc.enabled }]"
+          :data-testid="`account-card-${acc.name}`"
+        >
+          <!-- Card Header: Identity, Status Chips, Enabled Switch -->
+          <div class="pa-4 pa-sm-5 pb-3">
+            <div class="d-flex align-start justify-space-between ga-3">
+              <div class="d-flex align-center ga-3 min-w-0">
+                <v-avatar
+                  :color="
+                    !acc.enabled
+                      ? 'secondary'
+                      : acc.status === 'healthy'
+                        ? 'primary'
+                        : acc.status === 'needs_reauth'
+                          ? 'warning'
+                          : 'error'
+                  "
+                  variant="tonal"
+                  size="40"
+                  rounded="lg"
+                  class="flex-shrink-0 font-weight-bold text-subtitle-1"
+                >
+                  {{ acc.name.slice(0, 1).toUpperCase() }}
+                </v-avatar>
+                <div class="min-w-0">
+                  <div class="text-subtitle-1 font-weight-bold text-truncate">
+                    {{ acc.name }}
+                  </div>
+                  <div class="text-caption text-medium-emphasis text-truncate">
+                    {{ acc.email || '—' }}
+                  </div>
+                </div>
+              </div>
 
-        <template #item.status="{ item }">
-          <div class="py-2">
-            <div class="d-flex flex-wrap align-center ga-1">
+              <div class="d-flex align-center ga-1 flex-shrink-0">
+                <span class="text-caption text-medium-emphasis d-none d-sm-inline">
+                  {{ acc.enabled ? 'Enabled' : 'Paused' }}
+                </span>
+                <v-switch
+                  :model-value="acc.enabled"
+                  color="primary"
+                  hide-details
+                  density="compact"
+                  inset
+                  :aria-label="`Enable ${acc.name}`"
+                  :data-testid="`toggle-enabled-${acc.name}`"
+                  @update:model-value="(val) => toggleEnabled(acc, Boolean(val))"
+                />
+              </div>
+            </div>
+
+            <!-- Status & Health Chips -->
+            <div class="d-flex flex-wrap align-center ga-2 mt-3">
               <v-chip
                 size="small"
                 variant="tonal"
                 :color="
-                  item.status === 'healthy'
+                  acc.status === 'healthy'
                     ? 'success'
-                    : item.status === 'needs_reauth'
+                    : acc.status === 'needs_reauth'
                       ? 'warning'
                       : 'error'
                 "
                 :prepend-icon="
-                  item.status === 'healthy'
+                  acc.status === 'healthy'
                     ? 'mdi-check-circle-outline'
-                    : item.status === 'needs_reauth'
+                    : acc.status === 'needs_reauth'
                       ? 'mdi-key-alert-outline'
                       : 'mdi-alert-circle-outline'
                 "
+                :data-testid="`account-status-chip-${acc.name}`"
               >
                 {{
-                  item.status === 'healthy'
+                  acc.status === 'healthy'
                     ? 'Healthy'
-                    : item.status === 'needs_reauth'
+                    : acc.status === 'needs_reauth'
                       ? 'Needs Re-auth'
                       : 'Error'
                 }}
               </v-chip>
+
               <v-chip
-                v-if="item.stale_export"
+                v-if="!acc.enabled"
+                size="small"
+                variant="tonal"
+                color="secondary"
+                prepend-icon="mdi-pause-circle-outline"
+                :data-testid="`account-disabled-chip-${acc.name}`"
+              >
+                Paused
+              </v-chip>
+
+              <v-chip
+                v-if="acc.stale_export"
                 size="small"
                 variant="tonal"
                 color="warning"
                 prepend-icon="mdi-calendar-alert"
-                :data-testid="`stale-export-badge-${item.name}`"
+                :data-testid="`stale-export-badge-${acc.name}`"
               >
-                Takeout Stale ({{ item.days_since_export }}d)
+                Takeout Stale ({{ acc.days_since_export }}d)
                 <v-tooltip activator="parent" location="top">
-                  {{ staleTooltip(item) }}
+                  {{ staleTooltip(acc) }}
                 </v-tooltip>
               </v-chip>
             </div>
-            <div
-              v-if="item.last_error"
-              class="text-caption text-error mt-1"
-              style="max-width: 175px; white-space: normal; line-height: 1.35"
+
+            <!-- Account Error / Re-auth Alert -->
+            <v-alert
+              v-if="acc.last_error"
+              :type="acc.status === 'needs_reauth' ? 'warning' : 'error'"
+              variant="tonal"
+              density="compact"
+              rounded="lg"
+              class="mt-3 mb-0"
+              :data-testid="`account-error-${acc.name}`"
             >
-              {{ item.last_error }}
-            </div>
+              <div class="text-caption">{{ acc.last_error }}</div>
+            </v-alert>
           </div>
-        </template>
 
-        <template #item.enabled="{ item }">
-          <v-switch
-            :model-value="item.enabled"
-            color="primary"
-            hide-details
-            density="compact"
-            inset
-            :aria-label="`Enable ${item.name}`"
-            :data-testid="`toggle-enabled-${item.name}`"
-            @update:model-value="(val) => toggleEnabled(item, Boolean(val))"
-          />
-        </template>
+          <v-divider />
 
-        <template #item.last_sync_at="{ item }">
-          <div class="py-2">
-            <div class="text-body-2 text-no-wrap">{{ formatDateTime(item.last_sync_at) }}</div>
-            <div
-              :class="[
-                'text-caption text-no-wrap',
-                item.stale_export ? 'text-warning font-weight-medium' : 'text-medium-emphasis',
-              ]"
-              :data-testid="`last-export-${item.name}`"
-            >
-              Export:
-              {{ item.last_export_at ? formatShortDate(item.last_export_at) : 'Never' }}
-              <v-tooltip v-if="item.last_export_at" activator="parent" location="top">
-                Last completed Takeout export: {{ formatDateTime(item.last_export_at) }}
-              </v-tooltip>
-            </div>
-          </div>
-        </template>
-
-        <template #item.actions="{ item }">
-          <div class="d-flex align-center justify-end ga-1 text-no-wrap">
-            <v-btn
-              icon="mdi-link-variant"
-              variant="text"
-              color="primary"
-              size="small"
-              :disabled="!status?.config.oauth_configured"
-              :aria-label="`Reconnect ${item.name}`"
-              @click="onReconnect(item)"
-            >
-              <v-icon icon="mdi-link-variant" />
-              <v-tooltip activator="parent" location="top">Reconnect Google OAuth</v-tooltip>
-            </v-btn>
-            <v-btn
-              icon="mdi-flask-outline"
-              variant="text"
-              color="secondary"
-              size="small"
-              :disabled="status?.running"
-              :aria-label="`Dry-run ${item.name}`"
-              @click="triggerSync({ dryRun: true, account: item.name })"
-            >
-              <v-icon icon="mdi-flask-outline" />
-              <v-tooltip activator="parent" location="top">Dry-run {{ item.name }}</v-tooltip>
-            </v-btn>
-            <v-btn
-              icon="mdi-delete-outline"
-              variant="text"
-              color="error"
-              size="small"
-              :aria-label="`Remove ${item.name}`"
-              :data-testid="`delete-account-${item.name}`"
-              @click="openDeleteDialog(item)"
-            >
-              <v-icon icon="mdi-delete-outline" />
-              <v-tooltip activator="parent" location="top">Remove account</v-tooltip>
-            </v-btn>
-          </div>
-        </template>
-      </v-data-table>
-    </v-card>
-
-    <!-- Google Drive Quota & Pending Exports -->
-    <v-card v-if="accounts.length > 0" class="md3-card mt-6" data-testid="drive-status-card">
-      <div class="d-flex flex-wrap align-center justify-space-between ga-3 py-4 px-5">
-        <div class="d-flex align-center ga-3 min-w-0">
-          <v-avatar color="primary" variant="tonal" size="36" rounded="lg" class="flex-shrink-0">
-            <v-icon icon="mdi-google-drive" size="20" />
-          </v-avatar>
-          <div class="min-w-0">
-            <div class="text-subtitle-1 font-weight-bold">
-              Google Drive Quota &amp; Pending Exports
-            </div>
-            <div class="text-caption text-medium-emphasis">
-              Inspect live Drive storage usage, registered Takeout folder size, and pending export batches per account
-            </div>
-          </div>
-        </div>
-        <v-btn
-          variant="tonal"
-          color="primary"
-          size="small"
-          prepend-icon="mdi-cloud-refresh-outline"
-          :loading="checkingAllDrive"
-          :disabled="!status?.config.oauth_configured || enabledAccountsCount === 0"
-          data-testid="check-all-drive-btn"
-          @click="checkAllDrive"
-        >
-          Check All Drive
-        </v-btn>
-      </div>
-      <v-divider />
-
-      <v-card-text class="pa-5">
-        <v-row>
-          <v-col
-            v-for="acc in accounts"
-            :key="`drive-${acc.id}`"
-            cols="12"
-            md="6"
-          >
-            <div
-              class="border rounded-xl pa-4 h-100 d-flex flex-column justify-space-between"
-              :data-testid="`drive-account-card-${acc.name}`"
-            >
-              <div>
-                <!-- Account Card Header -->
-                <div class="d-flex align-start justify-space-between ga-2 mb-3">
-                  <div class="min-w-0">
-                    <div class="d-flex flex-wrap align-center ga-2">
-                      <span class="text-subtitle-2 font-weight-bold">{{ acc.name }}</span>
-                      <v-chip v-if="!acc.enabled" size="x-small" variant="tonal">Disabled</v-chip>
-                    </div>
-                    <div class="text-caption text-medium-emphasis text-truncate">
-                      {{ acc.email || '—' }}
-                    </div>
-                  </div>
-                  <v-btn
-                    variant="tonal"
-                    size="x-small"
-                    color="primary"
-                    prepend-icon="mdi-refresh"
-                    :loading="Boolean(checkingAccountDrive[acc.id])"
-                    :disabled="!status?.config.oauth_configured || checkingAllDrive"
-                    :data-testid="`check-drive-btn-${acc.name}`"
-                    @click="checkSingleDrive(acc)"
-                  >
-                    Check
-                  </v-btn>
+          <!-- Sync Metadata & Inline Drive Folder -->
+          <div class="px-4 px-sm-5 py-4">
+            <div class="account-sync-grid mb-3">
+              <div class="min-w-0">
+                <div class="text-overline text-medium-emphasis">Last Sync</div>
+                <div class="text-body-2 font-weight-medium text-truncate">
+                  {{ formatDateTime(acc.last_sync_at) }}
                 </div>
-
-                <!-- Not checked yet -->
+              </div>
+              <div class="min-w-0">
+                <div class="text-overline text-medium-emphasis">Last Export</div>
                 <div
-                  v-if="!driveStatuses[acc.id]"
-                  class="text-caption text-medium-emphasis py-3"
-                  :data-testid="`drive-unchecked-${acc.name}`"
+                  :class="[
+                    'text-body-2 font-weight-medium text-truncate',
+                    acc.stale_export ? 'text-warning' : '',
+                  ]"
+                  :data-testid="`last-export-${acc.name}`"
                 >
-                  Not checked yet — click <strong>Check</strong> to query Google Drive storage quota
-                  and inspect <code class="mono-code">/{{ acc.drive_folder }}</code>.
+                  {{ acc.last_export_at ? formatShortDate(acc.last_export_at) : 'Never' }}
+                  <v-tooltip v-if="acc.last_export_at" activator="parent" location="top">
+                    Last completed Takeout export: {{ formatDateTime(acc.last_export_at) }}
+                  </v-tooltip>
+                </div>
+              </div>
+            </div>
+
+            <div class="d-flex align-center ga-2">
+              <v-text-field
+                v-model="folderDrafts[acc.id]"
+                label="Drive Takeout Folder"
+                prepend-inner-icon="mdi-folder-outline"
+                density="compact"
+                variant="outlined"
+                hide-details
+                class="mono-code flex-grow-1"
+                :aria-label="`Drive folder for ${acc.name}`"
+                :data-testid="`folder-input-${acc.name}`"
+                @keyup.enter="folderDrafts[acc.id] !== acc.drive_folder && saveFolder(acc)"
+              />
+              <v-btn
+                variant="tonal"
+                color="primary"
+                size="small"
+                prepend-icon="mdi-content-save-outline"
+                :disabled="!(folderDrafts[acc.id] || '').trim() || folderDrafts[acc.id] === acc.drive_folder"
+                :aria-label="`Save folder for ${acc.name}`"
+                :data-testid="`folder-save-${acc.name}`"
+                @click="saveFolder(acc)"
+              >
+                Save
+              </v-btn>
+            </div>
+          </div>
+
+          <v-divider />
+
+          <!-- Integrated Google Drive Quota & Pending Exports Section -->
+          <div
+            class="px-4 px-sm-5 py-4 flex-grow-1 d-flex flex-column justify-space-between"
+            :data-testid="`drive-account-card-${acc.name}`"
+          >
+            <div>
+              <div class="d-flex align-center justify-space-between ga-2 mb-3">
+                <div class="d-flex align-center ga-2 min-w-0">
+                  <v-icon icon="mdi-google-drive" size="16" color="primary" />
+                  <span class="text-overline text-medium-emphasis">Google Drive</span>
+                </div>
+                <v-btn
+                  variant="tonal"
+                  size="x-small"
+                  color="primary"
+                  prepend-icon="mdi-refresh"
+                  :loading="Boolean(checkingAccountDrive[acc.id])"
+                  :disabled="!status?.config.oauth_configured || checkingAllDrive"
+                  :data-testid="`check-drive-btn-${acc.name}`"
+                  @click="checkSingleDrive(acc)"
+                >
+                  Check Drive
+                </v-btn>
+              </div>
+
+              <!-- Not checked yet -->
+              <div
+                v-if="!driveStatuses[acc.id]"
+                class="border rounded-lg pa-3 text-caption text-medium-emphasis"
+                :data-testid="`drive-unchecked-${acc.name}`"
+              >
+                Not checked yet — click <strong>Check Drive</strong> to inspect storage quota and
+                pending Takeout batches in <code class="mono-code">/{{ acc.drive_folder }}</code>.
+              </div>
+
+              <!-- Drive Check Error / Needs Re-auth -->
+              <v-alert
+                v-else-if="!driveStatuses[acc.id].ok"
+                :type="driveStatuses[acc.id].error_kind === 'needs_reauth' ? 'warning' : 'error'"
+                variant="tonal"
+                density="compact"
+                rounded="lg"
+                class="mb-0"
+                :data-testid="`drive-error-${acc.name}`"
+              >
+                <div class="text-caption">
+                  {{ driveStatuses[acc.id].error || 'Failed to inspect Google Drive' }}
+                </div>
+              </v-alert>
+
+              <!-- Loaded Drive Telemetry -->
+              <template v-else>
+                <!-- Drive Storage Quota -->
+                <div
+                  v-if="driveStatuses[acc.id].quota"
+                  class="mb-3"
+                  :data-testid="`drive-quota-${acc.name}`"
+                >
+                  <div class="d-flex flex-wrap align-center justify-space-between ga-2 mb-1">
+                    <span class="text-caption font-weight-medium text-medium-emphasis">
+                      Storage Quota
+                    </span>
+                    <v-chip
+                      size="x-small"
+                      variant="tonal"
+                      :color="quotaColor(driveStatuses[acc.id].quota!.status)"
+                      class="font-weight-medium"
+                    >
+                      <template v-if="driveStatuses[acc.id].quota!.used_percent != null">
+                        {{ driveStatuses[acc.id].quota!.used_percent }}% used
+                      </template>
+                      <template v-else-if="driveStatuses[acc.id].quota!.status === 'unlimited'">
+                        Unlimited
+                      </template>
+                      <template v-else>Unknown</template>
+                    </v-chip>
+                  </div>
+
+                  <v-progress-linear
+                    v-if="driveStatuses[acc.id].quota!.used_percent != null"
+                    :model-value="driveStatuses[acc.id].quota!.used_percent!"
+                    :color="quotaColor(driveStatuses[acc.id].quota!.status)"
+                    height="7"
+                    rounded
+                    class="mb-1"
+                  />
+
+                  <div class="d-flex flex-wrap align-center justify-space-between ga-2 text-caption text-medium-emphasis">
+                    <span v-if="driveStatuses[acc.id].quota!.limit_bytes != null">
+                      <strong class="text-high-emphasis">
+                        {{ formatBytes(driveStatuses[acc.id].quota!.free_bytes) }} free
+                      </strong>
+                      of {{ formatBytes(driveStatuses[acc.id].quota!.limit_bytes) }}
+                    </span>
+                    <span v-else-if="driveStatuses[acc.id].quota!.usage_bytes != null">
+                      {{ formatBytes(driveStatuses[acc.id].quota!.usage_bytes) }} used
+                    </span>
+                    <span v-if="(driveStatuses[acc.id].quota!.trash_bytes ?? 0) > 0">
+                      Trash: {{ formatBytes(driveStatuses[acc.id].quota!.trash_bytes) }}
+                    </span>
+                  </div>
                 </div>
 
-                <!-- Error / Needs Re-auth -->
-                <v-alert
-                  v-else-if="!driveStatuses[acc.id].ok"
-                  :type="driveStatuses[acc.id].error_kind === 'needs_reauth' ? 'warning' : 'error'"
-                  variant="tonal"
-                  density="compact"
-                  rounded="lg"
-                  class="mb-2"
-                  :data-testid="`drive-error-${acc.name}`"
+                <!-- Registered Folder (/Takeout) Size & File Count -->
+                <div
+                  v-if="driveStatuses[acc.id].folder"
+                  class="border rounded-lg pa-3 mb-3"
+                  :data-testid="`drive-folder-summary-${acc.name}`"
                 >
-                  <div class="text-caption">
-                    {{ driveStatuses[acc.id].error || 'Failed to inspect Google Drive' }}
+                  <div class="d-flex flex-wrap align-center justify-space-between ga-2">
+                    <div class="d-flex align-center ga-2 min-w-0">
+                      <v-icon icon="mdi-folder-zip-outline" size="16" color="primary" />
+                      <code class="mono-code text-caption font-weight-medium text-truncate">
+                        /{{ driveStatuses[acc.id].folder!.path }}
+                      </code>
+                    </div>
+                    <span
+                      v-if="driveStatuses[acc.id].folder!.found"
+                      class="text-caption font-weight-bold text-high-emphasis"
+                      :data-testid="`drive-folder-bytes-${acc.name}`"
+                    >
+                      {{ formatBytes(driveStatuses[acc.id].folder!.total_bytes) }}
+                    </span>
+                    <v-chip v-else size="x-small" variant="tonal" color="secondary">
+                      Folder not found
+                    </v-chip>
                   </div>
-                </v-alert>
-
-                <!-- Loaded Drive Telemetry -->
-                <template v-else>
-                  <!-- Drive Storage Quota -->
                   <div
-                    v-if="driveStatuses[acc.id].quota"
-                    class="mb-3"
-                    :data-testid="`drive-quota-${acc.name}`"
+                    v-if="driveStatuses[acc.id].folder!.found"
+                    class="text-caption text-medium-emphasis mt-1"
                   >
-                    <div class="d-flex flex-wrap align-center justify-space-between ga-2 mb-1">
-                      <span class="text-caption font-weight-medium text-medium-emphasis">
-                        Google Drive Quota
-                      </span>
+                    {{ driveStatuses[acc.id].folder!.total_files.toLocaleString() }}
+                    {{ driveStatuses[acc.id].folder!.total_files === 1 ? 'file' : 'files' }}
+                    <span v-if="driveStatuses[acc.id].folder!.zip_count > 0">
+                      · {{ driveStatuses[acc.id].folder!.zip_count }}
+                      {{ driveStatuses[acc.id].folder!.zip_count === 1 ? 'zip' : 'zips' }}
+                      ({{ formatBytes(driveStatuses[acc.id].folder!.zip_bytes) }})
+                    </span>
+                  </div>
+                </div>
+
+                <!-- Pending & Detected Takeout Batches -->
+                <div :data-testid="`drive-batches-${acc.name}`">
+                  <div class="d-flex align-center justify-space-between mb-1">
+                    <span class="text-caption font-weight-medium text-medium-emphasis">
+                      Takeout Batches
+                    </span>
+                    <span
+                      v-if="(driveStatuses[acc.id].summary?.pending_batches ?? 0) > 0"
+                      class="text-caption text-primary font-weight-medium"
+                    >
+                      {{ driveStatuses[acc.id].summary!.pending_batches }} pending
+                      ({{ formatBytes(driveStatuses[acc.id].summary!.pending_bytes) }})
+                    </span>
+                  </div>
+
+                  <div
+                    v-if="driveStatuses[acc.id].batches.length > 0"
+                    class="d-flex flex-column ga-2"
+                  >
+                    <div
+                      v-for="batch in driveStatuses[acc.id].batches"
+                      :key="batch.batch_id"
+                      class="d-flex flex-wrap align-center justify-space-between ga-2 py-1 border-t text-caption"
+                      :data-testid="`drive-batch-${acc.name}-${batch.batch_id}`"
+                    >
+                      <div class="min-w-0">
+                        <div class="mono-code font-weight-medium text-truncate">
+                          {{ batch.batch_id }}
+                        </div>
+                        <div class="text-medium-emphasis">
+                          {{ batch.parts_count }} {{ batch.parts_count === 1 ? 'part' : 'parts' }}
+                          · {{ formatBytes(batch.total_bytes) }}
+                        </div>
+                      </div>
                       <v-chip
                         size="x-small"
                         variant="tonal"
-                        :color="quotaColor(driveStatuses[acc.id].quota!.status)"
-                        class="font-weight-medium"
+                        :color="batchStateColor(batch.state)"
+                        :prepend-icon="batchStateIcon(batch.state)"
                       >
-                        <template v-if="driveStatuses[acc.id].quota!.used_percent != null">
-                          {{ driveStatuses[acc.id].quota!.used_percent }}% used
-                        </template>
-                        <template v-else-if="driveStatuses[acc.id].quota!.status === 'unlimited'">
-                          Unlimited
-                        </template>
-                        <template v-else>Unknown</template>
-                      </v-chip>
-                    </div>
-
-                    <v-progress-linear
-                      v-if="driveStatuses[acc.id].quota!.used_percent != null"
-                      :model-value="driveStatuses[acc.id].quota!.used_percent!"
-                      :color="quotaColor(driveStatuses[acc.id].quota!.status)"
-                      height="7"
-                      rounded
-                      class="mb-1"
-                    />
-
-                    <div class="d-flex flex-wrap align-center justify-space-between ga-2 text-caption text-medium-emphasis">
-                      <span v-if="driveStatuses[acc.id].quota!.limit_bytes != null">
-                        <strong class="text-high-emphasis">
-                          {{ formatBytes(driveStatuses[acc.id].quota!.free_bytes) }} free
-                        </strong>
-                        of {{ formatBytes(driveStatuses[acc.id].quota!.limit_bytes) }}
-                      </span>
-                      <span v-else-if="driveStatuses[acc.id].quota!.usage_bytes != null">
-                        {{ formatBytes(driveStatuses[acc.id].quota!.usage_bytes) }} used
-                      </span>
-                      <span v-if="(driveStatuses[acc.id].quota!.trash_bytes ?? 0) > 0">
-                        Trash: {{ formatBytes(driveStatuses[acc.id].quota!.trash_bytes) }}
-                      </span>
-                    </div>
-                  </div>
-
-                  <!-- Registered Folder (/Takeout) Size & File Count -->
-                  <div
-                    v-if="driveStatuses[acc.id].folder"
-                    class="border rounded-lg pa-2.5 mb-3"
-                    :data-testid="`drive-folder-summary-${acc.name}`"
-                  >
-                    <div class="d-flex flex-wrap align-center justify-space-between ga-2">
-                      <div class="d-flex align-center ga-1.5 min-w-0">
-                        <v-icon icon="mdi-folder-zip-outline" size="16" color="primary" />
-                        <code class="mono-code text-caption font-weight-medium text-truncate">
-                          /{{ driveStatuses[acc.id].folder!.path }}
-                        </code>
-                      </div>
-                      <span
-                        v-if="driveStatuses[acc.id].folder!.found"
-                        class="text-caption font-weight-bold text-high-emphasis"
-                        :data-testid="`drive-folder-bytes-${acc.name}`"
-                      >
-                        {{ formatBytes(driveStatuses[acc.id].folder!.total_bytes) }}
-                      </span>
-                      <v-chip v-else size="x-small" variant="tonal" color="secondary">
-                        Folder not found
-                      </v-chip>
-                    </div>
-                    <div
-                      v-if="driveStatuses[acc.id].folder!.found"
-                      class="text-caption text-medium-emphasis mt-1"
-                    >
-                      {{ driveStatuses[acc.id].folder!.total_files.toLocaleString() }}
-                      {{ driveStatuses[acc.id].folder!.total_files === 1 ? 'file' : 'files' }}
-                      <span v-if="driveStatuses[acc.id].folder!.zip_count > 0">
-                        · {{ driveStatuses[acc.id].folder!.zip_count }}
-                        {{ driveStatuses[acc.id].folder!.zip_count === 1 ? 'zip' : 'zips' }}
-                        ({{ formatBytes(driveStatuses[acc.id].folder!.zip_bytes) }})
-                      </span>
-                    </div>
-                  </div>
-
-                  <!-- Pending & Detected Takeout Batches -->
-                  <div :data-testid="`drive-batches-${acc.name}`">
-                    <div class="d-flex align-center justify-space-between mb-1">
-                      <span class="text-caption font-weight-medium text-medium-emphasis">
-                        Takeout Batches
-                      </span>
-                      <span
-                        v-if="(driveStatuses[acc.id].summary?.pending_batches ?? 0) > 0"
-                        class="text-caption text-primary font-weight-medium"
-                      >
-                        {{ driveStatuses[acc.id].summary!.pending_batches }} pending
-                        ({{ formatBytes(driveStatuses[acc.id].summary!.pending_bytes) }})
-                      </span>
-                    </div>
-
-                    <div
-                      v-if="driveStatuses[acc.id].batches.length > 0"
-                      class="d-flex flex-column ga-1.5"
-                    >
-                      <div
-                        v-for="batch in driveStatuses[acc.id].batches"
-                        :key="batch.batch_id"
-                        class="d-flex flex-wrap align-center justify-space-between ga-2 py-1 border-t text-caption"
-                        :data-testid="`drive-batch-${acc.name}-${batch.batch_id}`"
-                      >
-                        <div class="min-w-0">
-                          <div class="mono-code font-weight-medium text-truncate">
-                            {{ batch.batch_id }}
-                          </div>
-                          <div class="text-medium-emphasis">
-                            {{ batch.parts_count }} {{ batch.parts_count === 1 ? 'part' : 'parts' }}
-                            · {{ formatBytes(batch.total_bytes) }}
-                          </div>
-                        </div>
-                        <v-chip
-                          size="x-small"
-                          variant="tonal"
-                          :color="batchStateColor(batch.state)"
-                          :prepend-icon="batchStateIcon(batch.state)"
+                        {{ batchStateLabel(batch) }}
+                        <v-tooltip
+                          v-if="batch.state === 'incomplete' && batch.part_numbers.length"
+                          activator="parent"
+                          location="top"
                         >
-                          {{ batchStateLabel(batch) }}
-                          <v-tooltip
-                            v-if="batch.state === 'incomplete' && batch.part_numbers.length"
-                            activator="parent"
-                            location="top"
-                          >
-                            Found parts: {{ batch.part_numbers.join(', ') }} (waiting for missing parts)
-                          </v-tooltip>
-                        </v-chip>
-                      </div>
-                    </div>
-                    <div v-else class="text-caption text-medium-emphasis">
-                      No Takeout zip batches found in <code class="mono-code">/{{ acc.drive_folder }}</code>.
+                          Found parts: {{ batch.part_numbers.join(', ') }} (waiting for missing
+                          parts)
+                        </v-tooltip>
+                      </v-chip>
                     </div>
                   </div>
-                </template>
-              </div>
-
-              <div
-                v-if="driveStatuses[acc.id]"
-                class="text-caption text-medium-emphasis mt-3 pt-2 border-t"
-              >
-                Checked {{ formatDateTime(driveStatuses[acc.id].checked_at) }}
-              </div>
+                  <div v-else class="text-caption text-medium-emphasis">
+                    No Takeout zip batches found in
+                    <code class="mono-code">/{{ acc.drive_folder }}</code>.
+                  </div>
+                </div>
+              </template>
             </div>
-          </v-col>
-        </v-row>
-      </v-card-text>
-    </v-card>
+
+            <div
+              v-if="driveStatuses[acc.id]"
+              class="text-caption text-medium-emphasis mt-3 pt-2 border-t"
+            >
+              Checked {{ formatDateTime(driveStatuses[acc.id].checked_at) }}
+            </div>
+          </div>
+
+          <v-divider />
+
+          <!-- Card Footer Actions -->
+          <div class="px-4 px-sm-5 py-3 d-flex flex-wrap align-center justify-space-between ga-2">
+            <div class="d-flex flex-wrap align-center ga-2">
+              <v-btn
+                variant="tonal"
+                color="secondary"
+                size="small"
+                prepend-icon="mdi-flask-outline"
+                :disabled="status?.running"
+                :aria-label="`Dry-run ${acc.name}`"
+                :data-testid="`dry-run-account-${acc.name}`"
+                @click="triggerSync({ dryRun: true, account: acc.name })"
+              >
+                Dry-Run
+              </v-btn>
+              <v-btn
+                :variant="acc.status === 'needs_reauth' ? 'tonal' : 'text'"
+                :color="acc.status === 'needs_reauth' ? 'warning' : 'primary'"
+                size="small"
+                prepend-icon="mdi-link-variant"
+                :disabled="!status?.config.oauth_configured"
+                :aria-label="`Reconnect ${acc.name}`"
+                :data-testid="`reconnect-account-${acc.name}`"
+                @click="onReconnect(acc)"
+              >
+                Reconnect
+              </v-btn>
+            </div>
+
+            <v-btn
+              variant="text"
+              color="error"
+              size="small"
+              prepend-icon="mdi-delete-outline"
+              :aria-label="`Remove ${acc.name}`"
+              :data-testid="`delete-account-${acc.name}`"
+              @click="openDeleteDialog(acc)"
+            >
+              Remove
+            </v-btn>
+          </div>
+        </v-card>
+      </v-col>
+    </v-row>
+
+    <!-- Connect a Google Account Dialog -->
+    <AppDialog
+      v-model="connectDialogOpen"
+      title="Connect a Google Account"
+      :max-width="480"
+      close-label="Cancel"
+      close-aria-label="Close connect account dialog"
+      test-id="connect-account-dialog"
+      close-icon-test-id="close-connect-dialog-icon-btn"
+    >
+      <div class="text-body-2 text-medium-emphasis mb-4">
+        Authorize read or manage access to a Google Drive account via OAuth 2.0. Refresh tokens are
+        stored locally in <code class="mono-code">/data/sync.db</code>.
+      </div>
+
+      <v-form
+        ref="connectFormRef"
+        id="connect-account-form"
+        novalidate
+        validate-on="blur lazy"
+        @submit.prevent="onConnect"
+      >
+        <v-text-field
+          v-model="newName"
+          label="Account Label"
+          placeholder="alice"
+          hint="Short identifier used in logs and /staging (e.g., alice, bob)"
+          persistent-hint
+          :rules="accountLabelRules"
+          required
+          autofocus
+          class="mb-4"
+          data-testid="account-name-input"
+        />
+        <v-text-field
+          v-model="newFolder"
+          label="Google Drive Takeout Folder"
+          hint="Default Google Takeout folder is Takeout"
+          persistent-hint
+          :rules="takeoutFolderRules"
+          required
+          data-testid="account-folder-input"
+        />
+      </v-form>
+
+      <div
+        v-if="status?.config.oauth_redirect_uri"
+        class="border rounded-lg pa-3 mt-4 d-flex flex-wrap align-center justify-space-between ga-2"
+      >
+        <div class="min-w-0">
+          <div class="text-caption text-medium-emphasis">Authorized Redirect URI</div>
+          <code
+            class="mono-code text-caption"
+            style="overflow-wrap: anywhere; word-break: break-word"
+          >
+            {{ status.config.oauth_redirect_uri }}
+          </code>
+        </div>
+        <v-btn
+          variant="tonal"
+          size="x-small"
+          prepend-icon="mdi-content-copy"
+          data-testid="dialog-copy-redirect-btn"
+          @click="copyRedirectUri"
+        >
+          Copy
+        </v-btn>
+      </div>
+
+      <template #actions>
+        <v-btn
+          type="submit"
+          form="connect-account-form"
+          variant="flat"
+          color="primary"
+          prepend-icon="mdi-plus-circle-outline"
+          :loading="connecting"
+          :disabled="!status?.config.oauth_configured"
+          data-testid="connect-account-btn"
+        >
+          Connect Google
+        </v-btn>
+      </template>
+    </AppDialog>
 
     <!-- Confirm Delete Account Dialog -->
     <AppDialog
@@ -560,7 +668,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import AppDialog from '../components/AppDialog.vue'
 import {
   api,
@@ -576,10 +684,28 @@ import { useNotifications } from '../composables/useNotifications'
 const { status, accounts, loadAccounts, refreshAll, triggerSync } = useAppState()
 const { notify } = useNotifications()
 
+const connectDialogOpen = ref(false)
+const connectFormRef = ref<{
+  validate: () => Promise<{ valid: boolean }>
+  resetValidation: () => void
+} | null>(null)
 const newName = ref('')
 const newFolder = ref('Takeout')
 const connecting = ref(false)
 const folderDrafts = reactive<Record<number, string>>({})
+
+const accountLabelRules = [
+  (v: string) => Boolean(v && v.trim()) || 'Account label is required.',
+  (v: string) =>
+    !v ||
+    (!v.includes('/') && !v.includes('\\') && !v.includes('..')) ||
+    'Account label cannot contain /, \\, or "..".',
+]
+
+const takeoutFolderRules = [
+  (v: string) => Boolean(v && v.trim()) || 'Google Drive Takeout folder is required.',
+  (v: string) => !v || !v.includes('..') || 'Folder path cannot contain "..".',
+]
 
 const deleteDialogOpen = ref(false)
 const pendingDelete = ref<AccountItem | null>(null)
@@ -590,6 +716,15 @@ const checkingAccountDrive = reactive<Record<number, boolean>>({})
 const enabledAccountsCount = computed(() => accounts.value.filter((a) => a.enabled).length)
 const staleThresholdDays = computed(() => status.value?.config.stale_export_alert_days ?? 40)
 const staleAccounts = computed(() => accounts.value.filter((a) => Boolean(a.stale_export)))
+
+function openConnectDialog(): void {
+  newName.value = ''
+  newFolder.value = 'Takeout'
+  connectDialogOpen.value = true
+  void nextTick(() => {
+    connectFormRef.value?.resetValidation()
+  })
+}
 
 function formatShortDate(iso: string | null | undefined): string {
   if (!iso) return '—'
@@ -716,15 +851,6 @@ watch(
   { immediate: true },
 )
 
-const headers = [
-  { title: 'Account', key: 'name', sortable: true },
-  { title: 'Drive Folder', key: 'drive_folder', sortable: false },
-  { title: 'Status', key: 'status', sortable: true },
-  { title: 'Enabled', key: 'enabled', sortable: false },
-  { title: 'Last Sync', key: 'last_sync_at', sortable: true },
-  { title: 'Actions', key: 'actions', align: 'end' as const, sortable: false },
-]
-
 async function copyRedirectUri(): Promise<void> {
   const uri = status.value?.config.oauth_redirect_uri
   if (!uri) return
@@ -737,12 +863,16 @@ async function copyRedirectUri(): Promise<void> {
 }
 
 async function onConnect(): Promise<void> {
-  if (!newName.value.trim()) return
+  const result = await connectFormRef.value?.validate()
+  if (result && !result.valid) return
+  const trimmedName = newName.value.trim()
+  const trimmedFolder = newFolder.value.trim()
+  if (!trimmedName || !trimmedFolder) return
   connecting.value = true
   try {
     const res = await api.startOAuth({
-      name: newName.value.trim(),
-      drive_folder: newFolder.value.trim() || 'Takeout',
+      name: trimmedName,
+      drive_folder: trimmedFolder,
     })
     window.location.href = res.auth_url
   } catch (err) {
