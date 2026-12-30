@@ -64,6 +64,7 @@ def test_load_app_config_env_parsing() -> None:
             "BASE_URL": "https://photounbox.example.com/",
             "DRY_RUN": "true",
             "DELETE_FROM_DRIVE": "false",
+            "KEEP_STAGING_ZIPS": "true",
             "ENABLE_PHASH_DEDUPE": "true",
             "PHASH_THRESHOLD": "6",
             "PHASH_WINDOW_HOURS": "48",
@@ -76,6 +77,8 @@ def test_load_app_config_env_parsing() -> None:
     assert cfg.oauth_redirect_uri == "https://photounbox.example.com/oauth/callback"
     assert cfg.dry_run is True
     assert cfg.delete_from_drive is False
+    assert cfg.keep_staging_zips is True
+    assert load_app_config({}).keep_staging_zips is False
     assert cfg.phash_threshold == 6
     assert cfg.phash_window_hours == 48
     assert cfg.puid == 1001

@@ -348,3 +348,82 @@ def test_backfill_metadata_cleans_up_temp_drive_downloads_and_keeps_drive_intact
         meta = exif.read_metadata(dest_file, ZoneInfo(app_config.tz))
         assert meta.is_favorited is True
         assert meta.people == ("Alice",)
+
+
+def test_backfill_metadata_keep_staging_zips_retains_drive_downloads(
+    app_config: AppConfig, tmp_path: Path
+) -> None:
+    """When KEEP_STAGING_ZIPS=true, backfill-metadata retains Drive-downloaded zips in /staging."""
+    from unittest.mock import MagicMock
+    from photounbox.drive_fetcher import ExportBatch, GoogleDriveFetcher, RemoteZipFile
+
+    ts = int(datetime(2024, 10, 2, 15, 0, 0, tzinfo=timezone.utc).timestamp())
+    img_bytes = save_image(tmp_path / "drive_keep_bf.jpg", width=800, height=600, seed=92).read_bytes()
+    entries = {
+        "Takeout/Google Photos/Photos from 2024/DRIVE_KEEP_BF.jpg": img_bytes,
+        "Takeout/Google Photos/Photos from 2024/DRIVE_KEEP_BF.jpg.json": _make_rich_json(
+            title="DRIVE_KEEP_BF.jpg", taken_ts=ts, favorited=True, people=["Alice"]
+        ),
+    }
+
+    app_config.write_favorites_metadata = False
+    app_config.write_people_metadata = False
+    write_zip(app_config.staging_dir / "alice" / "takeout-20261003T000000Z-001.zip", entries)
+    assert SyncPipeline(app_config).run(local_only=True).total_errors == 0
+
+    with DedupeDB(app_config.db_path) as db:
+        acc = db.upsert_account(
+            name="alice",
+            email="alice@example.com",
+            drive_folder="Takeout",
+            access_token="tok",
+            refresh_token="ref",
+            enabled=True,
+        )
+
+    app_config.write_favorites_metadata = True
+    app_config.write_people_metadata = True
+    app_config.keep_staging_zips = True
+
+    staged_zip = (
+        app_config.staging_dir
+        / "alice"
+        / "takeout-20261003T000000Z"
+        / "takeout-20261003T000000Z-001.zip"
+    )
+
+    def _fake_download(batch: ExportBatch, **_kwargs) -> list[Path]:
+        write_zip(staged_zip, entries)
+        batch.local_zips = [staged_zip]
+        return [staged_zip]
+
+    fake_fetcher = MagicMock(spec=GoogleDriveFetcher)
+    fake_fetcher.list_batches.return_value = [
+        ExportBatch(
+            account="alice",
+            batch_id="takeout-20261003T000000Z",
+            source="drive",
+            remote_account=acc,
+            remote_files=[
+                RemoteZipFile(
+                    file_id="f2",
+                    name="takeout-20261003T000000Z-001.zip",
+                    size=1024,
+                    mod_time=None,
+                    part_num=1,
+                )
+            ],
+        )
+    ]
+    fake_fetcher.download_batch.side_effect = _fake_download
+
+    summary = backfill_existing_library(
+        app_config,
+        account_filter="alice",
+        local_only=False,
+        dry_run=False,
+        drive_fetcher=fake_fetcher,
+    )
+    assert summary.errors == 0
+    assert summary.files_updated == 1
+    assert staged_zip.exists()

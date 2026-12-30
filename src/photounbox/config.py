@@ -136,6 +136,7 @@ class AppConfig:
     run_on_startup: bool = False
     dry_run: bool = False
     delete_from_drive: bool = False
+    keep_staging_zips: bool = False
     skip_trashed: bool = True
     purge_trashed_from_library: bool = False
 
@@ -313,6 +314,13 @@ class AppConfig:
                         self.delete_from_drive,
                         defaults.delete_from_drive,
                         "Delete completed Takeout zips from Google Drive after error-free import",
+                    ),
+                    _bool_item(
+                        "KEEP_STAGING_ZIPS",
+                        "Keep Staging Zip Archives",
+                        self.keep_staging_zips,
+                        defaults.keep_staging_zips,
+                        "Retain downloaded/local Takeout .zip archives in /staging after completed runs to speed up re-runs and avoid re-downloading",
                     ),
                     _val_item(
                         "DRIVE_SETTLE_SECONDS",
@@ -653,6 +661,7 @@ def load_app_config(env: Optional[Mapping[str, str]] = None) -> AppConfig:
         run_on_startup=_parse_bool(source.get("RUN_ON_STARTUP"), False),
         dry_run=_parse_bool(source.get("DRY_RUN"), False),
         delete_from_drive=_parse_bool(source.get("DELETE_FROM_DRIVE"), False),
+        keep_staging_zips=_parse_bool(source.get("KEEP_STAGING_ZIPS"), False),
         skip_trashed=_parse_bool(source.get("SKIP_TRASHED"), True),
         purge_trashed_from_library=_parse_bool(source.get("PURGE_TRASHED_FROM_LIBRARY"), False),
         enable_phash_dedupe=_parse_bool(source.get("ENABLE_PHASH_DEDUPE"), True),

@@ -175,6 +175,7 @@ def app_config(tmp_path: Path) -> AppConfig:
         base_url="https://photounbox.example.com",
         dry_run=False,
         delete_from_drive=False,
+        keep_staging_zips=False,
         enable_phash_dedupe=True,
         phash_threshold=4,
         phash_window_hours=24,

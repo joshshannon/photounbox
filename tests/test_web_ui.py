@@ -1159,10 +1159,15 @@ def test_web_ui_public_config_endpoint_masks_secrets_and_marks_custom(app_config
     app_config.auth_session_secret = "super-secret-session-value"
     app_config.tz = "America/New_York"
     app_config.phash_threshold = 6
+    app_config.keep_staging_zips = True
 
     coordinator = SyncCoordinator(app_config)
     app = create_web_app(app_config, coordinator)
     client = TestClient(app)
+
+    status_resp = client.get("/api/status")
+    assert status_resp.status_code == 200
+    assert status_resp.json()["config"]["keep_staging_zips"] is True
 
     resp = client.get("/api/config")
     assert resp.status_code == 200
@@ -1182,6 +1187,11 @@ def test_web_ui_public_config_endpoint_masks_secrets_and_marks_custom(app_config
     assert by_env["TZ"]["value"] == "America/New_York"
     assert by_env["TZ"]["default_value"] == "UTC"
     assert by_env["TZ"]["is_custom"] is True
+
+    assert by_env["KEEP_STAGING_ZIPS"]["value"] == "true"
+    assert by_env["KEEP_STAGING_ZIPS"]["default_value"] == "false"
+    assert by_env["KEEP_STAGING_ZIPS"]["is_custom"] is True
+    assert by_env["KEEP_STAGING_ZIPS"]["bool_value"] is True
 
     assert by_env["PHASH_THRESHOLD"]["value"] == "6"
     assert by_env["PHASH_THRESHOLD"]["default_value"] == "4"

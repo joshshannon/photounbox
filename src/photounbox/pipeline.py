@@ -271,6 +271,18 @@ class SyncPipeline:
                 account_filter=account_filter,
                 exclude_keys=processed_drive_keys,
             )
+            if self.config.keep_staging_zips and db is not None:
+                pending_local_batches: list[ExportBatch] = []
+                for batch in local_batches:
+                    if db.is_batch_completed(batch.account, batch.batch_id):
+                        logger.info(
+                            "Skipping already-completed staged batch (%s, %s) (KEEP_STAGING_ZIPS=true)",
+                            batch.account,
+                            batch.batch_id,
+                        )
+                        continue
+                    pending_local_batches.append(batch)
+                local_batches = pending_local_batches
             if (
                 local_batches
                 and is_scheduled_trigger
@@ -1800,13 +1812,21 @@ class SyncPipeline:
     def _cleanup_completed_batch(
         self, batch: ExportBatch, *, db: Optional[DedupeDB] = None
     ) -> None:
-        """Remove local staging zips (and Drive zips if DELETE_FROM_DRIVE=true) after a clean batch."""
-        for zpath in batch.local_zips:
-            try:
-                zpath.unlink(missing_ok=True)
-            except OSError as exc:
-                logger.warning("Failed to remove staged zip %s: %s", zpath, exc)
-            cleanup_empty_dirs(zpath.parent, self.config.staging_dir)
+        """Remove local staging zips (unless KEEP_STAGING_ZIPS=true) and Drive zips (if DELETE_FROM_DRIVE=true) after a clean batch."""
+        if self.config.keep_staging_zips:
+            logger.info(
+                "Keeping %d staged zip archive(s) for (%s, %s) (KEEP_STAGING_ZIPS=true)",
+                len(batch.local_zips),
+                batch.account,
+                batch.batch_id,
+            )
+        else:
+            for zpath in batch.local_zips:
+                try:
+                    zpath.unlink(missing_ok=True)
+                except OSError as exc:
+                    logger.warning("Failed to remove staged zip %s: %s", zpath, exc)
+                cleanup_empty_dirs(zpath.parent, self.config.staging_dir)
 
         if batch.is_from_drive and self.config.delete_from_drive:
             try:

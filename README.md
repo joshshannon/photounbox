@@ -169,6 +169,7 @@ Drop Takeout `.zip` archives directly into `/staging/` (imported as `local`) or 
 docker exec -it photounbox photounbox run --dry-run
 docker exec -it photounbox photounbox run --account alice --dry-run
 docker exec -it photounbox photounbox run --local-only
+docker exec -it photounbox photounbox run --keep-staging-zips
 docker exec -it photounbox photounbox backup-db
 docker exec -it photounbox photounbox reconcile-edits --dry-run
 docker exec -it photounbox photounbox reconcile-edits
@@ -224,6 +225,7 @@ docker run --rm -v "$(pwd)/tests:/app/tests:ro" photounbox:test
 | `RUN_ON_STARTUP` | `false` | Run an immediate sync pass when starting in `daemon` mode. |
 | `DRY_RUN` | `false` | Simulate scheduled runs without modifying `/photos`, `/dupes_review`, SQLite, or Drive. |
 | `DELETE_FROM_DRIVE` | `false` | Delete processed Takeout zips from Drive **only** after a zero-error batch when `DRY_RUN=false`. |
+| `KEEP_STAGING_ZIPS` | `false` | Keep downloaded/local Takeout `.zip` archives in `/staging` after completed sync and backfill runs. Already-staged zips with matching byte sizes are reused automatically on subsequent runs (avoiding re-downloads), while already-completed batches in `sync.db` are skipped to prevent repeat extraction. |
 | `SKIP_TRASHED` | `true` | Skip Google Photos items in Takeout `Trash/`/`Bin/` folders or marked `"trashed": true` in JSON sidecars. |
 | `PURGE_TRASHED_FROM_LIBRARY` | `false` | When `true` (with `SKIP_TRASHED=true`), also remove previously imported files from `/photos` or `/dupes_review` if the same account later exports them as trashed. |
 | `ENABLE_PHASH_DEDUPE` | `true` | Enable Stage 2 perceptual hashing for still images (JPEG/PNG/HEIC/WebP/etc.). |

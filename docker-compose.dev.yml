@@ -29,6 +29,7 @@ services:
       SCHEDULE_CRON: "0 3 * * *"
       DRY_RUN: "true"
       DELETE_FROM_DRIVE: "false"
+      KEEP_STAGING_ZIPS: "${KEEP_STAGING_ZIPS:-false}"
       TZ: "America/New_York"
       LOG_LEVEL: "INFO"
     volumes:

@@ -535,9 +535,9 @@ class GoogleDriveFetcher:
                 raise SyncCancelledError("Sync run cancelled by user during Drive download.")
 
         _check_cancelled()
-        service = self._get_service(batch.remote_account, db=db)
+        service: Any = None
         dest_dir = self.config.staging_dir / batch.account / batch.batch_id
-        dest_dir.mkdir(parents=True, exist_ok=True)
+        account_dir = self.config.staging_dir / batch.account
 
         total_parts = len(batch.remote_files)
         total_bytes = sum(max(0, rf.size) for rf in batch.remote_files)
@@ -552,16 +552,24 @@ class GoogleDriveFetcher:
                 bytes_done=0,
                 bytes_total=total_bytes,
                 percent=0.0 if (total_bytes > 0 or total_parts > 0) else None,
-                detail=f"Downloading {total_parts} archive part(s) from Google Drive...",
+                detail=f"Checking {total_parts} archive part(s)...",
             )
 
         downloaded: list[Path] = []
         for part_idx, rf in enumerate(batch.remote_files, 1):
             _check_cancelled()
             local_path = dest_dir / rf.name
-            if local_path.exists() and rf.size >= 0 and local_path.stat().st_size == rf.size:
-                logger.info("Reusing already-staged zip %s (%d bytes)", local_path, rf.size)
-                downloaded.append(local_path)
+            fallback_path = account_dir / rf.name
+            reused_path: Optional[Path] = None
+            if rf.size >= 0:
+                if local_path.is_file() and local_path.stat().st_size == rf.size:
+                    reused_path = local_path
+                elif fallback_path.is_file() and fallback_path.stat().st_size == rf.size:
+                    reused_path = fallback_path
+
+            if reused_path is not None:
+                logger.info("Reusing already-staged zip %s (%d bytes)", reused_path, rf.size)
+                downloaded.append(reused_path)
                 completed_bytes += max(0, rf.size)
                 if progress is not None:
                     progress.update_transfer(
@@ -571,8 +579,13 @@ class GoogleDriveFetcher:
                         items_total=total_parts,
                         bytes_done=completed_bytes,
                         bytes_total=total_bytes,
+                        detail=f"Reusing staged archive {rf.name} ({part_idx}/{total_parts})...",
                     )
                 continue
+
+            if service is None:
+                service = self._get_service(batch.remote_account, db=db)
+            dest_dir.mkdir(parents=True, exist_ok=True)
 
             tmp_path = dest_dir / f".{rf.name}.part"
             logger.info("Downloading Drive file %s (id=%s) -> %s", rf.name, rf.file_id, local_path)
@@ -584,6 +597,7 @@ class GoogleDriveFetcher:
                     items_total=total_parts,
                     bytes_done=completed_bytes,
                     bytes_total=total_bytes,
+                    detail=f"Downloading {total_parts} archive part(s) from Google Drive...",
                 )
             try:
                 request = service.files().get_media(fileId=rf.file_id)

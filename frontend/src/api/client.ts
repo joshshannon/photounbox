@@ -101,6 +101,7 @@ export interface AppConfigSummary {
   backup_retention_count?: number
   dry_run_default: boolean
   delete_from_drive: boolean
+  keep_staging_zips?: boolean
   skip_trashed: boolean
   purge_trashed_from_library: boolean
   enable_phash_dedupe: boolean

@@ -443,7 +443,7 @@ def test_exiftool_write_warning_does_not_fail_batch_or_block_cleanup(
         tmp_path / "misnamed_src.jpg", width=640, height=480, seed=102
     ).read_bytes()
 
-    app_config.delete_local_zips = True
+    app_config.keep_staging_zips = False
     zip_path = app_config.staging_dir / "account_a" / "takeout-20260903T000000Z-1-001.zip"
     write_zip(
         zip_path,
@@ -510,7 +510,7 @@ def test_exiftool_rescue_warning_does_not_fail_batch(
     hi_bytes = save_image(tmp_path / "hi.jpg", width=800, height=600, seed=111).read_bytes()
     lo_bytes = save_image(tmp_path / "lo.jpg", width=400, height=300, seed=111).read_bytes()
 
-    app_config.delete_local_zips = True
+    app_config.keep_staging_zips = False
     write_zip(
         app_config.staging_dir / "account_a" / "takeout-20260905T000000Z-001.zip",
         {
@@ -554,3 +554,196 @@ def test_exiftool_rescue_warning_does_not_fail_batch(
         assert db.is_batch_completed("account_b", "takeout-20260906T000000Z")
     # SyncPipeline owns its default ExifToolWrapper and shuts down the persistent worker on exit
     assert pipeline.exiftool.is_running is False
+
+
+def test_keep_staging_zips_retains_local_and_drive_archives_and_skips_completed(
+    app_config: AppConfig, tmp_path: Path
+) -> None:
+    """KEEP_STAGING_ZIPS=true must retain staged zips after zero-error runs, remain
+    independent of DELETE_FROM_DRIVE, avoid re-processing completed batches on subsequent
+    runs, and allow fast re-runs after resetting /data/sync.db without re-downloading."""
+    import shutil
+
+    ts = int(datetime(2024, 8, 10, 15, 0, 0, tzinfo=timezone.utc).timestamp())
+    local_bytes = save_image(tmp_path / "keep_local.jpg", seed=121).read_bytes()
+    drive_bytes = save_image(tmp_path / "keep_drive.jpg", seed=122).read_bytes()
+
+    app_config.keep_staging_zips = True
+
+    # 1. Local-inbox batch: retained after completion, skipped on repeat run, re-runnable after DB reset
+    local_zip = write_zip(
+        app_config.staging_dir / "local_acc" / "takeout-20261001T000000Z-001.zip",
+        {
+            "Takeout/Google Photos/Photos from 2024/IMG_LOCAL_KEEP.jpg": local_bytes,
+            "Takeout/Google Photos/Photos from 2024/IMG_LOCAL_KEEP.jpg.json": make_takeout_json(
+                title="IMG_LOCAL_KEEP.jpg", taken_ts=ts
+            ),
+        },
+    )
+
+    first_local = SyncPipeline(app_config).run(local_only=True)
+    assert first_local.total_errors == 0
+    assert first_local.accounts["local_acc"].new_imported == 1
+    assert local_zip.exists()
+    # Extracted _work directory is still cleaned up
+    assert not (app_config.staging_dir / "_work").exists()
+
+    # Repeat local-only run with same DB skips already-completed staged batch cleanly
+    repeat_local = SyncPipeline(app_config).run(local_only=True)
+    assert repeat_local.total_errors == 0
+    assert repeat_local.accounts == {}
+    assert local_zip.exists()
+
+    # Wipe /photos and /data/sync.db -> retained local zip is immediately re-processed without re-copying
+    shutil.rmtree(app_config.photos_dir)
+    for db_file in app_config.data_dir.glob("sync.db*"):
+        db_file.unlink()
+    rerun_local = SyncPipeline(app_config).run(local_only=True)
+    assert rerun_local.total_errors == 0
+    assert rerun_local.accounts["local_acc"].new_imported == 1
+    assert local_zip.exists()
+
+    # 2. Drive batch with KEEP_STAGING_ZIPS=true AND DELETE_FROM_DRIVE=true
+    with DedupeDB(app_config.db_path) as db:
+        db.upsert_account(
+            name="account_drive",
+            email="drive@example.com",
+            drive_folder="Takeout",
+            access_token="tok",
+            refresh_token="ref",
+        )
+    drive_src_zip = write_zip(
+        tmp_path / "drive_keep.zip",
+        {
+            "Takeout/Google Photos/Photos from 2024/IMG_DRIVE_KEEP.jpg": drive_bytes,
+            "Takeout/Google Photos/Photos from 2024/IMG_DRIVE_KEEP.jpg.json": make_takeout_json(
+                title="IMG_DRIVE_KEEP.jpg", taken_ts=ts + 60
+            ),
+        },
+    )
+    app_config.delete_from_drive = True
+    fetcher1 = _FakeDriveFetcher(
+        app_config, drive_src_zip, batch_id="takeout-20261002T000000Z"
+    )
+    drive_run = SyncPipeline(app_config, drive_fetcher=fetcher1).run(account_filter="account_drive")
+    assert drive_run.total_errors == 0
+    assert drive_run.accounts["account_drive"].new_imported == 1
+    assert fetcher1.deleted_batches == [("account_drive", "takeout-20261002T000000Z")]
+
+    staged_drive_zip = (
+        app_config.staging_dir
+        / "account_drive"
+        / "takeout-20261002T000000Z"
+        / "takeout-20261002T000000Z-001.zip"
+    )
+    assert staged_drive_zip.exists()
+
+    # Next run after Drive archive was deleted must NOT re-process the retained staged copy
+    class _EmptyDriveFetcher(GoogleDriveFetcher):
+        def list_batches(self, account, *, db=None, now_utc=None):
+            return []
+
+    after_delete_run = SyncPipeline(
+        app_config, drive_fetcher=_EmptyDriveFetcher(app_config)
+    ).run(account_filter="account_drive")
+    assert after_delete_run.total_errors == 0
+    assert after_delete_run.accounts["account_drive"].batches_processed == 0
+    assert staged_drive_zip.exists()
+
+
+def test_drive_download_reuses_staged_zips_and_cli_flag(
+    app_config: AppConfig, tmp_path: Path, monkeypatch
+) -> None:
+    """GoogleDriveFetcher.download_batch must reuse matching-size zips in both
+    /staging/<account>/<batch_id>/ and /staging/<account>/ with zero Drive API calls,
+    and re-download only when missing or size-mismatched."""
+    from photounbox import drive_fetcher as df_mod
+    from photounbox.cli import build_parser
+
+    # Verify CLI --keep-staging-zips parser support on run, daemon, and backfill-metadata
+    parser = build_parser()
+    assert parser.parse_args(["run", "--keep-staging-zips"]).keep_staging_zips is True
+    assert parser.parse_args(["daemon", "--keep-staging-zips"]).keep_staging_zips is True
+    assert parser.parse_args(["backfill-metadata", "--keep-staging-zips"]).keep_staging_zips is True
+    assert parser.parse_args(["run"]).keep_staging_zips is None
+
+    z1_content = b"PK\x03\x04part-one-archive-bytes"
+    z2_content = b"PK\x03\x04part-two-archive-bytes-flat"
+    batch_id = "takeout-20261005T000000Z"
+
+    # Part 1 staged under /staging/<account>/<batch_id>/, Part 2 staged flat under /staging/<account>/
+    p1 = app_config.staging_dir / "alice" / batch_id / f"{batch_id}-001.zip"
+    p1.parent.mkdir(parents=True, exist_ok=True)
+    p1.write_bytes(z1_content)
+
+    p2 = app_config.staging_dir / "alice" / f"{batch_id}-002.zip"
+    p2.write_bytes(z2_content)
+
+    acc = AccountRecord(id=1, name="alice", email="alice@example.com", refresh_token="ref")
+    batch = ExportBatch(
+        account="alice",
+        batch_id=batch_id,
+        source="drive",
+        remote_account=acc,
+        remote_files=[
+            RemoteZipFile(
+                file_id="id1",
+                name=p1.name,
+                size=len(z1_content),
+                mod_time=None,
+                part_num=1,
+            ),
+            RemoteZipFile(
+                file_id="id2",
+                name=p2.name,
+                size=len(z2_content),
+                mod_time=None,
+                part_num=2,
+            ),
+        ],
+    )
+
+    service_calls = 0
+
+    def _fail_if_called(_creds):
+        nonlocal service_calls
+        service_calls += 1
+        raise AssertionError("Drive service should not be initialized when all parts are staged")
+
+    fetcher = GoogleDriveFetcher(app_config, service_factory=_fail_if_called)
+    monkeypatch.setattr(fetcher, "_build_credentials", lambda _acc, db=None: object())
+
+    reused = fetcher.download_batch(batch)
+    assert service_calls == 0
+    assert reused == [p1, p2]
+    assert batch.local_zips == [p1, p2]
+
+    # Now corrupt/truncate part 1 -> only part 1 should be downloaded while part 2 is still reused
+    p1.write_bytes(b"short")
+    downloaded_ids: list[str] = []
+
+    class _FakeMediaDownload:
+        def __init__(self, fh, request, chunksize):
+            self.fh = fh
+            self.file_id = request["fileId"]
+
+        def next_chunk(self):
+            downloaded_ids.append(self.file_id)
+            self.fh.write(z1_content)
+            return type("_Status", (), {"progress": lambda self: 1.0})(), True
+
+    class _FakeService:
+        def files(self):
+            return self
+
+        def get_media(self, fileId):
+            return {"fileId": fileId}
+
+    monkeypatch.setattr(df_mod, "MediaIoBaseDownload", _FakeMediaDownload)
+    fetcher2 = GoogleDriveFetcher(app_config, service_factory=lambda _creds: _FakeService())
+    monkeypatch.setattr(fetcher2, "_build_credentials", lambda _acc, db=None: object())
+
+    refreshed = fetcher2.download_batch(batch)
+    assert downloaded_ids == ["id1"]
+    assert refreshed == [p1, p2]
+    assert p1.read_bytes() == z1_content

@@ -238,9 +238,17 @@ def _process_zip_batch(
     try:
         if batch.is_from_drive:
             downloaded = drive_fetcher.download_batch(batch, db=db)
-            downloaded_for_cleanup = [
-                p for p in downloaded if p.resolve() not in preexisting_zips
-            ]
+            if config.keep_staging_zips:
+                logger.info(
+                    "Keeping %d staged zip archive(s) after backfill for (%s, %s) (KEEP_STAGING_ZIPS=true)",
+                    len(downloaded),
+                    batch.account,
+                    batch.batch_id,
+                )
+            else:
+                downloaded_for_cleanup = [
+                    p for p in downloaded if p.resolve() not in preexisting_zips
+                ]
         if not batch.local_zips:
             return
         if work_dir.exists():

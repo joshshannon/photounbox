@@ -53,6 +53,12 @@ def build_parser() -> argparse.ArgumentParser:
             default=False,
             help="Skip Google Drive API polling and only process local zip archives in /staging.",
         )
+        sub.add_argument(
+            "--keep-staging-zips",
+            action="store_true",
+            default=None,
+            help="Override KEEP_STAGING_ZIPS=true (retain Takeout .zip archives in /staging after completed runs).",
+        )
 
     run_parser = subparsers.add_parser("run", help="Execute a single sync pass and exit.")
     _add_common_flags(run_parser)
@@ -112,6 +118,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Also backfill quarantined files in /dupes_review/ (default targets active /photos/ files).",
     )
+    backfill_parser.add_argument(
+        "--keep-staging-zips",
+        action="store_true",
+        default=None,
+        help="Override KEEP_STAGING_ZIPS=true (retain Drive-downloaded Takeout .zip archives in /staging after backfill).",
+    )
 
     _add_common_flags(parser)
     return parser
@@ -129,16 +141,19 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     if args.dry_run is True:
         config.dry_run = True
+    if getattr(args, "keep_staging_zips", None) is True:
+        config.keep_staging_zips = True
 
     configure_logging(config.log_level)
 
     command = args.command or "run"
     logger.info(
-        "PhotoUnbox v%s starting (mode=%s, dry_run=%s, delete_from_drive=%s, phash=%s, edit_policy=%s, tz=%s)",
+        "PhotoUnbox v%s starting (mode=%s, dry_run=%s, delete_from_drive=%s, keep_staging_zips=%s, phash=%s, edit_policy=%s, tz=%s)",
         __version__,
         command,
         config.dry_run,
         config.delete_from_drive,
+        config.keep_staging_zips,
         config.enable_phash_dedupe,
         config.edit_policy,
         config.tz,
