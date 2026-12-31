@@ -205,7 +205,7 @@
         <template #append>
           <div class="px-3 pt-2 pb-4">
             <div class="sidebar-version text-center">
-              PhotoUnbox v{{ status?.version || '0.3.0' }}
+              PhotoUnbox{{ status?.version ? ` v${status.version}` : '' }}
             </div>
           </div>
         </template>

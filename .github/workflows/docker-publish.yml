@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - main
+    tags:
+      - 'v*.*.*'
     paths-ignore:
       - 'README.md'
       - 'docs/**'
@@ -14,12 +16,17 @@ on:
       - 'README.md'
       - 'docs/**'
   schedule:
-    # Weekly Sunday 02:00 EST / 03:00 EDT (07:00 UTC)
+    # Weekly Sunday 02:00 EST / 03:00 EDT (07:00 UTC):
+    # Rebuilds both :edge (main) and :latest (latest stable v*.*.* tag) with fresh Wolfi packages
     - cron: '0 7 * * 0'
   workflow_dispatch:
     inputs:
       no_cache:
         description: 'Force a fresh build without BuildKit cache (pulls latest base & packages)'
+        type: boolean
+        default: false
+      rebuild_latest_release:
+        description: 'Also rebuild and republish the latest stable v*.*.* tag (:latest + SemVer tags) alongside :edge'
         type: boolean
         default: false
       cleanup_dry_run:
@@ -35,14 +42,261 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    name: Run pytest, Trivy Scan & Playwright E2E
+  resolve:
+    name: Resolve Build Targets
     runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.plan.outputs.targets }}
+    steps:
+      - name: Checkout repository metadata
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Resolve build & publish matrix
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_SHA: ${{ github.sha }}
+          REBUILD_LATEST_RELEASE: ${{ inputs.rebuild_latest_release == true }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          SEMVER_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$")
+
+          def git(*args: str) -> str:
+              return subprocess.check_output(["git", *args], text=True).strip()
+
+          def commit_sha(ref: str) -> str:
+              return git("rev-parse", f"{ref}^{{commit}}")
+
+          def find_latest_stable_tag() -> str | None:
+              raw = git("tag", "--list", "v*")
+              candidates: list[tuple[tuple[int, int, int], str]] = []
+              for tag in raw.splitlines():
+                  tag = tag.strip()
+                  m = SEMVER_RE.match(tag)
+                  if m and m.group(4) is None:
+                      key = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+                      candidates.append((key, tag))
+              if not candidates:
+                  return None
+              candidates.sort(key=lambda item: item[0], reverse=True)
+              return candidates[0][1]
+
+          def release_tags_for(tag: str, latest_stable: str | None) -> tuple[str, list[str]]:
+              m = SEMVER_RE.match(tag)
+              if not m:
+                  sys.exit(f"Tag {tag!r} does not match SemVer pattern vMAJOR.MINOR.PATCH[-prerelease]")
+              major, minor, patch, prerelease = m.groups()
+              version = tag[1:]
+              tags = [version]
+              if prerelease is None:
+                  tags.append(f"{major}.{minor}")
+                  if int(major) >= 1:
+                      tags.append(major)
+                  if tag == latest_stable:
+                      tags.append("latest")
+              return version, tags
+
+          def to_metadata_tags(tags: list[str]) -> str:
+              return "\n".join(f"type=raw,value={t}" for t in tags)
+
+          event_name = os.environ["EVENT_NAME"]
+          github_ref = os.environ["GITHUB_REF"]
+          github_ref_name = os.environ["GITHUB_REF_NAME"]
+          github_sha = os.environ["GITHUB_SHA"]
+          rebuild_latest = os.environ.get("REBUILD_LATEST_RELEASE", "").lower() == "true"
+
+          latest_stable = find_latest_stable_tag()
+          targets: list[dict[str, object]] = []
+
+          if event_name == "pull_request":
+              targets.append(
+                  {
+                      "name": "pr",
+                      "ref": github_ref,
+                      "sha": github_sha,
+                      "short_sha": github_sha[:7],
+                      "channel": "pr",
+                      "cache_scope": "edge",
+                      "version": "pr",
+                      "tag": "",
+                      "metadata_tags": "",
+                  }
+              )
+          elif github_ref.startswith("refs/tags/"):
+              rel_sha = commit_sha(github_ref)
+              rel_version, rel_tags = release_tags_for(github_ref_name, latest_stable)
+              targets.append(
+                  {
+                      "name": f"release ({github_ref_name})",
+                      "ref": github_ref,
+                      "sha": rel_sha,
+                      "short_sha": rel_sha[:7],
+                      "channel": "release",
+                      "cache_scope": "release",
+                      "version": rel_version,
+                      "tag": github_ref_name,
+                      "metadata_tags": to_metadata_tags(rel_tags),
+                  }
+              )
+          elif event_name == "schedule" or (event_name == "workflow_dispatch" and rebuild_latest):
+              try:
+                  main_sha = commit_sha("origin/main")
+              except subprocess.CalledProcessError:
+                  main_sha = github_sha
+              edge_tags = ["edge", f"sha-{main_sha[:7]}"]
+
+              if latest_stable:
+                  rel_sha = commit_sha(f"refs/tags/{latest_stable}")
+                  rel_version, rel_tags = release_tags_for(latest_stable, latest_stable)
+                  if rel_sha == main_sha:
+                      combined = edge_tags + rel_tags
+                      targets.append(
+                          {
+                              "name": f"edge + latest ({latest_stable})",
+                              "ref": f"refs/tags/{latest_stable}",
+                              "sha": rel_sha,
+                              "short_sha": rel_sha[:7],
+                              "channel": "release",
+                              "cache_scope": "release",
+                              "version": rel_version,
+                              "tag": latest_stable,
+                              "metadata_tags": to_metadata_tags(combined),
+                          }
+                      )
+                  else:
+                      targets.append(
+                          {
+                              "name": "edge (main)",
+                              "ref": main_sha,
+                              "sha": main_sha,
+                              "short_sha": main_sha[:7],
+                              "channel": "edge",
+                              "cache_scope": "edge",
+                              "version": "edge",
+                              "tag": "",
+                              "metadata_tags": to_metadata_tags(edge_tags),
+                          }
+                      )
+                      targets.append(
+                          {
+                              "name": f"latest ({latest_stable})",
+                              "ref": f"refs/tags/{latest_stable}",
+                              "sha": rel_sha,
+                              "short_sha": rel_sha[:7],
+                              "channel": "release",
+                              "cache_scope": "release",
+                              "version": rel_version,
+                              "tag": latest_stable,
+                              "metadata_tags": to_metadata_tags(rel_tags),
+                          }
+                      )
+              else:
+                  print("::notice::No stable v*.*.* tag found yet; rebuilding :edge only.")
+                  targets.append(
+                      {
+                          "name": "edge (main)",
+                          "ref": main_sha,
+                          "sha": main_sha,
+                          "short_sha": main_sha[:7],
+                          "channel": "edge",
+                          "cache_scope": "edge",
+                          "version": "edge",
+                          "tag": "",
+                          "metadata_tags": to_metadata_tags(edge_tags),
+                      }
+                  )
+          else:
+              edge_tags = ["edge", f"sha-{github_sha[:7]}"]
+              targets.append(
+                  {
+                      "name": "edge (main)",
+                      "ref": github_sha,
+                      "sha": github_sha,
+                      "short_sha": github_sha[:7],
+                      "channel": "edge",
+                      "cache_scope": "edge",
+                      "version": "edge",
+                      "tag": "",
+                      "metadata_tags": to_metadata_tags(edge_tags),
+                  }
+              )
+
+          payload = json.dumps(targets)
+          print("Resolved build targets:")
+          print(json.dumps(targets, indent=2))
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"targets={payload}\n")
+          PY
+
+  test:
+    name: Test & Scan — ${{ matrix.target.name }}
+    needs: resolve
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJson(needs.resolve.outputs.targets) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
+          ref: ${{ matrix.target.ref }}
           fetch-depth: 0
+
+      - name: Verify release tag matches pyproject.toml version
+        if: matrix.target.tag != ''
+        env:
+          RELEASE_TAG: ${{ matrix.target.tag }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import sys
+          import tomllib
+
+          tag = os.environ["RELEASE_TAG"]
+          expected = tag.lstrip("v")
+          pyproject_ver = tomllib.loads(
+              pathlib.Path("pyproject.toml").read_text(encoding="utf-8")
+          )["project"]["version"].strip()
+
+          base_expected = expected.split("-", 1)[0]
+          if "-" in expected:
+              if not pyproject_ver.startswith(base_expected):
+                  sys.exit(
+                      f"Version mismatch: prerelease tag {tag} expects pyproject.toml version "
+                      f"starting with {base_expected}, found {pyproject_ver}"
+                  )
+          else:
+              if pyproject_ver != expected:
+                  sys.exit(
+                      f"Version mismatch: release tag {tag} expects pyproject.toml version "
+                      f"{expected}, found {pyproject_ver}"
+                  )
+
+          pkg_json = pathlib.Path("frontend/package.json")
+          if pkg_json.is_file():
+              frontend_ver = json.loads(pkg_json.read_text(encoding="utf-8")).get("version", "")
+              if frontend_ver != base_expected and frontend_ver != expected:
+                  print(
+                      f"::warning::frontend/package.json version ({frontend_ver}) differs from "
+                      f"release tag {tag}"
+                  )
+
+          print(f"Verified release tag {tag} matches pyproject.toml version {pyproject_ver}")
+          PY
 
       - name: Detect UI-relevant changes
         id: changes
@@ -53,17 +307,18 @@ jobs:
             BASE_SHA="${{ github.event.before }}"
           fi
 
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] \
+          if [ "${{ matrix.target.channel }}" = "release" ] \
+            || [ "${{ github.event_name }}" = "workflow_dispatch" ] \
             || [ "${{ github.event_name }}" = "schedule" ] \
             || [ -z "$BASE_SHA" ] \
             || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ] \
             || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
             echo "run_playwright=true" >> "$GITHUB_OUTPUT"
-            echo "Running Playwright E2E (scheduled/manual trigger or full-history fallback)"
+            echo "Running Playwright E2E (release/scheduled/manual trigger or full-history fallback)"
             exit 0
           fi
 
-          CHANGED=$(git diff --name-only "$BASE_SHA" "${{ github.sha }}")
+          CHANGED=$(git diff --name-only "$BASE_SHA" HEAD)
           echo "Changed files:"
           echo "$CHANGED"
           if echo "$CHANGED" | grep -qE '^(frontend/|src/photounbox/(web_app|auth_session|google_oauth|config)\.py|scripts/seed_dev_data\.py|Dockerfile|docker/|\.github/workflows/docker-publish\.yml)'; then
@@ -87,9 +342,9 @@ jobs:
           no-cache: ${{ github.event_name == 'schedule' || inputs.no_cache == true }}
           tags: photounbox:ci-test
           cache-from: |
-            type=gha,scope=ci-amd64
-            type=gha,scope=publish-multiarch
-          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,scope=ci-amd64,mode=max' || '' }}
+            type=gha,scope=ci-amd64-${{ matrix.target.cache_scope }}
+            type=gha,scope=publish-multiarch-${{ matrix.target.cache_scope }}
+          cache-to: ${{ github.event_name != 'pull_request' && format('type=gha,scope=ci-amd64-{0},mode=max', matrix.target.cache_scope) || '' }}
 
       - name: Run Python pytest suite inside test container
         run: |
@@ -105,9 +360,9 @@ jobs:
           pull: true
           tags: photounbox:ci
           cache-from: |
-            type=gha,scope=ci-amd64
-            type=gha,scope=publish-multiarch
-          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,scope=ci-amd64,mode=max' || '' }}
+            type=gha,scope=ci-amd64-${{ matrix.target.cache_scope }}
+            type=gha,scope=publish-multiarch-${{ matrix.target.cache_scope }}
+          cache-to: ${{ github.event_name != 'pull_request' && format('type=gha,scope=ci-amd64-{0},mode=max', matrix.target.cache_scope) || '' }}
 
       - name: Scan production image with Trivy
         uses: aquasecurity/trivy-action@v0.36.0
@@ -121,14 +376,17 @@ jobs:
 
       - name: Write Trivy vulnerability report to Job Summary
         if: always()
+        env:
+          TARGET_NAME: ${{ matrix.target.name }}
+          TARGET_SHORT_SHA: ${{ matrix.target.short_sha }}
         run: |
           if [ ! -f trivy-results.json ]; then
-            echo "### Trivy Vulnerability Scan" >> "$GITHUB_STEP_SUMMARY"
+            echo "### Trivy Vulnerability Scan (${TARGET_NAME} @ \`${TARGET_SHORT_SHA}\`)" >> "$GITHUB_STEP_SUMMARY"
             echo "Trivy report file was not generated." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
-          jq -r '
+          jq -r --arg name "$TARGET_NAME" --arg sha "$TARGET_SHORT_SHA" '
             def rank:
               if . == "CRITICAL" then 0
               elif . == "HIGH" then 1
@@ -145,7 +403,7 @@ jobs:
             ($vulns | map(select((.FixedVersion // "") != "")) | length) as $fixable |
             ($vulns | length) as $total |
 
-            "### Trivy Container Vulnerability Scan (`photounbox:ci`)\n\n" +
+            "### Trivy Container Vulnerability Scan (\($name) @ `\($sha)`)\n\n" +
             "| Severity | Count |\n" +
             "| :--- | ---: |\n" +
             "| Critical | \($crit) |\n" +
@@ -244,16 +502,22 @@ jobs:
           docker rm -f photounbox-ci-app 2>/dev/null || true
 
   publish:
-    name: Build & Push Multi-Arch Image to GHCR
+    name: Publish — ${{ matrix.target.name }}
     if: github.event_name != 'pull_request'
-    needs: test
+    needs: [resolve, test]
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJson(needs.resolve.outputs.targets) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.target.ref }}
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v4
@@ -275,14 +539,14 @@ jobs:
           DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
         with:
           images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=sha,prefix=sha-
+          tags: ${{ matrix.target.metadata_tags }}
           labels: |
             org.opencontainers.image.title=PhotoUnbox
             org.opencontainers.image.description=Unbox, merge, deduplicate, and browse Google Photos Takeout archives
             org.opencontainers.image.documentation=https://github.com/${{ github.repository }}#readme
             org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.version=${{ matrix.target.version }}
+            org.opencontainers.image.revision=${{ matrix.target.sha }}
 
       - name: Build and push multi-arch image
         uses: docker/build-push-action@v7
@@ -296,12 +560,13 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           annotations: ${{ steps.meta.outputs.annotations }}
           cache-from: |
-            type=gha,scope=publish-multiarch
-            type=gha,scope=ci-amd64
-          cache-to: type=gha,scope=publish-multiarch,mode=max
+            type=gha,scope=publish-multiarch-${{ matrix.target.cache_scope }}
+            type=gha,scope=ci-amd64-${{ matrix.target.cache_scope }}
+          cache-to: type=gha,scope=publish-multiarch-${{ matrix.target.cache_scope }},mode=max
 
   cleanup:
     name: Prune Old & Orphaned GHCR Images
+    if: github.event_name != 'pull_request'
     needs: publish
     runs-on: ubuntu-latest
     permissions:
@@ -313,4 +578,5 @@ jobs:
           dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.cleanup_dry_run == true }}
           delete-untagged: true
           keep-n-tagged: 3
-          exclude-tags: latest
+          use-regex: true
+          exclude-tags: '^latest$,^edge$,^\d+(\.\d+){0,2}(-.+)?$'

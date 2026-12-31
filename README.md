@@ -125,6 +125,16 @@ docker compose up -d
 
 > **Built-in Google OIDC Login (optional):** Set `AUTH_ALLOWED_EMAILS=alice@example.com,bob@example.com` to protect the Web UI and `/api/*` endpoints with native **Sign in with Google** authentication (displaying your Google profile photo, name, and Sign Out menu in the top bar). It reuses your existing `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `<BASE_URL>/oauth/callback` redirect URI — no extra Google Cloud Console setup or external forward-auth middleware needed. Leave `AUTH_ALLOWED_EMAILS` unset if you prefer open access on a private LAN or external proxy auth.
 
+#### Container Image Tags
+
+Multi-arch (`linux/amd64`, `linux/arm64`) images are published to `ghcr.io/joshshannon/photounbox`:
+
+| Tag | Tracks | Notes |
+|---|---|---|
+| `:latest` | Latest stable `vX.Y.Z` release | Recommended for most deployments; automatically rebuilt weekly with fresh Chainguard Wolfi security updates. |
+| `:0.3` / `:0.3.0` | Specific minor or patch release | Pin to a minor (`:0.3`) or exact (`:0.3.0`) release (`:1` is also published once `>=1.0.0`). The latest stable release tags also receive weekly Wolfi base-image rebuilds. |
+| `:edge` | `main` branch | Unreleased development builds (`:sha-<commit>` also available), automatically rebuilt weekly with fresh Wolfi packages. |
+
 ---
 
 ### Step 3: Connect Each Google Account in the Web UI

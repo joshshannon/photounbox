@@ -325,3 +325,18 @@ def test_google_drive_fetcher_folder_traversal_and_multipart_grouping(
 
     fetcher.delete_remote_batch(batches[0])
     assert fake_files.deleted_ids == ["z1", "z2"]
+
+
+def test_package_version_matches_metadata() -> None:
+    import re
+    import tomllib
+
+    import photounbox
+
+    assert photounbox.__version__ != "0.0.0+dev"
+    assert re.match(r"^\d+\.\d+\.\d+", photounbox.__version__)
+
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    if pyproject.is_file():
+        declared = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
+        assert photounbox.__version__ == declared
