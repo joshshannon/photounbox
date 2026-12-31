@@ -12,7 +12,7 @@ A self-hosted, multi-account, viewer-agnostic Docker container that automaticall
 - **Built-in Material Design 3 Web UI (Vue 3 + Vite + Vuetify 4, port `8080`)** — Light / Dark / System mode, Dashboard with live active sync progress & **Storage / Disk Space telemetry** (per-account footprint, reclaimed space, mounted volume headroom), **Photo Library** browser (timeline scrubber, video & Live Photo playback, **Lightbox Info/EXIF drawer** showing camera/exposure, GPS, captions, Favorites & People tags, and multi-select permanent purge), 1-click Google OAuth 2.0 account connect/reconnect with **on-demand Google Drive quota, `/Takeout` folder size, & pending batch inspection**, **Sync Runs History** (with per-run logs & run deletion), dedicated **Container Logs**, side-by-side **Dupes Review** (with full-screen decision lightbox, keyboard shortcuts, swipe, and clickable Google Maps GPS links), and read-only **System Config** with Database Backups and Ntfy testing.
 - **Automated nightly SQLite backups & self-healing library restore** — hot SQLite snapshots in `/backups` remember all accounts and duplicate/purge decisions without backing up raw photo files; restoring `sync.db` and re-syncing Takeouts automatically restores missing library files while keeping purged/superseded items skipped.
 - **Ntfy push notifications & renewal reminders** — single `NTFY_URL` env var sends alerts for manual runs, non-skipped scheduled runs (start & finish), Google OAuth re-auth failures, per-account stale Takeout renewal reminders (`STALE_EXPORT_ALERT_DAYS`, default 40 days), scheduled backup errors, and interrupted container restarts.
-- **Single-container deployment** — multi-stage Docker build compiles the Vue SPA in `node:26-slim` and serves only static assets from the final hardened Chainguard `wolfi-base` (Python 3.15, non-root) runtime.
+- **Single-container deployment** — multi-stage Docker build compiles the Vue SPA in `node:26-slim` and serves only static assets from the final hardened Chainguard `wolfi-base` (Python 3.15, non-root `1000:1000`) runtime.
 - **No album clutter, no leftover `.json` sidecars** — `/photos` is a plain, self-contained `YYYY/MM/` tree readable by any photo viewer or file browser.
 - **Multi-account & idempotent** — safely merges exports from multiple Google accounts (e.g., you + spouse) and handles Google's annual full re-exports without duplicating files.
 
@@ -117,9 +117,11 @@ Configure `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `BASE_URL` in your `.e
 
 ```bash
 cp .env.example .env
-# Edit .env with GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, BASE_URL, TZ, PUID, PGID
+# Edit .env with GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, BASE_URL, TZ
 docker compose up -d
 ```
+
+> **Non-root container (`1000:1000`):** The image runs as UID/GID `1000:1000` by default. Ensure the mounted host directories are writable by that UID/GID, or set Docker's standard `user: "<uid>:<gid>"` override in `docker-compose.yml` if your host/NAS uses a different user (e.g. `99:100` on Unraid, `1026:100` on Synology, `568:568` on TrueNAS).
 
 > **Built-in Google OIDC Login (optional):** Set `AUTH_ALLOWED_EMAILS=alice@example.com,bob@example.com` to protect the Web UI and `/api/*` endpoints with native **Sign in with Google** authentication (displaying your Google profile photo, name, and Sign Out menu in the top bar). It reuses your existing `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `<BASE_URL>/oauth/callback` redirect URI — no extra Google Cloud Console setup or external forward-auth middleware needed. Leave `AUTH_ALLOWED_EMAILS` unset if you prefer open access on a private LAN or external proxy auth.
 
@@ -239,7 +241,6 @@ docker run --rm -v "$(pwd)/tests:/app/tests:ro" photounbox:test
 | `DOWNLOAD_WORKERS` | `3` | Concurrent Google Drive archive part downloads per batch using HTTP streaming with automatic `Range` resume (`1` disables parallel downloads). |
 | `EXTRACT_WORKERS` | `2` | Concurrent zip extraction workers pipelined behind downloads (`2` is ideal for SSDs; set `1` on spinning HDDs to avoid seek thrashing). |
 | `DISK_SPACE_MULTIPLIER` | `2.5` | Minimum free staging space factor relative to compressed archive size. |
-| `PUID` / `PGID` | *(unset)* | Optional UID/GID ownership applied to created files and directories. |
 | `TZ` | `UTC` | Timezone for EXIF local timestamps and cron scheduling. |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, or `ERROR`. |
 | `RUN_LOG_RETENTION_DAYS` | `90` | Days to retain per-run log files in `/data/logs/run-<id>.log` (set `0` to keep forever). |

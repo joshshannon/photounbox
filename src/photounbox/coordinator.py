@@ -413,8 +413,6 @@ class SyncCoordinator:
                 self.config.db_path,
                 self.config.backup_dir,
                 retention_count=self.config.backup_retention_count,
-                puid=self.config.puid,
-                pgid=self.config.pgid,
             )
         except Exception as exc:
             if notify_on_failure:

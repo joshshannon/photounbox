@@ -6,6 +6,8 @@ services:
     image: ghcr.io/joshshannon/photounbox:latest
     container_name: photounbox
     restart: unless-stopped
+    # Runs as non-root UID/GID 1000 by default; override if your host/NAS uses a different UID:GID
+    # user: "1000:1000"
     ports:
       - "${WEB_PORT:-8080}:8080"
     environment:
@@ -47,8 +49,6 @@ services:
 
       # Output formatting & host environment
       RENAME_PATTERN: "${RENAME_PATTERN:-{YYYY}-{MM}-{DD}_{HH}-{mm}-{ss}_{original_stem}}"
-      PUID: "${PUID:-1000}"
-      PGID: "${PGID:-1000}"
       TZ: "${TZ:-America/New_York}"
       LOG_LEVEL: "${LOG_LEVEL:-INFO}"
       RUN_LOG_RETENTION_DAYS: "${RUN_LOG_RETENTION_DAYS:-90}"

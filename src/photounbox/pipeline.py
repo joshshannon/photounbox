@@ -39,7 +39,6 @@ from .extractor import (
 from .logging_utils import BatchSummary, RunProgressTracker, RunSummary
 from .notifier import NtfyNotifier
 from .organizer import (
-    apply_ownership,
     atomic_move_file,
     cleanup_empty_dirs,
     resolve_destination_path,
@@ -360,8 +359,6 @@ class SyncPipeline:
                 self.exiftool.close()
             if db is not None:
                 db.close()
-                if not self.config.dry_run:
-                    apply_ownership(self.config.db_path, self.config.puid, self.config.pgid)
 
         summary.log(logger, dry_run=self.config.dry_run)
         return summary
@@ -1221,13 +1218,7 @@ class SyncPipeline:
             if is_phash_eligible_image(media_path) and (prefer_edits or not is_edited):
                 dry_run_phash_records.append(new_record)
         else:
-            atomic_move_file(
-                media_path,
-                dest_path,
-                root_dir=self.config.photos_dir,
-                puid=self.config.puid,
-                pgid=self.config.pgid,
-            )
+            atomic_move_file(media_path, dest_path)
             if db is not None:
                 db.insert_media(new_record)
 
@@ -1375,13 +1366,7 @@ class SyncPipeline:
                     existing_rec.dest_path,
                 )
             else:
-                atomic_move_file(
-                    media_path,
-                    quarantine_path,
-                    root_dir=self.config.dupes_review_dir,
-                    puid=self.config.puid,
-                    pgid=self.config.pgid,
-                )
+                atomic_move_file(media_path, quarantine_path)
                 if db is not None:
                     db.insert_media(
                         MediaRecord(
@@ -1520,13 +1505,7 @@ class SyncPipeline:
                     account=batch.account,
                 )
                 # Place winning edit safely FIRST before deleting superseded original
-                atomic_move_file(
-                    media_path,
-                    new_dest_path,
-                    root_dir=self.config.photos_dir,
-                    puid=self.config.puid,
-                    pgid=self.config.pgid,
-                )
+                atomic_move_file(media_path, new_dest_path)
                 if existing_file is not None and existing_file.exists():
                     try:
                         existing_file.resolve().relative_to(self.config.photos_dir.resolve())
@@ -1648,13 +1627,7 @@ class SyncPipeline:
         else:
             if existing_file is not None and existing_file.exists():
                 old_parent = existing_file.parent
-                atomic_move_file(
-                    existing_file,
-                    old_quarantine_path,
-                    root_dir=self.config.dupes_review_dir,
-                    puid=self.config.puid,
-                    pgid=self.config.pgid,
-                )
+                atomic_move_file(existing_file, old_quarantine_path)
                 cleanup_empty_dirs(old_parent, self.config.photos_dir)
             if existing_file is not None:
                 reserved_photo_paths.discard(existing_file)
@@ -1670,13 +1643,7 @@ class SyncPipeline:
                 account=batch.account,
             )
 
-            atomic_move_file(
-                media_path,
-                new_dest_path,
-                root_dir=self.config.photos_dir,
-                puid=self.config.puid,
-                pgid=self.config.pgid,
-            )
+            atomic_move_file(media_path, new_dest_path)
             if db is not None:
                 new_rec = MediaRecord(
                     raw_sha256=raw_sha256,
@@ -1842,18 +1809,7 @@ class SyncPipeline:
 
         final_sha256 = compute_sha256(media_path)
         file_size = media_path.stat().st_size
-        restore_root = (
-            self.config.photos_dir
-            if existing.status == "active"
-            else self.config.dupes_review_dir
-        )
-        atomic_move_file(
-            media_path,
-            target_path,
-            root_dir=restore_root,
-            puid=self.config.puid,
-            pgid=self.config.pgid,
-        )
+        atomic_move_file(media_path, target_path)
         if db is not None and existing.id is not None:
             db.update_restored_media(
                 existing.id,

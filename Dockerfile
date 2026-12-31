@@ -42,6 +42,7 @@ FROM cgr.dev/chainguard/wolfi-base:latest AS runtime-base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    HOME=/tmp \
     PATH="/opt/venv/bin:${PATH}" \
     FRONTEND_DIST_DIR=/app/frontend_dist
 
@@ -50,7 +51,6 @@ RUN apk upgrade --no-cache \
         ca-certificates-bundle \
         exiftool \
         python-3.15-base \
-        setpriv \
         tzdata
 
 WORKDIR /app
@@ -59,9 +59,12 @@ COPY --from=python-builder /opt/venv /opt/venv
 COPY --from=frontend-builder /frontend/dist /app/frontend_dist
 COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
-# Standard mount points (accounts & OAuth tokens live in /data/sync.db)
-RUN mkdir -p /data /staging /photos /dupes_review /backups \
-    && chown 65532:65532 /data /staging /photos /dupes_review /backups
+# Default non-root user (UID/GID 1000) and standard mount points
+# (accounts & OAuth tokens live in /data/sync.db)
+RUN (grep -q ':1000:' /etc/group || echo 'photounbox:x:1000:' >> /etc/group) \
+    && (grep -q ':1000:' /etc/passwd || echo 'photounbox:x:1000:1000:PhotoUnbox:/tmp:/sbin/nologin' >> /etc/passwd) \
+    && mkdir -p /data /staging /photos /dupes_review /backups \
+    && chown 1000:1000 /data /staging /photos /dupes_review /backups
 
 LABEL org.opencontainers.image.title="PhotoUnbox" \
       org.opencontainers.image.description="Unbox, merge, deduplicate, and browse Google Photos Takeout archives" \
@@ -89,5 +92,7 @@ RUN apk add --no-cache py3.15-pip \
 ENTRYPOINT ["pytest"]
 CMD ["-v", "/app/tests"]
 
-# Stage 5: Default final production target (identical to runtime-base; skips test stage)
+# Stage 5: Default final production target (non-root UID/GID 1000; skips test stage)
 FROM runtime-base AS runtime
+
+USER 1000:1000

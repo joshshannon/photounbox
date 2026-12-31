@@ -1995,13 +1995,7 @@ def create_web_app(
                 is_edited=rec.is_edited,
                 account=rec.source_account,
             )
-            atomic_move_file(
-                src_path,
-                dest_path,
-                root_dir=config.photos_dir,
-                puid=config.puid,
-                pgid=config.pgid,
-            )
+            atomic_move_file(src_path, dest_path)
             db.mark_restored_active(record_id, dest_path=str(dest_path))
 
         _evict_thumb_cache([record_id])
@@ -2054,13 +2048,7 @@ def create_web_app(
                 winner.export_batch_id,
                 winner.original_filename,
             )
-            atomic_move_file(
-                winner_src,
-                winner_staging,
-                root_dir=config.dupes_review_dir,
-                puid=config.puid,
-                pgid=config.pgid,
-            )
+            atomic_move_file(winner_src, winner_staging)
             try:
                 dt_local = _record_local_datetime(loser, config.tz)
                 loser_dest = resolve_destination_path(
@@ -2071,23 +2059,11 @@ def create_web_app(
                     is_edited=loser.is_edited,
                     account=loser.source_account,
                 )
-                atomic_move_file(
-                    loser_src,
-                    loser_dest,
-                    root_dir=config.photos_dir,
-                    puid=config.puid,
-                    pgid=config.pgid,
-                )
+                atomic_move_file(loser_src, loser_dest)
             except Exception:
                 # Best-effort rollback of the winner move if promoting the loser fails
                 try:
-                    atomic_move_file(
-                        winner_staging,
-                        winner_src,
-                        root_dir=config.photos_dir,
-                        puid=config.puid,
-                        pgid=config.pgid,
-                    )
+                    atomic_move_file(winner_staging, winner_src)
                 except Exception:
                     logger.exception("Failed rolling back winner move during swap")
                 raise
@@ -2102,20 +2078,8 @@ def create_web_app(
             if not swapped:
                 # Roll back file moves if DB transition failed
                 try:
-                    atomic_move_file(
-                        loser_dest,
-                        loser_src,
-                        root_dir=config.dupes_review_dir,
-                        puid=config.puid,
-                        pgid=config.pgid,
-                    )
-                    atomic_move_file(
-                        winner_staging,
-                        winner_src,
-                        root_dir=config.photos_dir,
-                        puid=config.puid,
-                        pgid=config.pgid,
-                    )
+                    atomic_move_file(loser_dest, loser_src)
+                    atomic_move_file(winner_staging, winner_src)
                 except Exception:
                     logger.exception("Failed rolling back files after DB swap error")
                 raise HTTPException(status_code=409, detail="Could not swap duplicate pair state")

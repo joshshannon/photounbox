@@ -54,18 +54,6 @@ def _parse_int(value: Optional[str], default: int, *, minimum: Optional[int] = N
     return parsed
 
 
-def _parse_optional_int(value: Optional[str]) -> Optional[int]:
-    if value is None or value.strip() == "":
-        return None
-    try:
-        parsed = int(value.strip())
-    except ValueError as exc:
-        raise ConfigError(f"Invalid integer value: {value!r}") from exc
-    if parsed < 0:
-        raise ConfigError(f"Value {parsed} must be >= 0")
-    return parsed
-
-
 def _parse_email_list(value: Optional[str]) -> tuple[str, ...]:
     if value is None or value.strip() == "":
         return ()
@@ -153,8 +141,6 @@ class AppConfig:
     download_workers: int = 3
     extract_workers: int = 2
 
-    puid: Optional[int] = None
-    pgid: Optional[int] = None
     tz: str = "UTC"
     log_level: str = "INFO"
     run_log_retention_days: int = 90
@@ -542,22 +528,6 @@ class AppConfig:
                         "Required free staging space multiplier before extracting zips",
                     ),
                     _val_item(
-                        "PUID",
-                        "File Owner UID",
-                        str(self.puid) if self.puid is not None else "Unset",
-                        "Unset",
-                        self.puid is not None,
-                        "Numeric user ID applied to imported files and sync.db",
-                    ),
-                    _val_item(
-                        "PGID",
-                        "File Owner GID",
-                        str(self.pgid) if self.pgid is not None else "Unset",
-                        "Unset",
-                        self.pgid is not None,
-                        "Numeric group ID applied to imported files and sync.db",
-                    ),
-                    _val_item(
                         "WEB_HOST",
                         "Web Server Bind Host",
                         self.web_host,
@@ -696,8 +666,6 @@ def load_app_config(env: Optional[Mapping[str, str]] = None) -> AppConfig:
         disk_space_multiplier=disk_mult,
         download_workers=_parse_int(source.get("DOWNLOAD_WORKERS"), 3, minimum=1),
         extract_workers=_parse_int(source.get("EXTRACT_WORKERS"), 2, minimum=1),
-        puid=_parse_optional_int(source.get("PUID")),
-        pgid=_parse_optional_int(source.get("PGID")),
         tz=tz_name,
         log_level=source.get("LOG_LEVEL", "INFO").strip().upper() or "INFO",
         run_log_retention_days=_parse_int(source.get("RUN_LOG_RETENTION_DAYS"), 90, minimum=0),

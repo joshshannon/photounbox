@@ -68,8 +68,6 @@ def test_load_app_config_env_parsing() -> None:
             "ENABLE_PHASH_DEDUPE": "true",
             "PHASH_THRESHOLD": "6",
             "PHASH_WINDOW_HOURS": "48",
-            "PUID": "1001",
-            "PGID": "1002",
             "TZ": "America/New_York",
         }
     )
@@ -81,8 +79,6 @@ def test_load_app_config_env_parsing() -> None:
     assert load_app_config({}).keep_staging_zips is False
     assert cfg.phash_threshold == 6
     assert cfg.phash_window_hours == 48
-    assert cfg.puid == 1001
-    assert cfg.pgid == 1002
     assert cfg.tz == "America/New_York"
     assert cfg.run_log_retention_days == 90
     assert cfg.auth_enabled is False

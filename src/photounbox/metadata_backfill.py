@@ -24,7 +24,7 @@ from .extractor import (
     discover_media_files,
     extract_batch_zips,
 )
-from .organizer import apply_ownership, cleanup_empty_dirs
+from .organizer import cleanup_empty_dirs
 from .pipeline import compute_sha256
 from .takeout_matcher import DirectoryJsonIndex, find_sidecar_json, parse_takeout_json
 
@@ -201,7 +201,6 @@ def _process_extracted_dir(
         )
 
         if not dry_run:
-            apply_ownership(target_path, config.puid, config.pgid)
             if target_rec.id is not None:
                 db.update_metadata_after_rescue(
                     target_rec.id,
@@ -415,8 +414,6 @@ def backfill_existing_library(
     finally:
         if owns_tool:
             tool.close()
-        if not dry_run and config.db_path.exists():
-            apply_ownership(config.db_path, config.puid, config.pgid)
 
     prefix = "[DRY-RUN] " if dry_run else ""
     logger.info(

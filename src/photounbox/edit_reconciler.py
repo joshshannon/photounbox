@@ -391,13 +391,7 @@ def _reconcile_existing_edits_with_tool(
                     )
 
                     if not dry_run:
-                        atomic_move_file(
-                            winner_file,
-                            new_winner_dest,
-                            root_dir=config.photos_dir,
-                            puid=config.puid,
-                            pgid=config.pgid,
-                        )
+                        atomic_move_file(winner_file, new_winner_dest)
                         _evict_thumb_cache(config.data_dir, winner.id)
 
                     if active_orig is not None and active_orig.id is not None:
@@ -447,13 +441,7 @@ def _reconcile_existing_edits_with_tool(
                                     and _is_within(orig_path, config.photos_dir)
                                 ):
                                     old_parent = orig_path.parent
-                                    atomic_move_file(
-                                        orig_path,
-                                        orig_q_path,
-                                        root_dir=config.dupes_review_dir,
-                                        puid=config.puid,
-                                        pgid=config.pgid,
-                                    )
+                                    atomic_move_file(orig_path, orig_q_path)
                                     cleanup_empty_dirs(old_parent, config.photos_dir)
                                 _evict_thumb_cache(config.data_dir, active_orig.id)
                                 db.swap_quarantined_and_winner(
@@ -540,13 +528,7 @@ def _reconcile_existing_edits_with_tool(
                                     and _is_within(loser_path, config.photos_dir)
                                 ):
                                     old_parent = loser_path.parent
-                                    atomic_move_file(
-                                        loser_path,
-                                        q_path,
-                                        root_dir=config.dupes_review_dir,
-                                        puid=config.puid,
-                                        pgid=config.pgid,
-                                    )
+                                    atomic_move_file(loser_path, q_path)
                                     cleanup_empty_dirs(old_parent, config.photos_dir)
                                 _evict_thumb_cache(config.data_dir, loser.id)
                                 db.mark_quarantined(

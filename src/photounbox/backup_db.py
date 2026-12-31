@@ -11,8 +11,6 @@ import sqlite3
 import tempfile
 from typing import Any, Optional
 
-from .organizer import apply_ownership
-
 logger = logging.getLogger(__name__)
 
 BACKUP_PREFIX = "photounbox-sync-"
@@ -136,8 +134,6 @@ def create_db_backup(
     backup_dir: Path,
     *,
     retention_count: int = 7,
-    puid: Optional[int] = None,
-    pgid: Optional[int] = None,
     now: Optional[datetime] = None,
 ) -> BackupResult:
     """Create a timestamped hot backup in `backup_dir` and prune backups beyond `retention_count`."""
@@ -151,7 +147,6 @@ def create_db_backup(
         suffix += 1
 
     create_hot_sqlite_copy(db_path, dest_path)
-    apply_ownership(dest_path, puid, pgid)
 
     st = dest_path.stat()
     info = BackupInfo(

@@ -1,18 +1,15 @@
-"""Viewer-agnostic YYYY/MM/ organizer, Live Photo pairing, collision handling, and permissions."""
+"""Viewer-agnostic YYYY/MM/ organizer, Live Photo pairing, and collision handling."""
 
 from __future__ import annotations
 
 from datetime import datetime
 import errno
-import logging
 import os
 from pathlib import Path
 import re
 import shutil
 import tempfile
 from typing import Iterable, Optional
-
-logger = logging.getLogger(__name__)
 
 UNSAFE_FILENAME_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
@@ -192,55 +189,11 @@ def resolve_quarantine_path(
     return candidate
 
 
-def apply_ownership(path: Path, puid: Optional[int], pgid: Optional[int]) -> None:
-    """Apply PUID/PGID ownership when configured and permitted."""
-    if puid is None and pgid is None:
-        return
-    uid = puid if puid is not None else -1
-    gid = pgid if pgid is not None else -1
-    try:
-        os.chown(path, uid, gid)
-    except PermissionError:
-        logger.debug("Skipping chown on %s (insufficient privileges)", path)
-    except OSError as exc:
-        logger.debug("Could not chown %s: %s", path, exc)
-
-
-def ensure_dir_with_ownership(
-    directory: Path,
-    *,
-    stop_at: Path,
-    puid: Optional[int],
-    pgid: Optional[int],
-) -> None:
-    """Create directory hierarchy and apply PUID/PGID to created directories."""
-    missing: list[Path] = []
-    cur = directory
-    stop_resolved = stop_at.resolve()
-    while not cur.exists():
-        missing.append(cur)
-        if cur.resolve() == stop_resolved or cur.parent == cur:
-            break
-        cur = cur.parent
-
-    directory.mkdir(parents=True, exist_ok=True)
-    for d in reversed(missing):
-        apply_ownership(d, puid, pgid)
-
-
-def atomic_move_file(
-    src: Path,
-    dst: Path,
-    *,
-    root_dir: Path,
-    puid: Optional[int] = None,
-    pgid: Optional[int] = None,
-) -> None:
+def atomic_move_file(src: Path, dst: Path) -> None:
     """Move a file atomically across or within filesystems without leaving temp artifacts."""
-    ensure_dir_with_ownership(dst.parent, stop_at=root_dir, puid=puid, pgid=pgid)
+    dst.parent.mkdir(parents=True, exist_ok=True)
     try:
         os.replace(src, dst)
-        apply_ownership(dst, puid, pgid)
         return
     except OSError as exc:
         if exc.errno != errno.EXDEV:
@@ -252,7 +205,6 @@ def atomic_move_file(
     tmp_path = Path(tmp_name)
     try:
         shutil.copy2(src, tmp_path)
-        apply_ownership(tmp_path, puid, pgid)
         os.replace(tmp_path, dst)
         src.unlink(missing_ok=True)
     except Exception:
