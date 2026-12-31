@@ -23,6 +23,7 @@ services:
       BACKUP_DIR: /backups
       WEB_HOST: 0.0.0.0
       WEB_PORT: "8000"
+      TOKEN_ENCRYPTION_KEY: "${TOKEN_ENCRYPTION_KEY:-cGhvdG91bmJveC1kZXYtZW5jcnlwdGlvbi1rZXktMDE=}"
       GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-demo-client-id.apps.googleusercontent.com}"
       GOOGLE_CLIENT_SECRET: "${GOOGLE_CLIENT_SECRET:-demo-client-secret}"
       BASE_URL: "${BASE_URL:-http://localhost:5173}"

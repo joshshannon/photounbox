@@ -24,16 +24,21 @@ from photounbox.drive_fetcher import (
 from photounbox.pipeline import SyncPipeline
 from photounbox.scheduler import next_cron_time, parse_cron
 
-from conftest import make_takeout_json, save_image, write_zip
+from conftest import TEST_TOKEN_ENCRYPTION_KEY, make_takeout_json, save_image, write_zip
+
+
+def _env(**overrides: str) -> dict[str, str]:
+    base = {"TOKEN_ENCRYPTION_KEY": TEST_TOKEN_ENCRYPTION_KEY}
+    base.update(overrides)
+    return base
 
 
 def test_sqlite_accounts_crud_and_enabled_flags(app_config: AppConfig) -> None:
-    with DedupeDB(app_config.db_path) as db:
+    with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as db:
         a = db.upsert_account(
             name="alice",
             email="alice@gmail.com",
             drive_folder="Takeout",
-            access_token="tok_a",
             refresh_token="ref_a",
             enabled=True,
         )
@@ -41,11 +46,13 @@ def test_sqlite_accounts_crud_and_enabled_flags(app_config: AppConfig) -> None:
             name="bob",
             email="bob@gmail.com",
             drive_folder="Takeout/Photos",
-            access_token="tok_b",
             refresh_token="ref_b",
             enabled=False,
         )
         assert a.id is not None and b.id is not None
+        assert a.refresh_token == "ref_a"
+        assert b.refresh_token == "ref_b"
+        assert a.access_token is None
         assert len(db.list_accounts()) == 2
         assert [acc.name for acc in db.list_accounts(enabled_only=True)] == ["alice"]
 
@@ -58,25 +65,26 @@ def test_sqlite_accounts_crud_and_enabled_flags(app_config: AppConfig) -> None:
 
 def test_load_app_config_env_parsing() -> None:
     cfg = load_app_config(
-        {
-            "GOOGLE_CLIENT_ID": "cid-123",
-            "GOOGLE_CLIENT_SECRET": "sec-456",
-            "BASE_URL": "https://photounbox.example.com/",
-            "DRY_RUN": "true",
-            "DELETE_FROM_DRIVE": "false",
-            "KEEP_STAGING_ZIPS": "true",
-            "ENABLE_PHASH_DEDUPE": "true",
-            "PHASH_THRESHOLD": "6",
-            "PHASH_WINDOW_HOURS": "48",
-            "TZ": "America/New_York",
-        }
+        _env(
+            GOOGLE_CLIENT_ID="cid-123",
+            GOOGLE_CLIENT_SECRET="sec-456",
+            BASE_URL="https://photounbox.example.com/",
+            DRY_RUN="true",
+            DELETE_FROM_DRIVE="false",
+            KEEP_STAGING_ZIPS="true",
+            ENABLE_PHASH_DEDUPE="true",
+            PHASH_THRESHOLD="6",
+            PHASH_WINDOW_HOURS="48",
+            TZ="America/New_York",
+        )
     )
     assert cfg.oauth_configured is True
+    assert cfg.token_encryption_key == TEST_TOKEN_ENCRYPTION_KEY
     assert cfg.oauth_redirect_uri == "https://photounbox.example.com/oauth/callback"
     assert cfg.dry_run is True
     assert cfg.delete_from_drive is False
     assert cfg.keep_staging_zips is True
-    assert load_app_config({}).keep_staging_zips is False
+    assert load_app_config(_env()).keep_staging_zips is False
     assert cfg.phash_threshold == 6
     assert cfg.phash_window_hours == 48
     assert cfg.tz == "America/New_York"
@@ -84,39 +92,45 @@ def test_load_app_config_env_parsing() -> None:
     assert cfg.auth_enabled is False
     assert cfg.auth_allowed_emails == ()
 
-    cfg_zero = load_app_config({"RUN_LOG_RETENTION_DAYS": "0"})
+    cfg_zero = load_app_config(_env(RUN_LOG_RETENTION_DAYS="0"))
     assert cfg_zero.run_log_retention_days == 0
-    cfg_30 = load_app_config({"RUN_LOG_RETENTION_DAYS": "30"})
+    cfg_30 = load_app_config(_env(RUN_LOG_RETENTION_DAYS="30"))
     assert cfg_30.run_log_retention_days == 30
 
     # EDIT_POLICY defaults to prefer_skip and validates allowed values
     assert cfg.edit_policy == "prefer_skip"
-    assert load_app_config({"EDIT_POLICY": "PREFER_QUARANTINE"}).edit_policy == "prefer_quarantine"
-    assert load_app_config({"EDIT_POLICY": "keep_both"}).edit_policy == "keep_both"
+    assert load_app_config(_env(EDIT_POLICY="PREFER_QUARANTINE")).edit_policy == "prefer_quarantine"
+    assert load_app_config(_env(EDIT_POLICY="keep_both")).edit_policy == "keep_both"
     with pytest.raises(ConfigError, match="Invalid EDIT_POLICY"):
-        load_app_config({"EDIT_POLICY": "delete_everything"})
+        load_app_config(_env(EDIT_POLICY="delete_everything"))
 
     # DOWNLOAD_WORKERS / EXTRACT_WORKERS defaults and validation
     assert cfg.download_workers == 3
     assert cfg.extract_workers == 2
-    cfg_workers = load_app_config({"DOWNLOAD_WORKERS": "4", "EXTRACT_WORKERS": "1"})
+    cfg_workers = load_app_config(_env(DOWNLOAD_WORKERS="4", EXTRACT_WORKERS="1"))
     assert cfg_workers.download_workers == 4
     assert cfg_workers.extract_workers == 1
     with pytest.raises(ConfigError, match="must be >= 1"):
-        load_app_config({"DOWNLOAD_WORKERS": "0"})
+        load_app_config(_env(DOWNLOAD_WORKERS="0"))
     with pytest.raises(ConfigError, match="must be >= 1"):
-        load_app_config({"EXTRACT_WORKERS": "0"})
+        load_app_config(_env(EXTRACT_WORKERS="0"))
+
+    # TOKEN_ENCRYPTION_KEY is strictly required and validated as a 32-byte AES-256-GCM key
+    with pytest.raises(ConfigError, match="TOKEN_ENCRYPTION_KEY is required"):
+        load_app_config({})
+    with pytest.raises(ConfigError, match="Invalid TOKEN_ENCRYPTION_KEY"):
+        load_app_config({"TOKEN_ENCRYPTION_KEY": "not-a-valid-key"})
 
 
 def test_load_app_config_oidc_auth_settings() -> None:
     cfg = load_app_config(
-        {
-            "GOOGLE_CLIENT_ID": "cid-123",
-            "GOOGLE_CLIENT_SECRET": "sec-456",
-            "AUTH_ALLOWED_EMAILS": " Alice@Example.com , bob@example.com, alice@example.com ",
-            "AUTH_SESSION_TTL_HOURS": "72",
-            "AUTH_SESSION_SECRET": "custom-secret-value",
-        }
+        _env(
+            GOOGLE_CLIENT_ID="cid-123",
+            GOOGLE_CLIENT_SECRET="sec-456",
+            AUTH_ALLOWED_EMAILS=" Alice@Example.com , bob@example.com, alice@example.com ",
+            AUTH_SESSION_TTL_HOURS="72",
+            AUTH_SESSION_SECRET="custom-secret-value",
+        )
     )
     assert cfg.auth_enabled is True
     assert cfg.auth_allowed_emails == ("alice@example.com", "bob@example.com")
@@ -126,7 +140,7 @@ def test_load_app_config_oidc_auth_settings() -> None:
     assert cfg.auth_session_secret == "custom-secret-value"
 
     with pytest.raises(ConfigError, match="AUTH_ALLOWED_EMAILS requires GOOGLE_CLIENT_ID"):
-        load_app_config({"AUTH_ALLOWED_EMAILS": "alice@example.com"})
+        load_app_config(_env(AUTH_ALLOWED_EMAILS="alice@example.com"))
 
 
 def test_parse_takeout_zip_name_formats() -> None:
@@ -198,19 +212,17 @@ def test_multi_account_failure_isolation_and_needs_reauth_status(
     app_config: AppConfig, tmp_path: Path
 ) -> None:
     """A revoked token on account_a must mark it needs_reauth and NOT block account_b."""
-    with DedupeDB(app_config.db_path) as db:
+    with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as db:
         db.upsert_account(
             name="account_a",
             email="a@gmail.com",
             drive_folder="Takeout",
-            access_token="expired",
             refresh_token="revoked",
         )
         db.upsert_account(
             name="account_b",
             email="b@gmail.com",
             drive_folder="Takeout",
-            access_token="valid",
             refresh_token="good_refresh",
         )
 
@@ -235,7 +247,7 @@ def test_multi_account_failure_isolation_and_needs_reauth_status(
     assert summary.accounts["account_b"].errors == 0
     assert summary.accounts["account_b"].new_imported == 1
 
-    with DedupeDB(app_config.db_path) as db:
+    with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as db:
         acc_a = db.get_account_by_name("account_a")
         acc_b = db.get_account_by_name("account_b")
         assert acc_a is not None and acc_a.status == "needs_reauth"

@@ -15,7 +15,7 @@ from photounbox.metadata_backfill import backfill_existing_library
 from photounbox.pipeline import SyncPipeline
 from photounbox.takeout_matcher import parse_takeout_json
 
-from conftest import make_takeout_json, save_image, write_zip
+from conftest import TEST_TOKEN_ENCRYPTION_KEY, make_takeout_json, save_image, write_zip
 
 
 def _make_rich_json(
@@ -67,12 +67,16 @@ def test_parse_takeout_json_favorites_and_people_deduplication(tmp_path: Path) -
     assert meta.people == ("Alice", "Bob Smith")
     assert meta.has_people is True
 
-    cfg_default = load_app_config({})
+    cfg_default = load_app_config({"TOKEN_ENCRYPTION_KEY": TEST_TOKEN_ENCRYPTION_KEY})
     assert cfg_default.write_favorites_metadata is True
     assert cfg_default.write_people_metadata is True
 
     cfg_off = load_app_config(
-        {"WRITE_FAVORITES_METADATA": "false", "WRITE_PEOPLE_METADATA": "false"}
+        {
+            "TOKEN_ENCRYPTION_KEY": TEST_TOKEN_ENCRYPTION_KEY,
+            "WRITE_FAVORITES_METADATA": "false",
+            "WRITE_PEOPLE_METADATA": "false",
+        }
     )
     assert cfg_off.write_favorites_metadata is False
     assert cfg_off.write_people_metadata is False
@@ -234,6 +238,7 @@ def test_backfill_metadata_cli_updates_existing_library_and_follows_winner(
     monkeypatch.setenv("PHOTOS_DIR", str(app_config.photos_dir))
     monkeypatch.setenv("DUPES_REVIEW_DIR", str(app_config.dupes_review_dir))
     monkeypatch.setenv("BACKUP_DIR", str(app_config.backup_dir))
+    monkeypatch.setenv("TOKEN_ENCRYPTION_KEY", app_config.token_encryption_key)
     monkeypatch.setenv("TZ", app_config.tz)
 
     rc = cli_main(["backfill-metadata", "--local-only"])
@@ -295,12 +300,11 @@ def test_backfill_metadata_cleans_up_temp_drive_downloads_and_keeps_drive_intact
     write_zip(app_config.staging_dir / "alice" / "takeout-20261002T000000Z-001.zip", entries)
     assert SyncPipeline(app_config).run(local_only=True).total_errors == 0
 
-    with DedupeDB(app_config.db_path) as db:
+    with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as db:
         acc = db.upsert_account(
             name="alice",
             email="alice@example.com",
             drive_folder="Takeout",
-            access_token="tok",
             refresh_token="ref",
             enabled=True,
         )
@@ -384,12 +388,11 @@ def test_backfill_metadata_keep_staging_zips_retains_drive_downloads(
     write_zip(app_config.staging_dir / "alice" / "takeout-20261003T000000Z-001.zip", entries)
     assert SyncPipeline(app_config).run(local_only=True).total_errors == 0
 
-    with DedupeDB(app_config.db_path) as db:
+    with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as db:
         acc = db.upsert_account(
             name="alice",
             email="alice@example.com",
             drive_folder="Takeout",
-            access_token="tok",
             refresh_token="ref",
             enabled=True,
         )

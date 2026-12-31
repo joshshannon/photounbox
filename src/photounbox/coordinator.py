@@ -84,7 +84,7 @@ class SyncCoordinator:
             return 0
         active_id = self._active_run.run_id if self._active_run else None
         try:
-            with DedupeDB(self.config.db_path) as db:
+            with DedupeDB(self.config.db_path, token_encryption_key=self.config.token_encryption_key) as db:
                 cleared = db.reconcile_stale_running_runs(
                     active_run_id=active_id,
                     status="interrupted",
@@ -128,7 +128,7 @@ class SyncCoordinator:
 
         if self.config.db_path.exists():
             try:
-                with DedupeDB(self.config.db_path) as db:
+                with DedupeDB(self.config.db_path, token_encryption_key=self.config.token_encryption_key) as db:
                     if run_id is not None:
                         if not cancelling_active:
                             if db.cancel_stale_run_by_id(run_id, reason="Cleared stale run by user"):
@@ -165,7 +165,7 @@ class SyncCoordinator:
         if not dry_run or self.config.db_path.exists():
             try:
                 self.config.data_dir.mkdir(parents=True, exist_ok=True)
-                with DedupeDB(self.config.db_path) as db:
+                with DedupeDB(self.config.db_path, token_encryption_key=self.config.token_encryption_key) as db:
                     run_id = db.start_sync_run(
                         trigger=trigger,
                         dry_run=dry_run,
@@ -267,7 +267,7 @@ class SyncCoordinator:
                 final_status = "skipped"
             summary_dict = summary.to_dict()
             if run_id is not None:
-                with DedupeDB(self.config.db_path) as db:
+                with DedupeDB(self.config.db_path, token_encryption_key=self.config.token_encryption_key) as db:
                     db.finish_sync_run(
                         run_id,
                         status=final_status,
@@ -291,7 +291,7 @@ class SyncCoordinator:
             cancelled_summary = progress_tracker.snapshot_summary()
             if run_id is not None:
                 try:
-                    with DedupeDB(self.config.db_path) as db:
+                    with DedupeDB(self.config.db_path, token_encryption_key=self.config.token_encryption_key) as db:
                         db.finish_sync_run(
                             run_id,
                             status="cancelled",
@@ -315,7 +315,7 @@ class SyncCoordinator:
             failed_summary = progress_tracker.snapshot_summary()
             if run_id is not None:
                 try:
-                    with DedupeDB(self.config.db_path) as db:
+                    with DedupeDB(self.config.db_path, token_encryption_key=self.config.token_encryption_key) as db:
                         db.finish_sync_run(
                             run_id,
                             status="failed",
@@ -374,7 +374,7 @@ class SyncCoordinator:
         now = now_utc or datetime.now(timezone.utc)
         alerted_accounts: list[str] = []
         try:
-            with DedupeDB(self.config.db_path) as db:
+            with DedupeDB(self.config.db_path, token_encryption_key=self.config.token_encryption_key) as db:
                 latest_exports = db.get_latest_export_timestamps()
                 for acc in db.list_accounts(enabled_only=True):
                     if account_filter and acc.name != account_filter:

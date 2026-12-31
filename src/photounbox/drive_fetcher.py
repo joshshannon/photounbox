@@ -145,6 +145,8 @@ class GoogleDriveFetcher:
         self._service_factory = service_factory or self._default_service_factory
         self._session_factory = session_factory
         self._auth_lock = threading.Lock()
+        # In-memory short-lived access token cache (never persisted to SQLite)
+        self._token_cache: dict[tuple[Optional[int], str], tuple[str, Optional[datetime]]] = {}
 
     @staticmethod
     def _default_service_factory(creds: Credentials) -> Any:
@@ -154,32 +156,8 @@ class GoogleDriveFetcher:
     def _default_session_factory(creds: Credentials) -> Any:
         return AuthorizedSession(creds)
 
-    @staticmethod
-    def _persist_account_token(
-        db: Optional[DedupeDB],
-        account_id: Optional[int],
-        *,
-        access_token: Optional[str],
-        token_expiry: Optional[str],
-    ) -> None:
-        if db is None or account_id is None:
-            return
-        if isinstance(db, DedupeDB):
-            with DedupeDB(db.db_path) as write_db:
-                write_db.update_account_token(
-                    account_id,
-                    access_token=access_token,
-                    token_expiry=token_expiry,
-                )
-        else:
-            db.update_account_token(
-                account_id,
-                access_token=access_token,
-                token_expiry=token_expiry,
-            )
-
-    @staticmethod
     def _persist_account_status(
+        self,
         db: Optional[DedupeDB],
         account_id: Optional[int],
         *,
@@ -189,7 +167,10 @@ class GoogleDriveFetcher:
         if db is None or account_id is None:
             return
         if isinstance(db, DedupeDB):
-            with DedupeDB(db.db_path) as write_db:
+            with DedupeDB(
+                db.db_path,
+                token_encryption_key=self.config.token_encryption_key,
+            ) as write_db:
                 write_db.update_account_status(account_id, status=status, last_error=last_error)
         else:
             db.update_account_status(account_id, status=status, last_error=last_error)
@@ -207,27 +188,44 @@ class GoogleDriveFetcher:
                     "GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are not configured."
                 )
 
-            expiry: Optional[datetime] = None
-            if account.token_expiry:
-                parsed = _parse_iso_time(account.token_expiry)
-                if parsed is not None:
-                    # google-auth compares against naive UTC utcnow()
-                    expiry = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+            if account.token_decryption_error or not account.refresh_token:
+                msg = (
+                    account.token_decryption_error
+                    or f"OAuth refresh token is missing for account {account.name} — click Reconnect to re-authorize."
+                )
+                self._persist_account_status(
+                    db, account.id, status="needs_reauth", last_error=msg
+                )
+                raise DriveAuthError(msg)
+
+            cache_key = (account.id, account.name)
+            cached_token: Optional[str] = None
+            cached_expiry: Optional[datetime] = None
+            if not force_refresh and cache_key in self._token_cache:
+                cached_token, cached_expiry = self._token_cache[cache_key]
+            elif not force_refresh and account.access_token:
+                cached_token = account.access_token
+                if account.token_expiry:
+                    parsed = _parse_iso_time(account.token_expiry)
+                    if parsed is not None:
+                        # google-auth compares against naive UTC utcnow()
+                        cached_expiry = parsed.astimezone(timezone.utc).replace(tzinfo=None)
 
             creds = Credentials(
-                token=account.access_token,
+                token=cached_token,
                 refresh_token=account.refresh_token,
                 token_uri=account.token_uri or "https://oauth2.googleapis.com/token",
                 client_id=self.config.google_client_id,
                 client_secret=self.config.google_client_secret,
                 scopes=account.scopes or [self.config.google_drive_scope],
-                expiry=expiry,
+                expiry=cached_expiry,
             )
 
             if force_refresh or not creds.valid:
                 try:
                     creds.refresh(Request())
                 except RefreshError as exc:
+                    self._token_cache.pop(cache_key, None)
                     msg = f"OAuth refresh token expired or revoked for account {account.name}: {exc}"
                     self._persist_account_status(
                         db, account.id, status="needs_reauth", last_error=msg
@@ -238,20 +236,25 @@ class GoogleDriveFetcher:
                     self._persist_account_status(db, account.id, status="error", last_error=msg)
                     raise DriveFetchError(msg) from exc
 
-                new_expiry: Optional[str] = None
+                refreshed_expiry: Optional[datetime] = None
+                new_expiry_iso: Optional[str] = None
                 if creds.expiry is not None:
                     dt = creds.expiry
                     if dt.tzinfo is None:
                         dt = dt.replace(tzinfo=timezone.utc)
-                    new_expiry = dt.astimezone(timezone.utc).isoformat()
+                    new_expiry_iso = dt.astimezone(timezone.utc).isoformat()
+                    refreshed_expiry = dt.astimezone(timezone.utc).replace(tzinfo=None)
+                if creds.token:
+                    self._token_cache[cache_key] = (creds.token, refreshed_expiry)
+                # Keep refreshed access token in memory only (never persisted to SQLite)
                 account.access_token = creds.token
-                account.token_expiry = new_expiry
-                self._persist_account_token(
-                    db,
-                    account.id,
-                    access_token=creds.token,
-                    token_expiry=new_expiry,
-                )
+                account.token_expiry = new_expiry_iso
+                if account.status != "healthy" or account.last_error:
+                    self._persist_account_status(
+                        db, account.id, status="healthy", last_error=None
+                    )
+                    account.status = "healthy"
+                    account.last_error = None
 
             return creds
 

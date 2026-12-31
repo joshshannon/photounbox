@@ -136,7 +136,7 @@ class SyncPipeline:
         # if it does exist, open it read-only in effect (we never call write methods in dry-run).
         db: Optional[DedupeDB] = None
         if not self.config.dry_run or self.config.db_path.exists():
-            db = DedupeDB(self.config.db_path)
+            db = DedupeDB(self.config.db_path, token_encryption_key=self.config.token_encryption_key)
 
         # In-run state ensures DRY_RUN accurately tracks intra-run exact & pHash dupes
         # without mutating SQLite or disk.

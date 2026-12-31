@@ -312,7 +312,7 @@ def backfill_existing_library(
     fetcher = drive_fetcher or GoogleDriveFetcher(config)
 
     try:
-        with DedupeDB(config.db_path) as db:
+        with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             if sources:
                 zip_sources: list[Path] = []
                 dir_sources: list[Path] = []

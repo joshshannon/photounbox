@@ -193,7 +193,7 @@ def _reconcile_existing_edits_with_tool(
     dry_run: bool,
 ) -> EditReconcileSummary:
 
-    with DedupeDB(config.db_path) as db:
+    with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
         all_rows = db.list_reconcile_candidates()
         if not all_rows:
             return summary

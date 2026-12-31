@@ -19,7 +19,13 @@ from photounbox.extractor import InsufficientDiskSpaceError
 from photounbox.notifier import NotificationError, NtfyNotifier, should_notify_sync_finished
 from photounbox.web_app import create_web_app
 
-from conftest import make_takeout_json, save_image, write_zip
+from conftest import TEST_TOKEN_ENCRYPTION_KEY, make_takeout_json, save_image, write_zip
+
+
+def _env(**overrides: str) -> dict[str, str]:
+    base = {"TOKEN_ENCRYPTION_KEY": TEST_TOKEN_ENCRYPTION_KEY}
+    base.update(overrides)
+    return base
 
 
 class _FakeHTTPResponse:
@@ -34,11 +40,11 @@ class _FakeHTTPResponse:
 
 
 def test_ntfy_url_config_validation_and_public_section() -> None:
-    cfg_default = load_app_config({})
+    cfg_default = load_app_config(_env())
     assert cfg_default.ntfy_url == ""
     assert cfg_default.ntfy_enabled is False
 
-    cfg_valid = load_app_config({"NTFY_URL": "http://ntfy/photounbox/"})
+    cfg_valid = load_app_config(_env(NTFY_URL="http://ntfy/photounbox/"))
     assert cfg_valid.ntfy_url == "http://ntfy/photounbox"
     assert cfg_valid.ntfy_enabled is True
 
@@ -50,13 +56,13 @@ def test_ntfy_url_config_validation_and_public_section() -> None:
     assert ntfy_item["is_custom"] is True
 
     with pytest.raises(ConfigError, match="http:// or https://"):
-        load_app_config({"NTFY_URL": "ntfy/photounbox"})
+        load_app_config(_env(NTFY_URL="ntfy/photounbox"))
 
     with pytest.raises(ConfigError, match="topic path"):
-        load_app_config({"NTFY_URL": "http://ntfy"})
+        load_app_config(_env(NTFY_URL="http://ntfy"))
 
     with pytest.raises(ConfigError, match="topic path"):
-        load_app_config({"NTFY_URL": "https://ntfy.example.com/"})
+        load_app_config(_env(NTFY_URL="https://ntfy.example.com/"))
 
 
 def test_should_notify_sync_finished_rules() -> None:
@@ -211,15 +217,13 @@ def test_reauth_disk_space_backup_failure_and_interrupted_notifications(
 ) -> None:
     app_config.ntfy_url = "http://ntfy/photounbox"
     app_config.data_dir.mkdir(parents=True, exist_ok=True)
-    with DedupeDB(app_config.db_path) as db:
+    with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as db:
         db.upsert_account(
             name="alice",
             email="alice@example.com",
             drive_folder="Takeout",
-            access_token="tok",
             refresh_token="ref",
             token_uri="https://oauth2.googleapis.com/token",
-            token_expiry=None,
             scopes=[],
         )
         # Seed a stale orphaned 'running' row for startup recovery test
@@ -321,10 +325,10 @@ def test_web_api_config_and_test_notification_endpoint(app_config: AppConfig) ->
 
 
 def test_stale_export_alert_config_default_custom_and_disable() -> None:
-    cfg_default = load_app_config({})
+    cfg_default = load_app_config(_env())
     assert cfg_default.stale_export_alert_days == 40
 
-    cfg_custom = load_app_config({"STALE_EXPORT_ALERT_DAYS": "65"})
+    cfg_custom = load_app_config(_env(STALE_EXPORT_ALERT_DAYS="65"))
     assert cfg_custom.stale_export_alert_days == 65
     sections = {s["id"]: s for s in cfg_custom.to_public_config_sections()}
     notif_items = {item["env"]: item for item in sections["notifications"]["items"]}
@@ -332,14 +336,14 @@ def test_stale_export_alert_config_default_custom_and_disable() -> None:
     assert notif_items["STALE_EXPORT_ALERT_DAYS"]["default_value"] == "40 days"
     assert notif_items["STALE_EXPORT_ALERT_DAYS"]["is_custom"] is True
 
-    cfg_off = load_app_config({"STALE_EXPORT_ALERT_DAYS": "0"})
+    cfg_off = load_app_config(_env(STALE_EXPORT_ALERT_DAYS="0"))
     assert cfg_off.stale_export_alert_days == 0
     sections_off = {s["id"]: s for s in cfg_off.to_public_config_sections()}
     notif_off = {item["env"]: item for item in sections_off["notifications"]["items"]}
     assert notif_off["STALE_EXPORT_ALERT_DAYS"]["value"] == "Disabled (0)"
 
     with pytest.raises(ConfigError):
-        load_app_config({"STALE_EXPORT_ALERT_DAYS": "-5"})
+        load_app_config(_env(STALE_EXPORT_ALERT_DAYS="-5"))
 
 
 def test_per_account_stale_export_alerts_reset_and_web_api(
@@ -353,13 +357,12 @@ def test_per_account_stale_export_alerts_reset_and_web_api(
     app_config.data_dir.mkdir(parents=True, exist_ok=True)
 
     now = datetime.now(timezone.utc)
-    with DedupeDB(app_config.db_path) as db:
+    with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as db:
         # 1. alice: enabled, healthy, last export 45 days ago -> STALE + Ntfy alert
         db.upsert_account(
             name="alice",
             email="alice@example.com",
             drive_folder="Takeout",
-            access_token="t1",
             refresh_token="r1",
             enabled=True,
         )
@@ -376,7 +379,6 @@ def test_per_account_stale_export_alerts_reset_and_web_api(
             name="bob",
             email="bob@example.com",
             drive_folder="Takeout",
-            access_token="t2",
             refresh_token="r2",
             enabled=True,
         )
@@ -391,7 +393,6 @@ def test_per_account_stale_export_alerts_reset_and_web_api(
             name="carol",
             email="carol@example.com",
             drive_folder="Takeout",
-            access_token="t3",
             refresh_token="r3",
             enabled=True,
         )
@@ -408,7 +409,6 @@ def test_per_account_stale_export_alerts_reset_and_web_api(
             name="dave",
             email="dave@example.com",
             drive_folder="Takeout",
-            access_token="t4",
             refresh_token="r4",
             enabled=False,
         )
@@ -426,7 +426,6 @@ def test_per_account_stale_export_alerts_reset_and_web_api(
             name="eve",
             email="eve@example.com",
             drive_folder="Takeout",
-            access_token="t5",
             refresh_token="r5",
             enabled=True,
         )

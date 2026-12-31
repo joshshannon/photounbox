@@ -206,7 +206,6 @@ export interface AccountItem {
   days_since_export?: number | null
   stale_export?: boolean
   completed_batches_count?: number
-  token_expiry: string | null
   scopes: string[]
   created_at: string | null
   updated_at: string | null

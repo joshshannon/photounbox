@@ -17,17 +17,18 @@ from photounbox.dedupe_db import DedupeDB
 from photounbox.pipeline import SyncPipeline
 from photounbox.web_app import create_web_app
 
-from conftest import make_takeout_json, save_image, write_zip
+from conftest import TEST_TOKEN_ENCRYPTION_KEY, make_takeout_json, save_image, write_zip
 
 
 def test_backup_config_defaults_and_validation() -> None:
-    cfg = load_app_config({})
+    cfg = load_app_config({"TOKEN_ENCRYPTION_KEY": TEST_TOKEN_ENCRYPTION_KEY})
     assert cfg.backup_dir == Path("/backups")
     assert cfg.backup_cron == "0 2 * * *"
     assert cfg.backup_retention_count == 7
 
     custom = load_app_config(
         {
+            "TOKEN_ENCRYPTION_KEY": TEST_TOKEN_ENCRYPTION_KEY,
             "BACKUP_DIR": "/mnt/nas/photounbox-backups",
             "BACKUP_CRON": "30 3 * * *",
             "BACKUP_RETENTION_COUNT": "14",
@@ -37,23 +38,33 @@ def test_backup_config_defaults_and_validation() -> None:
     assert custom.backup_cron == "30 3 * * *"
     assert custom.backup_retention_count == 14
 
-    disabled = load_app_config({"BACKUP_CRON": "", "BACKUP_RETENTION_COUNT": "0"})
+    disabled = load_app_config(
+        {
+            "TOKEN_ENCRYPTION_KEY": TEST_TOKEN_ENCRYPTION_KEY,
+            "BACKUP_CRON": "",
+            "BACKUP_RETENTION_COUNT": "0",
+        }
+    )
     assert disabled.backup_cron == ""
     assert disabled.backup_retention_count == 0
 
     with pytest.raises(ConfigError, match="must be >= 0"):
-        load_app_config({"BACKUP_RETENTION_COUNT": "-1"})
+        load_app_config(
+            {
+                "TOKEN_ENCRYPTION_KEY": TEST_TOKEN_ENCRYPTION_KEY,
+                "BACKUP_RETENTION_COUNT": "-1",
+            }
+        )
 
 
 def test_hot_sqlite_backup_in_wal_mode_and_retention_pruning(app_config: AppConfig) -> None:
     """SQLite hot backups must be valid while WAL mode is open and enforce retention count."""
     app_config.data_dir.mkdir(parents=True, exist_ok=True)
-    with DedupeDB(app_config.db_path) as db:
+    with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as db:
         db.upsert_account(
             name="alice",
             email="alice@example.com",
             drive_folder="Takeout",
-            access_token="tok_1",
             refresh_token="ref_1",
         )
         run_id = db.start_sync_run(trigger="manual", dry_run=False, account_filter=None, local_only=True)
@@ -92,11 +103,17 @@ def test_hot_sqlite_backup_in_wal_mode_and_retention_pruning(app_config: AppConf
     assert len(remaining) == 7
     assert remaining[0].filename == created_names[-1]
 
-    # Verify the newest backup is a self-contained, valid SQLite DB with all rows intact
+    # Verify the newest backup is a self-contained, valid SQLite DB with encrypted tokens and no access_token
     conn = sqlite3.connect(str(remaining[0].path))
     try:
         integrity = conn.execute("PRAGMA integrity_check;").fetchone()
         assert integrity == ("ok",)
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(accounts);").fetchall()}
+        assert "access_token" not in cols
+        assert "token_expiry" not in cols
+        raw_refresh = conn.execute("SELECT refresh_token FROM accounts WHERE name = 'alice';").fetchone()[0]
+        assert raw_refresh.startswith("enc:aes256gcm:v1:")
+        assert "ref_1" not in raw_refresh
         acc_count = conn.execute("SELECT COUNT(*) FROM accounts;").fetchone()[0]
         run_count = conn.execute("SELECT COUNT(*) FROM sync_runs;").fetchone()[0]
         assert acc_count == 1

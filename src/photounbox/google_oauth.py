@@ -54,12 +54,10 @@ class PendingOidcState:
 
 @dataclass(frozen=True)
 class OAuthTokenBundle:
-    """Tokens and profile email returned after exchanging an authorization code."""
+    """Refresh token and profile email returned after exchanging an authorization code."""
 
-    access_token: Optional[str]
     refresh_token: str
     token_uri: str
-    token_expiry: Optional[str]
     scopes: list[str]
     email: Optional[str]
 
@@ -327,19 +325,10 @@ class GoogleOAuthManager:
         except Exception as exc:
             logger.warning("Could not fetch Google Drive account email after OAuth: %s", exc)
 
-        expiry_iso: Optional[str] = None
-        if creds.expiry is not None:
-            dt = creds.expiry
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            expiry_iso = dt.astimezone(timezone.utc).isoformat()
-
         scopes = list(creds.scopes) if creds.scopes else [self.config.google_drive_scope]
         return OAuthTokenBundle(
-            access_token=creds.token,
             refresh_token=creds.refresh_token,
             token_uri=creds.token_uri or "https://oauth2.googleapis.com/token",
-            token_expiry=expiry_iso,
             scopes=scopes,
             email=email,
         )

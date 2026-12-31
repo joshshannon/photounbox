@@ -468,6 +468,7 @@ jobs:
             --name photounbox-ci-app \
             -p 127.0.0.1:8080:8080 \
             -v "${{ github.workspace }}/scripts:/app/scripts:ro" \
+            -e TOKEN_ENCRYPTION_KEY=cGhvdG91bmJveC1jaS1lbmNyeXB0aW9uLWtleS0wMDE= \
             -e GOOGLE_CLIENT_ID=ci-demo-client-id \
             -e GOOGLE_CLIENT_SECRET=ci-demo-client-secret \
             -e BASE_URL=http://127.0.0.1:8080 \

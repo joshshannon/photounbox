@@ -161,6 +161,9 @@ def write_zip(zip_path: Path, entries: dict[str, bytes | str | dict[str, Any]]) 
     return zip_path
 
 
+TEST_TOKEN_ENCRYPTION_KEY = "cGhvdG91bmJveC10ZXN0LWVuY3J5cHRpb24ta2V5MDE="
+
+
 @pytest.fixture
 def app_config(tmp_path: Path) -> AppConfig:
     """Return an isolated AppConfig backed by pytest tmp_path."""
@@ -172,6 +175,7 @@ def app_config(tmp_path: Path) -> AppConfig:
         backup_dir=tmp_path / "backups",
         google_client_id="test-client-id.apps.googleusercontent.com",
         google_client_secret="test-client-secret",
+        token_encryption_key=TEST_TOKEN_ENCRYPTION_KEY,
         base_url="https://photounbox.example.com",
         dry_run=False,
         delete_from_drive=False,

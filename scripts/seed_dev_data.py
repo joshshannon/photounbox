@@ -267,6 +267,7 @@ def seed_dev_environment(
     data_dir: Path,
     photos_dir: Path,
     dupes_dir: Path,
+    token_encryption_key: str,
     reset: bool = False,
 ) -> None:
     db_path = data_dir / "sync.db"
@@ -283,7 +284,7 @@ def seed_dev_environment(
     photos_dir.mkdir(parents=True, exist_ok=True)
     dupes_dir.mkdir(parents=True, exist_ok=True)
 
-    with DedupeDB(db_path) as db:
+    with DedupeDB(db_path, token_encryption_key=token_encryption_key) as db:
         if db.count_all() > 0 or len(db.list_accounts()) > 0:
             print("Dev database already seeded; skipping (pass --reset to recreate).")
             return
@@ -295,7 +296,6 @@ def seed_dev_environment(
             name="alice",
             email="alice@example.com",
             drive_folder="Takeout",
-            access_token="dev-access-token-alice",
             refresh_token="dev-refresh-token-alice",
             enabled=True,
         )
@@ -310,7 +310,6 @@ def seed_dev_environment(
             name="bob",
             email="bob@example.com",
             drive_folder="Takeout",
-            access_token="dev-access-token-bob",
             refresh_token="dev-refresh-token-bob",
             enabled=True,
         )
@@ -325,7 +324,6 @@ def seed_dev_environment(
             name="archive",
             email="family-archive@example.com",
             drive_folder="Takeout/LegacyPhotos",
-            access_token="dev-access-token-archive",
             refresh_token="dev-refresh-token-archive",
             enabled=False,
         )
@@ -782,10 +780,15 @@ def main() -> None:
     parser.add_argument("--reset", action="store_true", help="Wipe and recreate dev data.")
     args = parser.parse_args()
 
+    token_key = os.environ.get(
+        "TOKEN_ENCRYPTION_KEY",
+        "cGhvdG91bmJveC1kZXYtZW5jcnlwdGlvbi1rZXktMDE=",
+    )
     seed_dev_environment(
         data_dir=Path(os.environ.get("DATA_DIR", "/data")),
         photos_dir=Path(os.environ.get("PHOTOS_DIR", "/photos")),
         dupes_dir=Path(os.environ.get("DUPES_REVIEW_DIR", "/dupes_review")),
+        token_encryption_key=token_key,
         reset=args.reset,
     )
 

@@ -27,10 +27,8 @@ class _StubOAuthManager(GoogleOAuthManager):
     def exchange_code(self, *, code: str, code_verifier: Optional[str]) -> OAuthTokenBundle:
         assert code == "valid-auth-code"
         return OAuthTokenBundle(
-            access_token="access-token-xyz",
             refresh_token="refresh-token-abc",
             token_uri="https://oauth2.googleapis.com/token",
-            token_expiry="2030-01-01T00:00:00+00:00",
             scopes=[self.config.google_drive_scope],
             email="alice@example.com",
         )
@@ -591,12 +589,11 @@ def test_sync_run_records_skipped_and_up_to_date_statuses_for_drive_and_local(
     from photounbox.drive_fetcher import ExportBatch, GoogleDriveFetcher, RemoteZipFile
 
     app_config.data_dir.mkdir(parents=True, exist_ok=True)
-    with DedupeDB(app_config.db_path) as db:
+    with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as db:
         db.upsert_account(
             name="alice",
             email="alice@example.com",
             drive_folder="Takeout",
-            access_token="tok",
             refresh_token="ref",
             enabled=True,
         )
@@ -791,19 +788,17 @@ def test_web_ui_reconciles_stale_running_runs_and_supports_cancel(app_config: Ap
             release.wait(timeout=5.0)
             return []
 
-    with DedupeDB(app_config.db_path) as db:
+    with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as db:
         db.upsert_account(
             name="alice",
             email="alice@example.com",
             drive_folder="Takeout",
-            access_token="tok",
             refresh_token="ref",
         )
         db.upsert_account(
             name="bob",
             email="bob@example.com",
             drive_folder="Takeout",
-            access_token="tok2",
             refresh_token="ref2",
         )
 
@@ -1380,6 +1375,7 @@ def test_web_ui_public_config_endpoint_masks_secrets_and_marks_custom(app_config
     raw_body = resp.text
     assert "super-secret-oauth-value" not in raw_body
     assert "super-secret-session-value" not in raw_body
+    assert app_config.token_encryption_key not in raw_body
 
     data = resp.json()
     assert data["oauth_redirect_uri"] == app_config.oauth_redirect_uri
@@ -1406,6 +1402,8 @@ def test_web_ui_public_config_endpoint_masks_secrets_and_marks_custom(app_config
     assert by_env["SCHEDULE_CRON"]["is_custom"] is False
     assert by_env["GOOGLE_CLIENT_SECRET"]["value"] == "Configured"
     assert by_env["GOOGLE_CLIENT_SECRET"]["is_custom"] is True
+    assert by_env["TOKEN_ENCRYPTION_KEY"]["value"] == "Configured"
+    assert by_env["TOKEN_ENCRYPTION_KEY"]["is_custom"] is True
     assert by_env["AUTH_SESSION_SECRET"]["value"] == "Configured"
     assert by_env["AUTH_SESSION_SECRET"]["is_custom"] is True
 
@@ -1651,32 +1649,26 @@ def test_drive_quota_and_pending_batches_inspection_and_web_api(
     settled_iso = (now - timedelta(minutes=20)).isoformat().replace("+00:00", "Z")
     settling_iso = (now - timedelta(seconds=90)).isoformat().replace("+00:00", "Z")
 
-    with DedupeDB(app_config.db_path) as db:
+    with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as db:
         alice = db.upsert_account(
             name="alice",
             email="alice@example.com",
             drive_folder="Takeout",
-            access_token="tok-a",
             refresh_token="ref-a",
-            token_expiry=(now + timedelta(hours=1)).isoformat(),
             enabled=True,
         )
         bob = db.upsert_account(
             name="bob",
             email="bob@example.com",
             drive_folder="Takeout",
-            access_token="tok-b",
             refresh_token="ref-b",
-            token_expiry=(now + timedelta(hours=1)).isoformat(),
             enabled=True,
         )
         archive = db.upsert_account(
             name="archive",
             email="archive@example.com",
             drive_folder="Legacy",
-            access_token="tok-c",
             refresh_token="ref-c",
-            token_expiry=(now + timedelta(hours=1)).isoformat(),
             enabled=False,
         )
         # Mark one Takeout batch as already completed in SQLite
@@ -1914,12 +1906,11 @@ def test_web_ui_reset_account_batches_clears_completed_flag_without_starting_syn
     from photounbox.drive_fetcher import GoogleDriveFetcher
 
     now_iso = datetime.now(timezone.utc).isoformat()
-    with DedupeDB(app_config.db_path) as db:
+    with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as db:
         alice = db.upsert_account(
             name="alice",
             email="alice@example.com",
             drive_folder="Takeout",
-            access_token="tok",
             refresh_token="ref",
             enabled=True,
         )

@@ -12,6 +12,10 @@ services:
     ports:
       - "${WEB_PORT:-8080}:8080"
     environment:
+      # Required: base64-encoded 32-byte (256-bit) AES-256-GCM key to encrypt OAuth refresh tokens in /data/sync.db
+      # Generate with: openssl rand -base64 32
+      TOKEN_ENCRYPTION_KEY: "${TOKEN_ENCRYPTION_KEY:-}"
+
       # Google Cloud OAuth 2.0 Web Application credentials (Production mode)
       GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-}"
       GOOGLE_CLIENT_SECRET: "${GOOGLE_CLIENT_SECRET:-}"

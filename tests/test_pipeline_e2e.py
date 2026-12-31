@@ -166,12 +166,11 @@ class _FakeDriveFetcher(GoogleDriveFetcher):
 
 
 def test_delete_from_drive_flag_respected(app_config: AppConfig, tmp_path: Path) -> None:
-    with DedupeDB(app_config.db_path) as db:
+    with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as db:
         db.upsert_account(
             name="account_a",
             email="a@example.com",
             drive_folder="Takeout",
-            access_token="tok",
             refresh_token="ref",
         )
     img_bytes = save_image(tmp_path / "drv.jpg", seed=13).read_bytes()
@@ -209,12 +208,11 @@ def test_delete_from_drive_flag_respected(app_config: AppConfig, tmp_path: Path)
 
 def test_dry_run_does_not_mark_drive_batch_completed(app_config: AppConfig, tmp_path: Path) -> None:
     """A dry-run must not block the subsequent live run from downloading and importing the batch."""
-    with DedupeDB(app_config.db_path) as db:
+    with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as db:
         db.upsert_account(
             name="account_a",
             email="a@example.com",
             drive_folder="Takeout",
-            access_token="tok",
             refresh_token="ref",
         )
     img_bytes = save_image(tmp_path / "drv2.jpg", seed=17).read_bytes()
@@ -607,12 +605,11 @@ def test_keep_staging_zips_retains_local_and_drive_archives_and_skips_completed(
     assert local_zip.exists()
 
     # 2. Drive batch with KEEP_STAGING_ZIPS=true AND DELETE_FROM_DRIVE=true
-    with DedupeDB(app_config.db_path) as db:
+    with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as db:
         db.upsert_account(
             name="account_drive",
             email="drive@example.com",
             drive_folder="Takeout",
-            access_token="tok",
             refresh_token="ref",
         )
     drive_src_zip = write_zip(
@@ -757,12 +754,11 @@ def test_force_resync_and_clear_processed_batches_reprocesses_completed_drive_ba
 ) -> None:
     """Clearing processed_batches or passing force_resync=True allows a previously completed
     Drive batch to be reprocessed cleanly without duplicating media."""
-    with DedupeDB(app_config.db_path) as db:
+    with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as db:
         db.upsert_account(
             name="account_a",
             email="a@example.com",
             drive_folder="Takeout",
-            access_token="tok",
             refresh_token="ref",
         )
     img_bytes = save_image(tmp_path / "resync.jpg", seed=141).read_bytes()
@@ -1004,12 +1000,11 @@ def test_pipelined_download_and_extract_overlaps_reused_and_downloaded_parts(
         def close(self) -> None:
             pass
 
-    with DedupeDB(app_config.db_path) as db:
+    with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as db:
         acc = db.upsert_account(
             name="alice",
             email="alice@example.com",
             drive_folder="Takeout",
-            access_token="tok",
             refresh_token="ref",
         )
 
@@ -1049,12 +1044,11 @@ def test_pre_download_disk_space_check_fails_fast_before_downloading(
     app_config: AppConfig, monkeypatch
 ) -> None:
     """If staging lacks space for remaining downloads + extraction, fail before any HTTP download."""
-    with DedupeDB(app_config.db_path) as db:
+    with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as db:
         db.upsert_account(
             name="alice",
             email="alice@example.com",
             drive_folder="Takeout",
-            access_token="tok",
             refresh_token="ref",
         )
 

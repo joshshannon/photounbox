@@ -369,7 +369,7 @@ def create_web_app(
 
     # Ensure DB exists, reconcile orphaned runs, and prune expired per-run log files
     config.data_dir.mkdir(parents=True, exist_ok=True)
-    with DedupeDB(config.db_path):
+    with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key):
         pass
     coordinator.reconcile_stale_runs()
     prune_old_run_logs(config.run_logs_dir, config.run_log_retention_days)
@@ -462,7 +462,7 @@ def create_web_app(
 
     @app.get("/api/status")
     def api_status(log_lines: int = Query(default=120, ge=0, le=400)) -> dict[str, Any]:
-        with DedupeDB(config.db_path) as db:
+        with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             stats = db.get_library_stats()
             by_account = db.get_storage_by_account()
             accounts_count = len(db.list_accounts())
@@ -522,7 +522,7 @@ def create_web_app(
 
     @app.get("/api/storage")
     def api_storage() -> dict[str, Any]:
-        with DedupeDB(config.db_path) as db:
+        with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             stats = db.get_library_stats()
             by_account = db.get_storage_by_account()
         return {
@@ -685,7 +685,7 @@ def create_web_app(
 
     @app.get("/api/accounts")
     def list_accounts() -> dict[str, Any]:
-        with DedupeDB(config.db_path) as db:
+        with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             latest_exports = db.get_latest_export_timestamps()
             completed_counts = db.get_completed_batch_counts()
             accounts = [
@@ -700,7 +700,7 @@ def create_web_app(
 
     @app.get("/api/accounts/drive-status")
     def get_cached_accounts_drive_status() -> dict[str, Any]:
-        with DedupeDB(config.db_path) as db:
+        with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             valid_ids = {a.id for a in db.list_accounts() if a.id is not None}
         with drive_status_lock:
             # Prune removed accounts from cache
@@ -714,7 +714,7 @@ def create_web_app(
     def refresh_all_accounts_drive_status(
         include_disabled: bool = Query(default=False),
     ) -> dict[str, Any]:
-        with DedupeDB(config.db_path) as db:
+        with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             accounts = db.list_accounts(enabled_only=not include_disabled)
             for acc in accounts:
                 if acc.id is not None:
@@ -729,7 +729,7 @@ def create_web_app(
 
     @app.post("/api/accounts/{account_id}/drive-status")
     def refresh_single_account_drive_status(account_id: int) -> dict[str, Any]:
-        with DedupeDB(config.db_path) as db:
+        with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             result = _inspect_single_account(db, account_id)
         if result is None:
             raise HTTPException(status_code=404, detail="Account not found")
@@ -838,15 +838,13 @@ def create_web_app(
         try:
             pending = oauth.consume_state(state)
             bundle = oauth.exchange_code(code=code, code_verifier=pending.code_verifier)
-            with DedupeDB(config.db_path) as db:
+            with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
                 acc = db.upsert_account(
                     name=pending.account_name,
                     email=bundle.email,
                     drive_folder=pending.drive_folder,
-                    access_token=bundle.access_token,
                     refresh_token=bundle.refresh_token,
                     token_uri=bundle.token_uri,
-                    token_expiry=bundle.token_expiry,
                     scopes=bundle.scopes,
                     account_id=pending.reconnect_account_id,
                 )
@@ -870,7 +868,7 @@ def create_web_app(
 
     @app.patch("/api/accounts/{account_id}")
     def patch_account(account_id: int, payload: AccountPatchRequest) -> dict[str, Any]:
-        with DedupeDB(config.db_path) as db:
+        with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             updated = db.update_account_settings(
                 account_id,
                 drive_folder=payload.drive_folder,
@@ -971,7 +969,7 @@ def create_web_app(
                 detail="Cannot clear synced batch status while a sync run is in progress.",
             )
         clean_batch_id = batch_id.strip() if batch_id else None
-        with DedupeDB(config.db_path) as db:
+        with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             acc = db.get_account_by_id(account_id)
             if acc is None:
                 raise HTTPException(status_code=404, detail="Account not found")
@@ -1011,7 +1009,7 @@ def create_web_app(
 
     @app.delete("/api/accounts/{account_id}")
     def delete_account(account_id: int) -> dict[str, Any]:
-        with DedupeDB(config.db_path) as db:
+        with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             deleted = db.delete_account(account_id)
         if not deleted:
             raise HTTPException(status_code=404, detail="Account not found")
@@ -1114,7 +1112,7 @@ def create_web_app(
             started_before, param_name="started_before", end_of_day=True
         )
         active = coordinator.active_run
-        with DedupeDB(config.db_path) as db:
+        with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             total = db.count_runs(
                 statuses=normalized_statuses or None,
                 started_after=after_iso,
@@ -1180,7 +1178,7 @@ def create_web_app(
                 status_code=409,
                 detail="Cannot delete a sync run while it is currently running.",
             )
-        with DedupeDB(config.db_path) as db:
+        with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             existing = db.get_sync_run_by_id(run_id)
             if existing is None:
                 raise HTTPException(status_code=404, detail="Sync run not found")
@@ -1236,7 +1234,7 @@ def create_web_app(
                 if cached is not None:
                     media_path_cache.move_to_end(record_id)
                     return cached
-        with DedupeDB(config.db_path) as db:
+        with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             rec = db.get_by_id(record_id)
         if rec is None:
             _evict_media_path([record_id])
@@ -1297,7 +1295,7 @@ def create_web_app(
             if match_reason and match_reason.strip().lower() in {"phash", "google_edit"}
             else None
         )
-        with DedupeDB(config.db_path) as db:
+        with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             total, pairs = db.list_quarantined_pairs_paginated(
                 page=page,
                 page_size=page_size,
@@ -1477,7 +1475,7 @@ def create_web_app(
     @app.get("/api/media/metadata/{record_id}")
     def media_metadata(record_id: int) -> dict[str, Any]:
         """Return PhotoUnbox DB details plus rich embedded EXIF/XMP/IPTC/QuickTime metadata."""
-        with DedupeDB(config.db_path) as db:
+        with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             rec = db.get_by_id(record_id)
             if rec is None:
                 raise HTTPException(status_code=404, detail="Media record not found")
@@ -1611,7 +1609,7 @@ def create_web_app(
     @app.get("/api/media/maps/{record_id}")
     def media_google_maps(record_id: int) -> RedirectResponse:
         """Read embedded GPS coordinates from a media file and redirect to Google Maps."""
-        with DedupeDB(config.db_path) as db:
+        with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             rec = db.get_by_id(record_id)
         if rec is None:
             raise HTTPException(status_code=404, detail="Media record not found")
@@ -1664,7 +1662,7 @@ def create_web_app(
         )
         clean_search = search.strip() if search and search.strip() else None
         clean_sort = "oldest" if sort == "oldest" else "newest"
-        with DedupeDB(config.db_path) as db:
+        with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             timeline = db.list_library_timeline(
                 tz_name=config.tz,
                 account=clean_account,
@@ -1694,7 +1692,7 @@ def create_web_app(
         )
         clean_search = search.strip() if search and search.strip() else None
         clean_sort = "oldest" if sort == "oldest" else "newest"
-        with DedupeDB(config.db_path) as db:
+        with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             total, records = db.list_library_media(
                 offset=offset,
                 limit=limit,
@@ -1733,7 +1731,7 @@ def create_web_app(
                 "purged_live_videos_count": 0,
             }
 
-        with DedupeDB(config.db_path) as db:
+        with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             primary_records: list[MediaRecord] = []
             for rec_id in unique_ids:
                 rec = db.get_by_id(rec_id)
@@ -1827,7 +1825,7 @@ def create_web_app(
         if not unique_ids:
             return {"purged_count": 0}
         purged_ids: list[int] = []
-        with DedupeDB(config.db_path) as db:
+        with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             to_delete: list[tuple[int, Path]] = []
             for record_id in unique_ids:
                 rec = db.get_by_id(record_id)
@@ -1869,7 +1867,7 @@ def create_web_app(
             else None
         )
         purged_ids: list[int] = []
-        with DedupeDB(config.db_path) as db:
+        with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             rows = db.list_all_quarantined_files(
                 account=clean_account,
                 max_distance=max_distance,
@@ -1913,7 +1911,7 @@ def create_web_app(
 
     @app.post("/api/dupes/{record_id}/purge")
     def purge_dupe(record_id: int) -> dict[str, Any]:
-        with DedupeDB(config.db_path) as db:
+        with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             purged = _purge_single_record(db, record_id)
         if not purged:
             raise HTTPException(status_code=404, detail="Quarantined duplicate not found")
@@ -1922,7 +1920,7 @@ def create_web_app(
     @app.post("/api/dupes/{record_id}/purge-both")
     def purge_both_dupes(record_id: int) -> dict[str, Any]:
         """Permanently delete both the quarantined copy and its kept winner, keeping both hashes."""
-        with DedupeDB(config.db_path) as db:
+        with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             loser = db.get_by_id(record_id)
             if loser is None or loser.status != "quarantined":
                 raise HTTPException(status_code=404, detail="Quarantined duplicate not found")
@@ -1973,7 +1971,7 @@ def create_web_app(
     @app.post("/api/dupes/{record_id}/keep-both")
     def keep_both_dupe(record_id: int) -> dict[str, Any]:
         """Restore a quarantined duplicate into /photos/YYYY/MM/ and mark it active."""
-        with DedupeDB(config.db_path) as db:
+        with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             rec = db.get_by_id(record_id)
             if rec is None or rec.status != "quarantined":
                 raise HTTPException(status_code=404, detail="Quarantined duplicate not found")
@@ -2005,7 +2003,7 @@ def create_web_app(
     @app.post("/api/dupes/{record_id}/swap")
     def swap_dupe_winner(record_id: int) -> dict[str, Any]:
         """Promote a quarantined duplicate to /photos/ and permanently purge the replaced winner."""
-        with DedupeDB(config.db_path) as db:
+        with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             loser = db.get_by_id(record_id)
             if loser is None or loser.status != "quarantined":
                 raise HTTPException(status_code=404, detail="Quarantined duplicate not found")

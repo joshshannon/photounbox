@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import sqlite3
 from typing import Any, Callable, Optional
@@ -12,8 +13,15 @@ from zoneinfo import ZoneInfo
 
 from .config import validate_account_name
 from .extractor import LIVE_PHOTO_STILL_EXTS, LIVE_PHOTO_VIDEO_EXTS, VIDEO_EXTENSIONS
+from .token_crypto import (
+    ENCRYPTED_TOKEN_PREFIX,
+    TokenCipher,
+    TokenDecryptionError,
+    TokenEncryptionError,
+    account_refresh_token_aad,
+)
 
-LATEST_SCHEMA_VERSION = 3
+LATEST_SCHEMA_VERSION = 4
 
 MIGRATIONS_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -31,10 +39,8 @@ CREATE TABLE IF NOT EXISTS accounts (
     email TEXT,
     drive_folder TEXT NOT NULL DEFAULT 'Takeout',
     enabled INTEGER NOT NULL DEFAULT 1,
-    access_token TEXT,
     refresh_token TEXT NOT NULL,
     token_uri TEXT NOT NULL DEFAULT 'https://oauth2.googleapis.com/token',
-    token_expiry TEXT,
     scopes_json TEXT,
     status TEXT NOT NULL DEFAULT 'healthy',
     last_error TEXT,
@@ -176,7 +182,11 @@ def should_send_stale_export_alert(
 
 @dataclass
 class AccountRecord:
-    """Connected Google Drive account stored in SQLite with OAuth 2.0 refresh token."""
+    """Connected Google Drive account stored in SQLite with encrypted OAuth 2.0 refresh token.
+
+    `access_token` and `token_expiry` are strictly in-memory runtime values and are never persisted
+    to SQLite.
+    """
 
     name: str
     refresh_token: str
@@ -193,6 +203,7 @@ class AccountRecord:
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
     id: Optional[int] = None
+    token_decryption_error: Optional[str] = None
 
     def to_public_dict(
         self,
@@ -209,20 +220,29 @@ class AccountRecord:
             threshold_days=stale_threshold_days,
             now_utc=now_utc,
         )
+        if self.token_decryption_error:
+            effective_status = "needs_reauth"
+            effective_error = (
+                self.last_error
+                if (self.status == "needs_reauth" and self.last_error)
+                else self.token_decryption_error
+            )
+        else:
+            effective_status = self.status
+            effective_error = self.last_error
         return {
             "id": self.id,
             "name": self.name,
             "email": self.email,
             "drive_folder": self.drive_folder,
             "enabled": self.enabled,
-            "status": self.status,
-            "last_error": self.last_error,
+            "status": effective_status,
+            "last_error": effective_error,
             "last_sync_at": self.last_sync_at,
             "last_export_at": freshness.last_export_at,
             "days_since_export": freshness.days_since_export,
             "stale_export": freshness.stale_export,
             "completed_batches_count": int(completed_batches_count),
-            "token_expiry": self.token_expiry,
             "scopes": self.scopes or [],
             "created_at": self.created_at,
             "updated_at": self.updated_at,
@@ -292,7 +312,7 @@ class SyncRunRecord:
         }
 
 
-def _row_to_account(row: sqlite3.Row) -> AccountRecord:
+def _row_to_account(row: sqlite3.Row, cipher: Optional[TokenCipher]) -> AccountRecord:
     scopes_raw = row["scopes_json"]
     scopes: list[str] = []
     if scopes_raw:
@@ -302,22 +322,45 @@ def _row_to_account(row: sqlite3.Row) -> AccountRecord:
                 scopes = [str(s) for s in parsed]
         except json.JSONDecodeError:
             scopes = []
+
+    stored_refresh = row["refresh_token"]
+    decrypted_refresh = ""
+    decryption_error: Optional[str] = None
+    if not stored_refresh:
+        decryption_error = (
+            row["last_error"]
+            or "OAuth refresh token is missing — click Reconnect to re-authorize this Google account."
+        )
+    elif cipher is None:
+        decryption_error = (
+            "TOKEN_ENCRYPTION_KEY is not configured — unable to decrypt stored OAuth refresh token."
+        )
+    else:
+        try:
+            decrypted_refresh = cipher.decrypt(
+                stored_refresh,
+                associated_data=account_refresh_token_aad(str(row["name"])),
+            )
+        except TokenDecryptionError as exc:
+            decryption_error = str(exc)
+
     return AccountRecord(
         id=row["id"],
         name=row["name"],
         email=row["email"],
         drive_folder=row["drive_folder"],
         enabled=bool(row["enabled"]),
-        access_token=row["access_token"],
-        refresh_token=row["refresh_token"],
+        access_token=None,
+        refresh_token=decrypted_refresh,
         token_uri=row["token_uri"],
-        token_expiry=row["token_expiry"],
+        token_expiry=None,
         scopes=scopes,
         status=row["status"],
         last_error=row["last_error"],
         last_sync_at=row["last_sync_at"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+        token_decryption_error=decryption_error,
     )
 
 
@@ -421,20 +464,63 @@ def _mig_003_add_library_indexes(conn: sqlite3.Connection) -> None:
     )
 
 
+def _mig_004_encrypt_refresh_tokens_and_drop_access_token(conn: sqlite3.Connection) -> None:
+    """Drop persisted access_token/token_expiry columns and scrub legacy plaintext refresh tokens."""
+    existing_cols = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(accounts)").fetchall()
+    }
+    if "access_token" in existing_cols:
+        conn.execute("ALTER TABLE accounts DROP COLUMN access_token")
+    if "token_expiry" in existing_cols:
+        conn.execute("ALTER TABLE accounts DROP COLUMN token_expiry")
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    conn.execute(
+        """
+        UPDATE accounts
+        SET refresh_token = '',
+            status = 'needs_reauth',
+            last_error = ?,
+            updated_at = ?
+        WHERE refresh_token != ''
+          AND refresh_token NOT LIKE ?
+        """,
+        (
+            "OAuth refresh token encryption was enabled — click Reconnect to re-authorize this Google account.",
+            now_iso,
+            f"{ENCRYPTED_TOKEN_PREFIX}%",
+        ),
+    )
+
+
 SCHEMA_MIGRATIONS: tuple[tuple[int, str, Callable[[sqlite3.Connection], None]], ...] = (
     (1, "initial_schema", _mig_001_initial_schema),
     (2, "add_edit_lineage_columns", _mig_002_add_edit_lineage),
     (3, "add_library_timeline_indexes", _mig_003_add_library_indexes),
+    (
+        4,
+        "encrypt_refresh_tokens_and_drop_access_token",
+        _mig_004_encrypt_refresh_tokens_and_drop_access_token,
+    ),
 )
 
 
 class DedupeDB:
     """Persistent cross-account SQLite store for accounts, deduplication, and run history."""
 
-    def __init__(self, db_path: Path) -> None:
+    def __init__(self, db_path: Path, *, token_encryption_key: Optional[str] = None) -> None:
         self.db_path = db_path
+        self.token_encryption_key = (token_encryption_key or "").strip() or None
+        self._token_cipher: Optional[TokenCipher] = (
+            TokenCipher(self.token_encryption_key) if self.token_encryption_key else None
+        )
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(self.db_path), timeout=30.0)
+        try:
+            os.chmod(self.db_path, 0o600)
+        except OSError:
+            pass
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL;")
         self._conn.execute("PRAGMA foreign_keys=ON;")
@@ -452,6 +538,7 @@ class DedupeDB:
             for row in self._conn.execute("SELECT version FROM schema_migrations").fetchall()
         }
 
+        ran_token_scrub_migration = False
         for version, name, migrate_fn in SCHEMA_MIGRATIONS:
             if version <= current_version and version in applied_versions:
                 continue
@@ -466,6 +553,15 @@ class DedupeDB:
             )
             self._conn.execute(f"PRAGMA user_version = {int(version)}")
             self._conn.commit()
+            if version == 4:
+                ran_token_scrub_migration = True
+
+        if ran_token_scrub_migration:
+            # Rewrite DB pages so scrubbed legacy plaintext tokens do not linger in freelist pages
+            try:
+                self._conn.execute("VACUUM")
+            except sqlite3.OperationalError:
+                pass
 
     def get_schema_version(self) -> int:
         return int(self._conn.execute("PRAGMA user_version").fetchone()[0])
@@ -502,17 +598,17 @@ class DedupeDB:
             sql += " WHERE enabled = 1"
         sql += " ORDER BY name ASC"
         cur = self._conn.execute(sql)
-        return [_row_to_account(r) for r in cur.fetchall()]
+        return [_row_to_account(r, self._token_cipher) for r in cur.fetchall()]
 
     def get_account_by_id(self, account_id: int) -> Optional[AccountRecord]:
         cur = self._conn.execute("SELECT * FROM accounts WHERE id = ? LIMIT 1", (account_id,))
         row = cur.fetchone()
-        return _row_to_account(row) if row else None
+        return _row_to_account(row, self._token_cipher) if row else None
 
     def get_account_by_name(self, name: str) -> Optional[AccountRecord]:
         cur = self._conn.execute("SELECT * FROM accounts WHERE name = ? LIMIT 1", (name,))
         row = cur.fetchone()
-        return _row_to_account(row) if row else None
+        return _row_to_account(row, self._token_cipher) if row else None
 
     def upsert_account(
         self,
@@ -520,15 +616,21 @@ class DedupeDB:
         name: str,
         email: Optional[str],
         drive_folder: str,
-        access_token: Optional[str],
         refresh_token: str,
         token_uri: str = "https://oauth2.googleapis.com/token",
-        token_expiry: Optional[str] = None,
         scopes: Optional[list[str]] = None,
         enabled: bool = True,
         account_id: Optional[int] = None,
     ) -> AccountRecord:
+        if self._token_cipher is None:
+            raise TokenEncryptionError(
+                "TOKEN_ENCRYPTION_KEY is required to encrypt OAuth refresh tokens before saving."
+            )
         clean_name = validate_account_name(name)
+        encrypted_refresh_token = self._token_cipher.encrypt(
+            refresh_token,
+            associated_data=account_refresh_token_aad(clean_name),
+        )
         clean_folder = drive_folder.strip().strip("/") or "Takeout"
         now_iso = datetime.now(timezone.utc).isoformat()
         scopes_json = json.dumps(scopes or [])
@@ -542,10 +644,8 @@ class DedupeDB:
                     SET name = ?,
                         email = COALESCE(?, email),
                         drive_folder = ?,
-                        access_token = ?,
                         refresh_token = ?,
                         token_uri = ?,
-                        token_expiry = ?,
                         scopes_json = ?,
                         status = 'healthy',
                         last_error = NULL,
@@ -556,10 +656,8 @@ class DedupeDB:
                         clean_name,
                         email,
                         clean_folder,
-                        access_token,
-                        refresh_token,
+                        encrypted_refresh_token,
                         token_uri,
-                        token_expiry,
                         scopes_json,
                         now_iso,
                         account_id,
@@ -573,17 +671,15 @@ class DedupeDB:
         self._conn.execute(
             """
             INSERT INTO accounts (
-                name, email, drive_folder, enabled, access_token, refresh_token,
-                token_uri, token_expiry, scopes_json, status, last_error,
+                name, email, drive_folder, enabled, refresh_token,
+                token_uri, scopes_json, status, last_error,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'healthy', NULL, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'healthy', NULL, ?, ?)
             ON CONFLICT(name) DO UPDATE SET
                 email = COALESCE(excluded.email, accounts.email),
                 drive_folder = excluded.drive_folder,
-                access_token = excluded.access_token,
                 refresh_token = excluded.refresh_token,
                 token_uri = excluded.token_uri,
-                token_expiry = excluded.token_expiry,
                 scopes_json = excluded.scopes_json,
                 status = 'healthy',
                 last_error = NULL,
@@ -594,10 +690,8 @@ class DedupeDB:
                 email,
                 clean_folder,
                 int(enabled),
-                access_token,
-                refresh_token,
+                encrypted_refresh_token,
                 token_uri,
-                token_expiry,
                 scopes_json,
                 now_iso,
                 now_iso,
@@ -635,24 +729,6 @@ class DedupeDB:
         )
         self._conn.commit()
         return self.get_account_by_id(account_id)
-
-    def update_account_token(
-        self,
-        account_id: int,
-        *,
-        access_token: Optional[str],
-        token_expiry: Optional[str],
-    ) -> None:
-        now_iso = datetime.now(timezone.utc).isoformat()
-        self._conn.execute(
-            """
-            UPDATE accounts
-            SET access_token = ?, token_expiry = ?, status = 'healthy', last_error = NULL, updated_at = ?
-            WHERE id = ?
-            """,
-            (access_token, token_expiry, now_iso, account_id),
-        )
-        self._conn.commit()
 
     def update_account_status(
         self,

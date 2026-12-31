@@ -103,6 +103,7 @@ class AppConfig:
     # Google Cloud OAuth 2.0 Web Application credentials
     google_client_id: str = ""
     google_client_secret: str = ""
+    token_encryption_key: str = ""
     base_url: str = "http://localhost:8080"
     google_drive_scope: str = "https://www.googleapis.com/auth/drive"
 
@@ -446,6 +447,13 @@ class AppConfig:
                         "Not set",
                         "OAuth 2.0 Client Secret (never exposed via API)",
                     ),
+                    _secret_item(
+                        "TOKEN_ENCRYPTION_KEY",
+                        "Token Encryption Key",
+                        bool(self.token_encryption_key),
+                        "Not set",
+                        "Required base64-encoded 32-byte (256-bit) AES-256-GCM key used to encrypt Google OAuth refresh tokens at rest in sync.db (never exposed via API)",
+                    ),
                     _val_item(
                         "AUTH_ALLOWED_EMAILS",
                         "Web UI Allowed Emails",
@@ -616,6 +624,9 @@ def load_app_config(env: Optional[Mapping[str, str]] = None) -> AppConfig:
     )
     google_client_id = source.get("GOOGLE_CLIENT_ID", "").strip()
     google_client_secret = source.get("GOOGLE_CLIENT_SECRET", "").strip()
+    from .token_crypto import validate_token_encryption_key
+
+    token_encryption_key = validate_token_encryption_key(source.get("TOKEN_ENCRYPTION_KEY"))
     auth_allowed_emails = _parse_email_list(source.get("AUTH_ALLOWED_EMAILS"))
     if auth_allowed_emails and not (google_client_id and google_client_secret):
         raise ConfigError(
@@ -630,6 +641,7 @@ def load_app_config(env: Optional[Mapping[str, str]] = None) -> AppConfig:
         backup_dir=Path(source.get("BACKUP_DIR", "/backups")),
         google_client_id=google_client_id,
         google_client_secret=google_client_secret,
+        token_encryption_key=token_encryption_key,
         base_url=base_url,
         google_drive_scope=drive_scope,
         web_host=source.get("WEB_HOST", "0.0.0.0").strip() or "0.0.0.0",

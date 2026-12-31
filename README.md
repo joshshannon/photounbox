@@ -43,7 +43,7 @@ A self-hosted, multi-account, viewer-agnostic Docker container that automaticall
 
 1. **Google Photos API changes (March 31, 2025):** Google removed full-library read scopes (`photoslibrary.readonly`, `photoslibrary`, `photoslibrary.sharing`) from the Google Photos Library API. The replacement Picker API requires manual interactive selection, making headless API syncing unviable.
 2. **Captures shared photos & cloud edits:** Unlike phone-only sync, Google Takeout exports shared photos saved from others and edits/creations made inside Google Photos (`-edited` variants).
-3. **Native OAuth 2.0 refresh tokens stored in SQLite:** Google API keys cannot access private Drive files, and Service Accounts don't own personal Drive libraries. Each Google account authorizes once through the PhotoUnbox Web UI (backed by your Google Cloud OAuth 2.0 Web client in **Production** mode), storing refresh tokens persistently in `/data/sync.db`.
+3. **Encrypted OAuth 2.0 refresh tokens stored in SQLite:** Google API keys cannot access private Drive files, and Service Accounts don't own personal Drive libraries. Each Google account authorizes once through the PhotoUnbox Web UI (backed by your Google Cloud OAuth 2.0 Web client in **Production** mode), storing AES-256-GCM encrypted refresh tokens (with per-account Associated Data) in `/data/sync.db` (keyed by `TOKEN_ENCRYPTION_KEY`) while keeping short-lived access tokens strictly in memory.
 
 ---
 
@@ -90,13 +90,23 @@ Create the 5 host directories (no `/config` directory needed):
 mkdir -p data staging photos dupes_review backups
 ```
 
-Configure `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `BASE_URL` in your `.env` (or container environment / Kubernetes secrets) and start the container:
+Generate a required `TOKEN_ENCRYPTION_KEY` (a base64-encoded 32-byte / 256-bit AES-256-GCM key used to encrypt Google OAuth refresh tokens at rest in `/data/sync.db` and database backups):
+
+```bash
+openssl rand -base64 32
+```
+
+*(Alternatively, with Python: `python3 -c "import base64, secrets; print(base64.b64encode(secrets.token_bytes(32)).decode())"`.)*
+
+Configure `TOKEN_ENCRYPTION_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `BASE_URL` in your `.env` (or container environment / Kubernetes secrets) and start the container:
 
 ```bash
 cp .env.example .env
-# Edit .env with GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, BASE_URL, TZ
+# Edit .env with TOKEN_ENCRYPTION_KEY, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, BASE_URL, TZ
 docker compose up -d
 ```
+
+> **Token encryption key management:** PhotoUnbox will refuse to start if `TOKEN_ENCRYPTION_KEY` is missing or invalid. Store this key securely alongside your other secrets (not inside `/backups`) so SQLite database backups stay protected at rest. If you ever rotate `TOKEN_ENCRYPTION_KEY` — or upgrade from an older unencrypted database — existing accounts will automatically show a **Needs Re-auth** badge; simply click **Reconnect** on each account to re-authorize and store a newly encrypted refresh token.
 
 > **Non-root container (`1000:1000`):** The image runs as UID/GID `1000:1000` by default. Ensure the mounted host directories are writable by that UID/GID, or set Docker's standard `user: "<uid>:<gid>"` override in `docker-compose.yml` if your host/NAS uses a different user (e.g. `99:100` on Unraid, `1026:100` on Synology, `568:568` on TrueNAS).
 
@@ -121,7 +131,7 @@ Multi-arch (`linux/amd64`, `linux/arm64`) images are published to `ghcr.io/joshs
 3. Sign in with Google (click **Advanced → Go to PhotoUnbox (unsafe)** on the personal-app screen) and approve Drive access.
 4. Repeat for your spouse's account (they can open the same page on their own device and click **Connect Google**).
 
-Refresh tokens are saved directly in `/data/sync.db` and automatically refreshed on every run. If a token is ever revoked, the account shows a **Needs Re-auth** chip with a 1-click reconnect button.
+Refresh tokens are encrypted at rest with `TOKEN_ENCRYPTION_KEY` in `/data/sync.db`, while short-lived access tokens are kept in memory only and refreshed automatically on every run. If a token is ever revoked (or `TOKEN_ENCRYPTION_KEY` is rotated), the account shows a **Needs Re-auth** chip with a 1-click reconnect button.
 
 ---
 
@@ -198,6 +208,7 @@ docker run --rm -v "$(pwd)/tests:/app/tests:ro" photounbox:test
 
 | Variable | Default | Description |
 |---|---|---|
+| `TOKEN_ENCRYPTION_KEY` | *(required)* | Required base64-encoded 32-byte (256-bit) AES-256-GCM key (44 chars) used to encrypt Google OAuth refresh tokens at rest in `/data/sync.db` and backups. Generate with `openssl rand -base64 32`. |
 | `GOOGLE_CLIENT_ID` | *(empty)* | Google Cloud OAuth 2.0 Web Application Client ID. |
 | `GOOGLE_CLIENT_SECRET` | *(empty)* | Google Cloud OAuth 2.0 Web Application Client Secret. |
 | `BASE_URL` | `http://localhost:8080` | Public HTTPS URL of PhotoUnbox (builds `<BASE_URL>/oauth/callback`). |
