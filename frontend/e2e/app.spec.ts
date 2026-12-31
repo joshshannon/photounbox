@@ -358,10 +358,32 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await page.goto('/runs')
     await expect(page).toHaveTitle('PhotoUnbox - Sync Runs History')
     await expect(page.getByTestId('runs-table')).toBeVisible()
+    await expect(page.getByTestId('runs-filters-card')).toBeVisible()
+    await expect(page.getByTestId('runs-status-filter')).toBeVisible()
+    await expect(page.getByTestId('runs-date-from')).toBeVisible()
+    await expect(page.getByTestId('runs-date-to')).toBeVisible()
     await expect(page.getByTestId('runs-table')).toContainText('2m 14s')
     await expect(page.getByTestId('runs-table')).toContainText('51 exact')
     await expect(page.getByTestId('runs-table')).toContainText('2 review · 1 upgraded')
     await expect(page.getByTestId('logs-terminal')).toHaveCount(0)
+
+    // Filter by status multiselect (completed_with_errors only) and verify count + clear filters
+    await page.getByTestId('runs-status-filter').click()
+    await page.getByRole('option', { name: 'completed_with_errors' }).click()
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('runs-count-chip')).toContainText('1 run')
+    await expect(page.getByTestId('runs-table')).toContainText('completed_with_errors')
+    await expect(page.getByTestId('runs-table')).not.toContainText('2m 14s')
+    await expect(page.getByTestId('runs-clear-filters-btn')).toBeVisible()
+
+    // Add a future date range so 0 runs match, then clear all filters
+    await page.getByTestId('runs-date-from').locator('input').fill('2099-01-01')
+    await expect(page.getByTestId('runs-table')).toContainText(
+      'No sync runs match the selected filters.',
+    )
+    await page.getByTestId('runs-clear-filters-btn').click()
+    await expect(page.getByTestId('runs-clear-filters-btn')).toHaveCount(0)
+    await expect(page.getByTestId('runs-table')).toContainText('2m 14s')
 
     await page.getByTestId('theme-switcher').click()
     await page.getByTestId('theme-option-dark').click()
@@ -469,9 +491,10 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     // Trigger a local-only dry-run and then delete the newly created run entry to verify end-to-end deletion
     await page.getByTestId('local-dry-run-btn').click()
     await expect(page.getByTestId('app-snackbar')).toContainText('Dry-run started')
-    // Wait for the dry-run to finish (no zips in staging -> completes immediately)
+    // Wait for the dry-run to finish (no zips in staging -> finishes as skipped immediately)
     await expect(page.getByTestId('run-state-chip')).toContainText('Idle', { timeout: 10000 })
     await page.getByRole('button', { name: 'Refresh' }).click()
+    await expect(page.getByTestId('runs-table')).toContainText('skipped')
     const newestDeleteBtn = page.locator('[data-testid^="delete-run-btn-"]').first()
     await expect(newestDeleteBtn).toBeEnabled()
     await newestDeleteBtn.click()

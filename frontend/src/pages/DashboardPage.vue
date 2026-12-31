@@ -278,29 +278,37 @@
               </v-list-item-title>
               <v-list-item-subtitle>
                 <span>{{ runDurationLabel(run) }}</span>
-                · Imported: <strong>{{ run.summary.new_imported ?? 0 }}</strong> · Exact:
-                {{
-                  (run.summary.exact_dupes_skipped_same_account ?? 0) +
-                  (run.summary.exact_dupes_skipped_cross_account ?? 0)
-                }}
-                · {{ formatVisualDupesSummary(run.summary) }}
+                <template v-if="run.status === 'up_to_date'">
+                  ·
+                  {{
+                    (run.summary.batches_skipped ?? 0) > 0
+                      ? `${run.summary.batches_skipped} ${run.summary.batches_skipped === 1 ? 'batch' : 'batches'} already processed`
+                      : 'All batches already processed'
+                  }}
+                </template>
+                <template v-else-if="run.status === 'skipped'">
+                  · No ready batches found
+                </template>
+                <template v-else>
+                  · Imported: <strong>{{ run.summary.new_imported ?? 0 }}</strong> · Exact:
+                  {{
+                    (run.summary.exact_dupes_skipped_same_account ?? 0) +
+                    (run.summary.exact_dupes_skipped_cross_account ?? 0)
+                  }}
+                  · {{ formatVisualDupesSummary(run.summary) }}
+                </template>
               </v-list-item-subtitle>
 
               <template #append>
                 <v-chip
                   size="small"
                   variant="tonal"
-                  :color="
-                    run.status === 'completed'
-                      ? 'success'
-                      : run.status === 'running'
-                        ? 'warning'
-                        : run.status === 'cancelled' || run.status === 'interrupted'
-                          ? 'secondary'
-                          : 'error'
-                  "
+                  :color="runStatusColor(run.status)"
                 >
                   {{ run.status }}
+                  <v-tooltip v-if="runStatusTooltip(run)" activator="parent" location="top">
+                    {{ runStatusTooltip(run) }}
+                  </v-tooltip>
                 </v-chip>
               </template>
             </v-list-item>
@@ -509,6 +517,8 @@ import {
   formatDateTime,
   formatDuration,
   formatVisualDupesSummary,
+  runStatusColor,
+  runStatusTooltip,
   type SyncRunItem,
   type VolumeDiskUsage,
 } from '../api/client'

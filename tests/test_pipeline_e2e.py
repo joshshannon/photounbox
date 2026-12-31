@@ -591,7 +591,10 @@ def test_keep_staging_zips_retains_local_and_drive_archives_and_skips_completed(
     # Repeat local-only run with same DB skips already-completed staged batch cleanly
     repeat_local = SyncPipeline(app_config).run(local_only=True)
     assert repeat_local.total_errors == 0
-    assert repeat_local.accounts == {}
+    assert repeat_local.total_batches_processed == 0
+    assert repeat_local.total_batches_skipped == 1
+    assert repeat_local.accounts["local_acc"].batches_processed == 0
+    assert repeat_local.accounts["local_acc"].batches_skipped == 1
     assert local_zip.exists()
 
     # Wipe /photos and /data/sync.db -> retained local zip is immediately re-processed without re-copying

@@ -584,6 +584,167 @@ def test_web_ui_manual_sync_trigger_and_run_history(app_config: AppConfig, tmp_p
     assert runs[0]["summary"]["new_imported"] == 1
 
 
+def test_sync_run_records_skipped_and_up_to_date_statuses_for_drive_and_local(
+    app_config: AppConfig,
+) -> None:
+    """Verify sync_runs distinguishes 'skipped' (no batches present) from 'up_to_date' (all batches already processed)."""
+    from photounbox.drive_fetcher import ExportBatch, GoogleDriveFetcher, RemoteZipFile
+
+    app_config.data_dir.mkdir(parents=True, exist_ok=True)
+    with DedupeDB(app_config.db_path) as db:
+        db.upsert_account(
+            name="alice",
+            email="alice@example.com",
+            drive_folder="Takeout",
+            access_token="tok",
+            refresh_token="ref",
+            enabled=True,
+        )
+
+    remote_batches: list[ExportBatch] = []
+
+    class _FakeDriveFetcher(GoogleDriveFetcher):
+        def list_batches(self, account, *, db=None):  # type: ignore[override]
+            return list(remote_batches)
+
+    coordinator = SyncCoordinator(
+        app_config,
+        drive_fetcher_factory=lambda cfg: _FakeDriveFetcher(cfg),
+    )
+
+    # 1. No batches present on Drive or in local staging -> status='skipped'
+    coordinator.run_blocking(trigger="cron", dry_run=False, local_only=False)
+    with DedupeDB(app_config.db_path) as db:
+        latest = db.list_recent_runs(limit=1)[0]
+    assert latest.status == "skipped"
+    assert latest.summary["batches_processed"] == 0
+    assert latest.summary["batches_skipped"] == 0
+
+    # 2. Drive has batches, all already marked completed in DB -> status='up_to_date'
+    with DedupeDB(app_config.db_path) as db:
+        db.record_batch("alice", "takeout-20261201T030000Z", "completed", {"new_imported": 5})
+        db.record_batch("alice", "takeout-20261215T030000Z", "completed", {"new_imported": 3})
+
+    remote_batches.extend(
+        [
+            ExportBatch(
+                account="alice",
+                batch_id="takeout-20261201T030000Z",
+                source="drive",
+                remote_files=[
+                    RemoteZipFile(
+                        file_id="f1",
+                        name="takeout-20261201T030000Z-001.zip",
+                        size=1024,
+                        mod_time=None,
+                        part_num=1,
+                    )
+                ],
+            ),
+            ExportBatch(
+                account="alice",
+                batch_id="takeout-20261215T030000Z",
+                source="drive",
+                remote_files=[
+                    RemoteZipFile(
+                        file_id="f2",
+                        name="takeout-20261215T030000Z-001.zip",
+                        size=2048,
+                        mod_time=None,
+                        part_num=1,
+                    )
+                ],
+            ),
+        ]
+    )
+
+    coordinator.run_blocking(trigger="cron", dry_run=False, local_only=False)
+    with DedupeDB(app_config.db_path) as db:
+        latest = db.list_recent_runs(limit=1)[0]
+    assert latest.status == "up_to_date"
+    assert latest.summary["batches_processed"] == 0
+    assert latest.summary["batches_skipped"] == 2
+
+
+def test_api_runs_supports_status_multiselect_and_date_range_filters(
+    app_config: AppConfig,
+) -> None:
+    """Verify GET /api/runs filters cleanly by repeated/CSV statuses and started_after/started_before."""
+    app_config.data_dir.mkdir(parents=True, exist_ok=True)
+    with DedupeDB(app_config.db_path) as db:
+        r_old_completed = db.start_sync_run(trigger="cron", dry_run=False)
+        db.finish_sync_run(r_old_completed, status="completed", summary={"batches_processed": 1})
+        r_mid_up_to_date = db.start_sync_run(trigger="cron", dry_run=False)
+        db.finish_sync_run(
+            r_mid_up_to_date, status="up_to_date", summary={"batches_processed": 0, "batches_skipped": 1}
+        )
+        r_mid_skipped = db.start_sync_run(trigger="cron", dry_run=False)
+        db.finish_sync_run(
+            r_mid_skipped, status="skipped", summary={"batches_processed": 0, "batches_skipped": 0}
+        )
+        r_recent_failed = db.start_sync_run(trigger="manual", dry_run=False)
+        db.finish_sync_run(
+            r_recent_failed, status="failed", summary={"errors": 1}, error_message="boom"
+        )
+        db._conn.execute(
+            "UPDATE sync_runs SET started_at = ? WHERE id = ?",
+            ("2026-06-01T10:00:00+00:00", r_old_completed),
+        )
+        db._conn.execute(
+            "UPDATE sync_runs SET started_at = ? WHERE id = ?",
+            ("2026-06-10T12:00:00+00:00", r_mid_up_to_date),
+        )
+        db._conn.execute(
+            "UPDATE sync_runs SET started_at = ? WHERE id = ?",
+            ("2026-06-15T18:30:00+00:00", r_mid_skipped),
+        )
+        db._conn.execute(
+            "UPDATE sync_runs SET started_at = ? WHERE id = ?",
+            ("2026-06-20T08:00:00+00:00", r_recent_failed),
+        )
+        db._conn.commit()
+
+    app = create_web_app(app_config, SyncCoordinator(app_config))
+    client = TestClient(app)
+
+    # Unfiltered returns all 4 runs + total
+    all_resp = client.get("/api/runs").json()
+    assert all_resp["total"] == 4
+    assert [r["id"] for r in all_resp["runs"]] == [
+        r_recent_failed,
+        r_mid_skipped,
+        r_mid_up_to_date,
+        r_old_completed,
+    ]
+
+    # Repeated status query params (multiselect)
+    multi_resp = client.get("/api/runs?status=completed&status=failed").json()
+    assert multi_resp["total"] == 2
+    assert [r["status"] for r in multi_resp["runs"]] == ["failed", "completed"]
+
+    # Comma-separated neutral statuses
+    neutral_resp = client.get("/api/runs?status=up_to_date,skipped").json()
+    assert neutral_resp["total"] == 2
+    assert [r["status"] for r in neutral_resp["runs"]] == ["skipped", "up_to_date"]
+
+    # Date-only YYYY-MM-DD range (inclusive)
+    date_resp = client.get("/api/runs?started_after=2026-06-10&started_before=2026-06-15").json()
+    assert date_resp["total"] == 2
+    assert [r["id"] for r in date_resp["runs"]] == [r_mid_skipped, r_mid_up_to_date]
+
+    # Combined status + ISO timestamp range + limit with accurate total
+    combined_resp = client.get(
+        "/api/runs?status=up_to_date&status=skipped&started_after=2026-06-05T00:00:00Z&limit=1"
+    ).json()
+    assert combined_resp["total"] == 2
+    assert len(combined_resp["runs"]) == 1
+    assert combined_resp["runs"][0]["id"] == r_mid_skipped
+
+    # Invalid date bound returns HTTP 400
+    bad_resp = client.get("/api/runs?started_after=not-a-date")
+    assert bad_resp.status_code == 400
+
+
 def test_web_ui_reconciles_stale_running_runs_and_supports_cancel(app_config: AppConfig) -> None:
     """Verify startup reconciles orphaned 'running' runs and /api/runs/{id}/cancel + /api/sync/cancel work."""
     # Seed an orphaned 'running' row simulating a container restart mid-run

@@ -56,12 +56,123 @@
       :active-run="status.active_run"
     />
 
+    <!-- Filter Bar -->
+    <v-card class="md3-card pa-3 pa-sm-4 mb-4" data-testid="runs-filters-card">
+      <v-row dense align="center">
+        <v-col cols="12" :md="hasActiveFilters ? 5 : 6">
+          <v-select
+            v-model="selectedStatuses"
+            :items="RUN_STATUS_OPTIONS"
+            item-title="title"
+            item-value="value"
+            label="Statuses"
+            placeholder="All statuses"
+            multiple
+            chips
+            closable-chips
+            clearable
+            density="compact"
+            variant="outlined"
+            hide-details
+            prepend-inner-icon="mdi-filter-variant"
+            data-testid="runs-status-filter"
+          >
+            <template #chip="{ props, item }">
+              <v-chip
+                v-bind="props"
+                size="x-small"
+                variant="tonal"
+                :color="runStatusColor(String(item.value))"
+              >
+                {{ item.title }}
+              </v-chip>
+            </template>
+            <template #item="{ props, item }">
+              <v-list-item v-bind="props" :title="undefined">
+                <template #title>
+                  <v-chip
+                    size="x-small"
+                    variant="tonal"
+                    :color="runStatusColor(String(item.value))"
+                  >
+                    {{ item.title }}
+                  </v-chip>
+                </template>
+              </v-list-item>
+            </template>
+          </v-select>
+        </v-col>
+
+        <v-col cols="12" sm="6" md="3">
+          <v-text-field
+            v-model="dateFrom"
+            type="date"
+            label="From"
+            density="compact"
+            variant="outlined"
+            hide-details
+            clearable
+            :max="dateTo || undefined"
+            data-testid="runs-date-from"
+          />
+        </v-col>
+
+        <v-col cols="12" sm="6" :md="hasActiveFilters ? 4 : 3">
+          <div class="d-flex align-center ga-2">
+            <v-text-field
+              v-model="dateTo"
+              type="date"
+              label="To"
+              density="compact"
+              variant="outlined"
+              hide-details
+              clearable
+              :min="dateFrom || undefined"
+              class="flex-grow-1"
+              data-testid="runs-date-to"
+            />
+            <v-btn
+              v-if="hasActiveFilters"
+              variant="text"
+              size="small"
+              prepend-icon="mdi-filter-remove-outline"
+              class="flex-shrink-0"
+              data-testid="runs-clear-filters-btn"
+              @click="clearFilters"
+            >
+              Clear
+            </v-btn>
+          </div>
+        </v-col>
+      </v-row>
+    </v-card>
+
     <!-- Run History -->
     <v-card class="md3-card mb-6">
       <v-card-item class="py-4 px-5">
-        <v-card-title class="text-subtitle-1 font-weight-bold">Recent Runs</v-card-title>
+        <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center flex-wrap ga-2">
+          <span>Recent Runs</span>
+          <v-chip
+            v-if="hasActiveFilters || pageRunsTotal > 0"
+            size="x-small"
+            variant="tonal"
+            data-testid="runs-count-chip"
+          >
+            {{
+              pageRunsTotal > displayedRuns.length
+                ? `${displayedRuns.length} of ${pageRunsTotal}`
+                : `${pageRunsTotal} ${pageRunsTotal === 1 ? 'run' : 'runs'}`
+            }}
+          </v-chip>
+        </v-card-title>
         <template #append>
-          <v-btn variant="text" size="small" prepend-icon="mdi-refresh" @click="loadRuns">
+          <v-btn
+            variant="text"
+            size="small"
+            prepend-icon="mdi-refresh"
+            :loading="pageRunsLoading"
+            @click="refreshRuns"
+          >
             Refresh
           </v-btn>
         </template>
@@ -70,10 +181,15 @@
 
       <v-data-table
         :headers="headers"
-        :items="runs"
+        :items="displayedRuns"
+        :loading="pageRunsLoading && displayedRuns.length === 0"
         item-key="id"
         :items-per-page="10"
-        no-data-text="No sync runs recorded yet."
+        :no-data-text="
+          hasActiveFilters
+            ? 'No sync runs match the selected filters.'
+            : 'No sync runs recorded yet.'
+        "
         data-testid="runs-table"
       >
         <template #item.started_at="{ item }">
@@ -96,19 +212,11 @@
               <v-chip
                 size="small"
                 variant="tonal"
-                :color="
-                  item.status === 'completed'
-                    ? 'success'
-                    : item.status === 'running'
-                      ? 'warning'
-                      : item.status === 'cancelled' || item.status === 'interrupted'
-                        ? 'secondary'
-                        : 'error'
-                "
+                :color="runStatusColor(item.status)"
               >
                 {{ item.status }}
-                <v-tooltip v-if="item.error_message" activator="parent" location="top">
-                  {{ item.error_message }}
+                <v-tooltip v-if="runStatusTooltip(item)" activator="parent" location="top">
+                  {{ runStatusTooltip(item) }}
                 </v-tooltip>
               </v-chip>
               <v-btn
@@ -271,15 +379,7 @@
           v-if="selectedRun"
           size="x-small"
           variant="tonal"
-          :color="
-            selectedRun.status === 'completed'
-              ? 'success'
-              : selectedRun.status === 'running'
-                ? 'warning'
-                : selectedRun.status === 'cancelled' || selectedRun.status === 'interrupted'
-                  ? 'secondary'
-                  : 'error'
-          "
+          :color="runStatusColor(selectedRun.status)"
         >
           {{ selectedRun.status }}
         </v-chip>
@@ -409,7 +509,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useDisplay } from 'vuetify'
 import ActiveRunProgressCard from '../components/ActiveRunProgressCard.vue'
 import AppDialog from '../components/AppDialog.vue'
@@ -419,6 +519,9 @@ import {
   formatDateTime,
   formatDuration,
   formatVisualDupesSummary,
+  RUN_STATUS_OPTIONS,
+  runStatusColor,
+  runStatusTooltip,
   type RunLogsResponse,
   type SyncRunItem,
 } from '../api/client'
@@ -429,6 +532,100 @@ const { xs } = useDisplay()
 const { status, runs, loadRuns, triggerSync, cancelSync } = useAppState()
 const { notify } = useNotifications()
 const SCROLL_BOTTOM_THRESHOLD_PX = 40
+const RUNS_PAGE_LIMIT = 200
+
+const selectedStatuses = ref<string[]>([])
+const dateFrom = ref<string | null>(null)
+const dateTo = ref<string | null>(null)
+const pageRuns = ref<SyncRunItem[]>([])
+const pageRunsTotal = ref(0)
+const pageRunsLoading = ref(false)
+let runsRequestSeq = 0
+
+const hasActiveFilters = computed(
+  () =>
+    selectedStatuses.value.length > 0 ||
+    Boolean((dateFrom.value || '').trim()) ||
+    Boolean((dateTo.value || '').trim()),
+)
+
+function localDateStartIso(dateStr: string | null | undefined): string | null {
+  const cleaned = (dateStr || '').trim()
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(cleaned)
+  if (!m) return null
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0, 0, 0).toISOString()
+}
+
+function localDateEndIso(dateStr: string | null | undefined): string | null {
+  const cleaned = (dateStr || '').trim()
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(cleaned)
+  if (!m) return null
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 23, 59, 59, 999).toISOString()
+}
+
+async function loadFilteredRuns(): Promise<void> {
+  const seq = ++runsRequestSeq
+  pageRunsLoading.value = true
+  try {
+    const res = await api.getRuns({
+      limit: RUNS_PAGE_LIMIT,
+      statuses: selectedStatuses.value,
+      started_after: localDateStartIso(dateFrom.value),
+      started_before: localDateEndIso(dateTo.value),
+    })
+    if (seq !== runsRequestSeq) return
+    pageRuns.value = res.runs
+    pageRunsTotal.value = res.total ?? res.runs.length
+  } catch (err) {
+    if (seq !== runsRequestSeq) return
+    notify(err instanceof Error ? err.message : 'Failed to load sync runs', 'error')
+  } finally {
+    if (seq === runsRequestSeq) {
+      pageRunsLoading.value = false
+    }
+  }
+}
+
+async function refreshRuns(): Promise<void> {
+  await Promise.all([loadRuns(), loadFilteredRuns()])
+}
+
+function clearFilters(): void {
+  selectedStatuses.value = []
+  dateFrom.value = null
+  dateTo.value = null
+}
+
+const displayedRuns = computed<SyncRunItem[]>(() => {
+  const active = status.value?.active_run
+  const source = pageRuns.value.length > 0 || hasActiveFilters.value ? pageRuns.value : runs.value
+  if (!active || active.run_id == null) return source
+  return source.map((r) => {
+    if (r.id === active.run_id && r.status === 'running') {
+      return {
+        ...r,
+        progress: active.progress ?? r.progress,
+        summary: active.summary ?? r.summary,
+      }
+    }
+    return r
+  })
+})
+
+watch([selectedStatuses, dateFrom, dateTo], () => {
+  loadFilteredRuns()
+})
+
+watch(
+  () => runs.value.map((r) => `${r.id}:${r.status}`).join(','),
+  () => {
+    loadFilteredRuns()
+  },
+)
+
+onMounted(() => {
+  loadFilteredRuns()
+})
 
 const runLogsEl = ref<HTMLElement | null>(null)
 const runLogsAutoFollow = ref(true)
@@ -464,7 +661,7 @@ const runLogLevel = ref<'all' | 'warn' | 'error'>('all')
 let runLogPollTimer: number | null = null
 
 const hasRunningItem = computed(
-  () => Boolean(status.value?.running) || runs.value.some((r) => r.status === 'running'),
+  () => Boolean(status.value?.running) || displayedRuns.value.some((r) => r.status === 'running'),
 )
 
 watch(
@@ -589,7 +786,7 @@ async function confirmDeleteRun(): Promise<void> {
       selectedRun.value = null
     }
     notify(`Deleted sync run #${target.id}`, 'success')
-    await loadRuns()
+    await refreshRuns()
   } catch (err) {
     notify(err instanceof Error ? err.message : 'Failed to delete sync run', 'error')
   } finally {

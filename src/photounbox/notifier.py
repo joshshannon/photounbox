@@ -61,12 +61,13 @@ def should_notify_sync_finished(
     - Manual and CLI runs always notify.
     - Scheduled / cron runs notify whenever at least 1 batch was processed,
       any error occurred, or the run did not complete cleanly (failed / cancelled /
-      completed_with_errors). Silent no-op cron runs (0 batches, 0 errors) are skipped.
+      completed_with_errors). Silent no-op cron runs (skipped / up_to_date, or
+      0 batches with 0 errors) are suppressed.
     """
     normalized_trigger = (trigger or "").strip().lower()
     if normalized_trigger in {"manual", "cli"}:
         return True
-    if status != "completed":
+    if status not in {"completed", "skipped", "up_to_date"}:
         return True
     if int(summary.get("batches_processed", 0) or 0) > 0:
         return True
@@ -262,6 +263,14 @@ class NtfyNotifier:
             title = f"PhotoUnbox: {dry_prefix}Sync Cancelled"
             priority = "low"
             tags = ["octagonal_sign"]
+        elif status == "up_to_date":
+            title = f"PhotoUnbox: {dry_prefix}Sync Up to Date"
+            priority = "low"
+            tags = ["white_check_mark"]
+        elif status == "skipped":
+            title = f"PhotoUnbox: {dry_prefix}Sync Skipped"
+            priority = "low"
+            tags = ["fast_forward"]
         elif dry_run:
             title = "PhotoUnbox: [DRY-RUN] Sync Complete"
             priority = "low"
@@ -272,6 +281,7 @@ class NtfyNotifier:
             tags = ["white_check_mark"]
 
         batches = int(summary.get("batches_processed", 0) or 0)
+        batches_skipped = int(summary.get("batches_skipped", 0) or 0)
         imported = int(summary.get("new_imported", 0) or 0)
         restored = int(summary.get("restored_missing", 0) or 0)
         exact_dupes = int(summary.get("exact_dupes_skipped_same_account", 0) or 0) + int(
@@ -290,7 +300,15 @@ class NtfyNotifier:
             header_parts.append(f"Duration: {_format_duration_human(duration_seconds)}")
 
         lines: list[str] = [" | ".join(header_parts)]
-        if batches == 0 and status == "completed" and errors == 0:
+        if status == "up_to_date" and batches == 0 and errors == 0:
+            batch_word = "batch" if batches_skipped == 1 else "batches"
+            if batches_skipped > 0:
+                lines.append(
+                    f"Already up to date — {batches_skipped:,} Takeout {batch_word} already processed."
+                )
+            else:
+                lines.append("Already up to date — all Takeout batches have been processed.")
+        elif status in {"skipped", "completed"} and batches == 0 and errors == 0:
             lines.append("No new Takeout batches found to process.")
         else:
             lines.append(f"Batches: {batches:,} | Imported: {imported:,}")

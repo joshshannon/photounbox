@@ -1060,12 +1060,73 @@ def create_web_app(
             raise HTTPException(status_code=404, detail="Running sync run not found")
         return result
 
+    def _normalize_run_date_bound(
+        raw: Optional[str],
+        *,
+        param_name: str,
+        end_of_day: bool = False,
+    ) -> Optional[str]:
+        if raw is None:
+            return None
+        cleaned = raw.strip()
+        if not cleaned:
+            return None
+        # Support date-only YYYY-MM-DD as well as full ISO-8601 timestamps
+        if len(cleaned) == 10 and cleaned[4] == "-" and cleaned[7] == "-":
+            try:
+                base = datetime.strptime(cleaned, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=400, detail=f"Invalid {param_name} date: {raw!r}"
+                ) from exc
+            if end_of_day:
+                base = base.replace(hour=23, minute=59, second=59, microsecond=999999)
+            return base.isoformat()
+        iso_candidate = cleaned[:-1] + "+00:00" if cleaned.endswith("Z") else cleaned
+        try:
+            dt = datetime.fromisoformat(iso_candidate)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400, detail=f"Invalid {param_name} timestamp: {raw!r}"
+            ) from exc
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).isoformat()
+
     @app.get("/api/runs")
-    def list_runs(limit: int = Query(default=25, ge=1, le=100)) -> dict[str, Any]:
+    def list_runs(
+        limit: int = Query(default=25, ge=1, le=500),
+        status: Optional[list[str]] = Query(default=None),
+        started_after: Optional[str] = Query(default=None),
+        started_before: Optional[str] = Query(default=None),
+    ) -> dict[str, Any]:
+        normalized_statuses: list[str] = []
+        if status:
+            for entry in status:
+                for token in entry.split(","):
+                    cleaned = token.strip()
+                    if cleaned and cleaned not in normalized_statuses:
+                        normalized_statuses.append(cleaned)
+        after_iso = _normalize_run_date_bound(
+            started_after, param_name="started_after", end_of_day=False
+        )
+        before_iso = _normalize_run_date_bound(
+            started_before, param_name="started_before", end_of_day=True
+        )
         active = coordinator.active_run
         with DedupeDB(config.db_path) as db:
+            total = db.count_runs(
+                statuses=normalized_statuses or None,
+                started_after=after_iso,
+                started_before=before_iso,
+            )
             runs = []
-            for r in db.list_recent_runs(limit=limit):
+            for r in db.list_recent_runs(
+                limit=limit,
+                statuses=normalized_statuses or None,
+                started_after=after_iso,
+                started_before=before_iso,
+            ):
                 item = r.to_dict()
                 if active is not None and active.run_id == r.id and item.get("status") == "running":
                     item["summary"] = active.progress.snapshot_summary()
@@ -1081,7 +1142,7 @@ def create_web_app(
                     item["has_log"] = False
                     item["log_size_bytes"] = None
                 runs.append(item)
-        return {"runs": runs}
+        return {"runs": runs, "total": total}
 
     @app.get("/api/runs/{run_id}/logs", response_model=None)
     def get_run_logs(

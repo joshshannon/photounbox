@@ -213,6 +213,7 @@ class SyncPipeline:
                                     batch.account,
                                     batch.batch_id,
                                 )
+                                acc_summary.batches_skipped += 1
                                 continue
                             logger.info(
                                 "Force-resyncing already-completed Drive batch (%s, %s)",
@@ -288,6 +289,7 @@ class SyncPipeline:
             )
             if batch_filter:
                 local_batches = [b for b in local_batches if b.batch_id == batch_filter]
+            local_accounts_touched: set[str] = set()
             if self.config.keep_staging_zips and db is not None and not force_resync:
                 pending_local_batches: list[ExportBatch] = []
                 for batch in local_batches:
@@ -297,6 +299,9 @@ class SyncPipeline:
                             batch.account,
                             batch.batch_id,
                         )
+                        acc_summary = summary.get_or_create_account(batch.account)
+                        acc_summary.batches_skipped += 1
+                        local_accounts_touched.add(batch.account)
                         continue
                     pending_local_batches.append(batch)
                 local_batches = pending_local_batches
@@ -328,7 +333,6 @@ class SyncPipeline:
                 )
                 notified_scheduled_start = True
 
-            local_accounts_touched: set[str] = set()
             for batch_idx, batch in enumerate(local_batches, 1):
                 self._check_cancelled()
                 acc_summary = summary.get_or_create_account(batch.account)

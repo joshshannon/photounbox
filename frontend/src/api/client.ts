@@ -275,6 +275,7 @@ export interface AccountDriveStatus {
 export interface RunSummaryMetrics {
   accounts_count?: number
   batches_processed?: number
+  batches_skipped?: number
   total_files?: number
   new_imported?: number
   restored_missing?: number
@@ -306,6 +307,34 @@ export interface SyncRunItem {
   log_size_bytes?: number | null
   progress?: ActiveRunProgress | null
 }
+
+export interface GetRunsOptions {
+  limit?: number
+  statuses?: string[]
+  started_after?: string | null
+  started_before?: string | null
+}
+
+export interface RunsListResponse {
+  runs: SyncRunItem[]
+  total?: number
+}
+
+export interface RunStatusOption {
+  title: string
+  value: string
+}
+
+export const RUN_STATUS_OPTIONS: RunStatusOption[] = [
+  { title: 'completed', value: 'completed' },
+  { title: 'up_to_date', value: 'up_to_date' },
+  { title: 'skipped', value: 'skipped' },
+  { title: 'running', value: 'running' },
+  { title: 'completed_with_errors', value: 'completed_with_errors' },
+  { title: 'failed', value: 'failed' },
+  { title: 'cancelled', value: 'cancelled' },
+  { title: 'interrupted', value: 'interrupted' },
+]
 
 export interface RunLogsResponse {
   run_id: number
@@ -686,8 +715,25 @@ export const api = {
     )
   },
 
-  getRuns(limit = 30): Promise<{ runs: SyncRunItem[] }> {
-    return request<{ runs: SyncRunItem[] }>(`/api/runs?limit=${limit}`)
+  getRuns(
+    limitOrOptions: number | GetRunsOptions = 30,
+  ): Promise<RunsListResponse> {
+    const opts: GetRunsOptions =
+      typeof limitOrOptions === 'number' ? { limit: limitOrOptions } : limitOrOptions
+    const params = new URLSearchParams()
+    params.set('limit', String(opts.limit ?? 30))
+    if (opts.statuses && opts.statuses.length > 0) {
+      for (const st of opts.statuses) {
+        params.append('status', st)
+      }
+    }
+    if (opts.started_after) {
+      params.set('started_after', opts.started_after)
+    }
+    if (opts.started_before) {
+      params.set('started_before', opts.started_before)
+    }
+    return request<RunsListResponse>(`/api/runs?${params.toString()}`)
   },
 
   getRunLogs(runId: number): Promise<RunLogsResponse> {
@@ -907,4 +953,29 @@ export function formatVisualDupesSummary(
   if (upgraded > 0) parts.push(`${upgraded} upgraded`)
   if (totalEdits > 0) parts.push(`${totalEdits} edit${totalEdits === 1 ? '' : 's'}`)
   return parts.join(' · ')
+}
+
+export function runStatusColor(status: string): string | undefined {
+  if (status === 'completed') return 'success'
+  if (status === 'running') return 'warning'
+  if (status === 'up_to_date' || status === 'skipped') return undefined
+  if (status === 'cancelled' || status === 'interrupted') return 'secondary'
+  return 'error'
+}
+
+export function runStatusTooltip(
+  run: Pick<SyncRunItem, 'status' | 'error_message' | 'summary'>,
+): string | null {
+  if (run.error_message) return run.error_message
+  if (run.status === 'up_to_date') {
+    const skipped = run.summary?.batches_skipped ?? 0
+    if (skipped > 0) {
+      return `All ${skipped} discovered ${skipped === 1 ? 'batch was' : 'batches were'} already processed`
+    }
+    return 'All discovered Takeout batches were already processed'
+  }
+  if (run.status === 'skipped') {
+    return 'No ready Takeout batches were found to process'
+  }
+  return null
 }

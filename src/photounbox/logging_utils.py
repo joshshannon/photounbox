@@ -215,6 +215,7 @@ class AccountSummary:
 
     account: str
     batches_processed: int = 0
+    batches_skipped: int = 0
     total_files: int = 0
     new_imported: int = 0
     restored_missing: int = 0
@@ -261,6 +262,7 @@ class AccountSummary:
         data: dict[str, Any] = {
             "account": self.account,
             "batches_processed": self.batches_processed,
+            "batches_skipped": self.batches_skipped,
             "total_files": self.total_files,
             "new_imported": self.new_imported,
             "restored_missing": self.restored_missing,
@@ -302,6 +304,14 @@ class RunSummary:
     def total_errors(self) -> int:
         return sum(acc.errors for acc in self.accounts.values())
 
+    @property
+    def total_batches_processed(self) -> int:
+        return sum(acc.batches_processed for acc in self.accounts.values())
+
+    @property
+    def total_batches_skipped(self) -> int:
+        return sum(acc.batches_skipped for acc in self.accounts.values())
+
     def collect_failure_details(self) -> list[str]:
         details: list[str] = []
         for acc in self.accounts.values():
@@ -318,7 +328,8 @@ class RunSummary:
     def to_dict(self) -> dict[str, Any]:
         return {
             "accounts_count": len(self.accounts),
-            "batches_processed": sum(a.batches_processed for a in self.accounts.values()),
+            "batches_processed": self.total_batches_processed,
+            "batches_skipped": self.total_batches_skipped,
             "total_files": sum(a.total_files for a in self.accounts.values()),
             "new_imported": sum(a.new_imported for a in self.accounts.values()),
             "restored_missing": sum(a.restored_missing for a in self.accounts.values()),

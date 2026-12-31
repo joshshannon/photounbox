@@ -1868,12 +1868,66 @@ class DedupeDB:
         self._conn.commit()
         return cur.rowcount > 0
 
-    def list_recent_runs(self, limit: int = 25) -> list[SyncRunRecord]:
+    @staticmethod
+    def _build_runs_where(
+        *,
+        statuses: Optional[list[str]] = None,
+        started_after: Optional[str] = None,
+        started_before: Optional[str] = None,
+    ) -> tuple[str, list[Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if statuses:
+            cleaned = [s.strip() for s in statuses if s and s.strip()]
+            if cleaned:
+                placeholders = ",".join("?" for _ in cleaned)
+                clauses.append(f"status IN ({placeholders})")
+                params.extend(cleaned)
+        if started_after:
+            clauses.append("julianday(started_at) >= julianday(?)")
+            params.append(started_after)
+        if started_before:
+            clauses.append("julianday(started_at) <= julianday(?)")
+            params.append(started_before)
+        where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        return where_sql, params
+
+    def list_recent_runs(
+        self,
+        limit: int = 25,
+        *,
+        statuses: Optional[list[str]] = None,
+        started_after: Optional[str] = None,
+        started_before: Optional[str] = None,
+    ) -> list[SyncRunRecord]:
+        where_sql, params = self._build_runs_where(
+            statuses=statuses,
+            started_after=started_after,
+            started_before=started_before,
+        )
         cur = self._conn.execute(
-            "SELECT * FROM sync_runs ORDER BY id DESC LIMIT ?",
-            (limit,),
+            f"SELECT * FROM sync_runs{where_sql} ORDER BY id DESC LIMIT ?",
+            (*params, limit),
         )
         return [_row_to_sync_run(r) for r in cur.fetchall()]
+
+    def count_runs(
+        self,
+        *,
+        statuses: Optional[list[str]] = None,
+        started_after: Optional[str] = None,
+        started_before: Optional[str] = None,
+    ) -> int:
+        where_sql, params = self._build_runs_where(
+            statuses=statuses,
+            started_after=started_after,
+            started_before=started_before,
+        )
+        cur = self._conn.execute(
+            f"SELECT COUNT(*) FROM sync_runs{where_sql}",
+            params,
+        )
+        return int(cur.fetchone()[0])
 
     def get_sync_run_by_id(self, run_id: int) -> Optional[SyncRunRecord]:
         cur = self._conn.execute(

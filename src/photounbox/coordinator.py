@@ -257,7 +257,14 @@ class SyncCoordinator:
                 force_resync=force_resync,
                 batch_filter=batch_filter,
             )
-            final_status = "completed" if summary.total_errors == 0 else "completed_with_errors"
+            if summary.total_errors > 0:
+                final_status = "completed_with_errors"
+            elif summary.total_batches_processed > 0:
+                final_status = "completed"
+            elif summary.total_batches_skipped > 0:
+                final_status = "up_to_date"
+            else:
+                final_status = "skipped"
             summary_dict = summary.to_dict()
             if run_id is not None:
                 with DedupeDB(self.config.db_path) as db:

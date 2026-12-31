@@ -60,16 +60,24 @@ def test_ntfy_url_config_validation_and_public_section() -> None:
 
 
 def test_should_notify_sync_finished_rules() -> None:
-    empty_summary = {"batches_processed": 0, "errors": 0}
-    worked_summary = {"batches_processed": 1, "errors": 0}
-    errored_summary = {"batches_processed": 0, "errors": 1}
+    empty_summary = {"batches_processed": 0, "batches_skipped": 0, "errors": 0}
+    up_to_date_summary = {"batches_processed": 0, "batches_skipped": 2, "errors": 0}
+    worked_summary = {"batches_processed": 1, "batches_skipped": 0, "errors": 0}
+    errored_summary = {"batches_processed": 0, "batches_skipped": 0, "errors": 1}
 
     # Manual & CLI always notify even if 0 batches
     assert should_notify_sync_finished(trigger="manual", status="completed", summary=empty_summary)
-    assert should_notify_sync_finished(trigger="cli", status="completed", summary=empty_summary)
+    assert should_notify_sync_finished(trigger="manual", status="skipped", summary=empty_summary)
+    assert should_notify_sync_finished(trigger="manual", status="up_to_date", summary=up_to_date_summary)
+    assert should_notify_sync_finished(trigger="cli", status="skipped", summary=empty_summary)
+    assert should_notify_sync_finished(trigger="cli", status="up_to_date", summary=up_to_date_summary)
 
-    # Cron skips silent no-op runs
+    # Cron skips silent no-op runs (skipped, up_to_date, and legacy 0-batch completed)
     assert not should_notify_sync_finished(trigger="cron", status="completed", summary=empty_summary)
+    assert not should_notify_sync_finished(trigger="cron", status="skipped", summary=empty_summary)
+    assert not should_notify_sync_finished(
+        trigger="cron", status="up_to_date", summary=up_to_date_summary
+    )
 
     # Cron notifies when batches processed, errors occurred, or non-completed status
     assert should_notify_sync_finished(trigger="cron", status="completed", summary=worked_summary)
@@ -146,18 +154,20 @@ def test_coordinator_cron_vs_manual_and_start_notifications(
     notifier.send = _record_send  # type: ignore[method-assign]
     coordinator = SyncCoordinator(app_config, notifier=notifier)
 
-    # 1. Scheduled cron run with 0 batches -> completely silent
+    # 1. Scheduled cron run with 0 batches -> completely silent, status='skipped'
     coordinator.run_blocking(trigger="cron", dry_run=False, local_only=True)
     assert sent == []
 
-    # 2. Manual run with 0 batches -> notifies on finish (no start alert)
+    # 2. Manual run with 0 batches -> notifies on finish as Skipped (no start alert)
     coordinator.run_blocking(trigger="manual", dry_run=False, local_only=True)
     assert len(sent) == 1
-    assert sent[0]["title"] == "PhotoUnbox: Sync Complete"
+    assert sent[0]["title"] == "PhotoUnbox: Sync Skipped"
+    assert sent[0]["priority"] == "low"
     assert "No new Takeout batches found" in sent[0]["message"]
     sent.clear()
 
     # 3. Scheduled cron run WITH a new batch -> sends Sync Started (low) + Sync Complete (default)
+    app_config.keep_staging_zips = True
     ts = int(datetime(2024, 7, 4, 15, 0, 0, tzinfo=timezone.utc).timestamp())
     img_bytes = save_image(tmp_path / "fireworks.jpg", width=640, height=480, seed=51).read_bytes()
     write_zip(
@@ -177,9 +187,23 @@ def test_coordinator_cron_vs_manual_and_start_notifications(
     assert "Imported: 1" in sent[1]["message"]
     sent.clear()
 
-    # 4. Subsequent cron run (already processed) -> silent again!
+    # 4. Subsequent cron run (retained batch already processed -> up_to_date) -> silent again!
     coordinator.run_blocking(trigger="cron", dry_run=False, local_only=True)
     assert sent == []
+
+    # 5. Manual run when all retained batches are already processed -> notifies Sync Up to Date
+    coordinator.run_blocking(trigger="manual", dry_run=False, local_only=True)
+    assert len(sent) == 1
+    assert sent[0]["title"] == "PhotoUnbox: Sync Up to Date"
+    assert sent[0]["priority"] == "low"
+    assert "1 Takeout batch already processed" in sent[0]["message"]
+    sent.clear()
+
+    with DedupeDB(app_config.db_path) as db:
+        runs = db.list_recent_runs(limit=10)
+    statuses_oldest_first = [r.status for r in reversed(runs)]
+    assert statuses_oldest_first == ["skipped", "skipped", "completed", "up_to_date", "up_to_date"]
+    assert runs[0].summary["batches_skipped"] == 1
 
 
 def test_reauth_disk_space_backup_failure_and_interrupted_notifications(

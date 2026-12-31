@@ -540,7 +540,7 @@
           <tbody>
             ${runs.map(r => {
               const s = r.summary || {};
-              const stClass = r.status === "completed" ? "badge-ok" : r.status === "running" ? "badge-warn" : "badge-err";
+              const stClass = r.status === "completed" ? "badge-ok" : r.status === "running" ? "badge-warn" : ["up_to_date", "skipped", "cancelled", "interrupted"].includes(r.status) ? "badge-muted" : "badge-err";
               const exact = (s.exact_dupes_skipped_same_account || 0) + (s.exact_dupes_skipped_cross_account || 0);
               return `
                 <tr>
