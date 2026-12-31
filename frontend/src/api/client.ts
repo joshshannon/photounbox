@@ -16,9 +16,28 @@ export type ActiveRunPhase =
   | 'discovering'
   | 'downloading'
   | 'extracting'
+  | 'downloading_and_extracting'
   | 'processing'
   | 'cleaning_up'
   | string
+
+export interface TransferStageProgress {
+  status: 'waiting' | 'active' | 'completed' | string
+  items_done: number
+  items_total: number
+  active_count: number
+  active_items: string[]
+  bytes_done: number
+  bytes_total: number
+  percent: number | null
+  speed_bps: number | null
+  detail: string | null
+}
+
+export interface ActiveRunStages {
+  downloading?: TransferStageProgress
+  extracting?: TransferStageProgress
+}
 
 export interface ActiveRunProgress {
   phase: ActiveRunPhase
@@ -33,6 +52,7 @@ export interface ActiveRunProgress {
   bytes_total: number
   percent: number | null
   detail: string | null
+  stages?: ActiveRunStages | null
 }
 
 export interface ActiveRunInfo {
@@ -102,6 +122,8 @@ export interface AppConfigSummary {
   dry_run_default: boolean
   delete_from_drive: boolean
   keep_staging_zips?: boolean
+  download_workers?: number
+  extract_workers?: number
   skip_trashed: boolean
   purge_trashed_from_library: boolean
   enable_phash_dedupe: boolean
@@ -815,6 +837,11 @@ export function formatBytes(bytes: number | null | undefined): string {
     i += 1
   }
   return `${v.toFixed(i === 0 ? 0 : 1)} ${units[i]}`
+}
+
+export function formatSpeed(bytesPerSecond: number | null | undefined): string {
+  if (bytesPerSecond == null || Number.isNaN(bytesPerSecond) || bytesPerSecond <= 0) return ''
+  return `${formatBytes(bytesPerSecond)}/s`
 }
 
 export function formatDateTime(iso: string | null | undefined): string {

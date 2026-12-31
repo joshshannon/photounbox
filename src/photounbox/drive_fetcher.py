@@ -2,20 +2,24 @@
 
 from __future__ import annotations
 
+from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import logging
 from pathlib import Path
 import re
 import threading
+import time
 from typing import Any, Callable, Optional
+from urllib.parse import quote
 
 from google.auth.exceptions import RefreshError
-from google.auth.transport.requests import Request
+from google.auth.transport.requests import AuthorizedSession, Request
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseDownload
+import requests
 
 from .config import AppConfig, SyncCancelledError
 from .dedupe_db import AccountRecord, DedupeDB
@@ -31,7 +35,13 @@ TAKEOUT_ZIP_RE = re.compile(
     re.IGNORECASE,
 )
 
-DOWNLOAD_CHUNK_SIZE = 16 * 1024 * 1024  # 16 MB chunks
+DOWNLOAD_CHUNK_SIZE = 16 * 1024 * 1024  # 16 MB chunks (legacy MediaIoBaseDownload fallback)
+STREAM_READ_CHUNK_SIZE = 1024 * 1024  # 1 MB streaming read buffer
+PROGRESS_REPORT_INTERVAL_BYTES = 2 * 1024 * 1024  # 2 MB progress throttle
+DRIVE_MEDIA_URL_TEMPLATE = "https://www.googleapis.com/drive/v3/files/{file_id}?alt=media"
+DOWNLOAD_MAX_RETRIES = 5
+DOWNLOAD_CONNECT_TIMEOUT = 30.0
+DOWNLOAD_READ_TIMEOUT = 120.0
 
 
 class DriveFetchError(RuntimeError):
@@ -128,74 +138,122 @@ class GoogleDriveFetcher:
         config: AppConfig,
         *,
         service_factory: Optional[Callable[[Credentials], Any]] = None,
+        session_factory: Optional[Callable[[Credentials], Any]] = None,
     ) -> None:
         self.config = config
+        self._custom_service_factory = service_factory is not None
         self._service_factory = service_factory or self._default_service_factory
+        self._session_factory = session_factory
+        self._auth_lock = threading.Lock()
 
     @staticmethod
     def _default_service_factory(creds: Credentials) -> Any:
         return build("drive", "v3", credentials=creds, cache_discovery=False)
+
+    @staticmethod
+    def _default_session_factory(creds: Credentials) -> Any:
+        return AuthorizedSession(creds)
+
+    @staticmethod
+    def _persist_account_token(
+        db: Optional[DedupeDB],
+        account_id: Optional[int],
+        *,
+        access_token: Optional[str],
+        token_expiry: Optional[str],
+    ) -> None:
+        if db is None or account_id is None:
+            return
+        if isinstance(db, DedupeDB):
+            with DedupeDB(db.db_path) as write_db:
+                write_db.update_account_token(
+                    account_id,
+                    access_token=access_token,
+                    token_expiry=token_expiry,
+                )
+        else:
+            db.update_account_token(
+                account_id,
+                access_token=access_token,
+                token_expiry=token_expiry,
+            )
+
+    @staticmethod
+    def _persist_account_status(
+        db: Optional[DedupeDB],
+        account_id: Optional[int],
+        *,
+        status: str,
+        last_error: Optional[str],
+    ) -> None:
+        if db is None or account_id is None:
+            return
+        if isinstance(db, DedupeDB):
+            with DedupeDB(db.db_path) as write_db:
+                write_db.update_account_status(account_id, status=status, last_error=last_error)
+        else:
+            db.update_account_status(account_id, status=status, last_error=last_error)
 
     def _build_credentials(
         self,
         account: AccountRecord,
         *,
         db: Optional[DedupeDB] = None,
+        force_refresh: bool = False,
     ) -> Credentials:
-        if not self.config.oauth_configured:
-            raise DriveAuthError(
-                "GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are not configured."
+        with self._auth_lock:
+            if not self.config.oauth_configured:
+                raise DriveAuthError(
+                    "GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are not configured."
+                )
+
+            expiry: Optional[datetime] = None
+            if account.token_expiry:
+                parsed = _parse_iso_time(account.token_expiry)
+                if parsed is not None:
+                    # google-auth compares against naive UTC utcnow()
+                    expiry = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+
+            creds = Credentials(
+                token=account.access_token,
+                refresh_token=account.refresh_token,
+                token_uri=account.token_uri or "https://oauth2.googleapis.com/token",
+                client_id=self.config.google_client_id,
+                client_secret=self.config.google_client_secret,
+                scopes=account.scopes or [self.config.google_drive_scope],
+                expiry=expiry,
             )
 
-        expiry: Optional[datetime] = None
-        if account.token_expiry:
-            parsed = _parse_iso_time(account.token_expiry)
-            if parsed is not None:
-                # google-auth compares against naive UTC utcnow()
-                expiry = parsed.astimezone(timezone.utc).replace(tzinfo=None)
-
-        creds = Credentials(
-            token=account.access_token,
-            refresh_token=account.refresh_token,
-            token_uri=account.token_uri or "https://oauth2.googleapis.com/token",
-            client_id=self.config.google_client_id,
-            client_secret=self.config.google_client_secret,
-            scopes=account.scopes or [self.config.google_drive_scope],
-            expiry=expiry,
-        )
-
-        if not creds.valid:
-            try:
-                creds.refresh(Request())
-            except RefreshError as exc:
-                msg = f"OAuth refresh token expired or revoked for account {account.name}: {exc}"
-                if db is not None and account.id is not None:
-                    db.update_account_status(
-                        account.id, status="needs_reauth", last_error=msg
+            if force_refresh or not creds.valid:
+                try:
+                    creds.refresh(Request())
+                except RefreshError as exc:
+                    msg = f"OAuth refresh token expired or revoked for account {account.name}: {exc}"
+                    self._persist_account_status(
+                        db, account.id, status="needs_reauth", last_error=msg
                     )
-                raise DriveAuthError(msg) from exc
-            except Exception as exc:
-                msg = f"Failed to refresh OAuth token for account {account.name}: {exc}"
-                if db is not None and account.id is not None:
-                    db.update_account_status(account.id, status="error", last_error=msg)
-                raise DriveFetchError(msg) from exc
+                    raise DriveAuthError(msg) from exc
+                except Exception as exc:
+                    msg = f"Failed to refresh OAuth token for account {account.name}: {exc}"
+                    self._persist_account_status(db, account.id, status="error", last_error=msg)
+                    raise DriveFetchError(msg) from exc
 
-            new_expiry: Optional[str] = None
-            if creds.expiry is not None:
-                dt = creds.expiry
-                if dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=timezone.utc)
-                new_expiry = dt.astimezone(timezone.utc).isoformat()
-            account.access_token = creds.token
-            account.token_expiry = new_expiry
-            if db is not None and account.id is not None:
-                db.update_account_token(
+                new_expiry: Optional[str] = None
+                if creds.expiry is not None:
+                    dt = creds.expiry
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    new_expiry = dt.astimezone(timezone.utc).isoformat()
+                account.access_token = creds.token
+                account.token_expiry = new_expiry
+                self._persist_account_token(
+                    db,
                     account.id,
                     access_token=creds.token,
                     token_expiry=new_expiry,
                 )
 
-        return creds
+            return creds
 
     def _get_service(
         self,
@@ -518,15 +576,359 @@ class GoogleDriveFetcher:
 
         return batches
 
+    def find_reused_staged_zip(self, batch: ExportBatch, rf: RemoteZipFile) -> Optional[Path]:
+        """Return an existing matching-size zip in /staging for `rf`, or None if it must be downloaded."""
+        if rf.size < 0:
+            return None
+        dest_dir = self.config.staging_dir / batch.account / batch.batch_id
+        account_dir = self.config.staging_dir / batch.account
+        local_path = dest_dir / rf.name
+        fallback_path = account_dir / rf.name
+        if local_path.is_file() and local_path.stat().st_size == rf.size:
+            return local_path
+        if fallback_path.is_file() and fallback_path.stat().st_size == rf.size:
+            return fallback_path
+        return None
+
+    def _use_streaming_downloader(self, creds: Any) -> bool:
+        if self._session_factory is not None:
+            return True
+        if self._custom_service_factory:
+            return False
+        return isinstance(creds, Credentials)
+
+    @staticmethod
+    def _is_retryable_http_status(status_code: int, body_snippet: str) -> bool:
+        if status_code == 429 or 500 <= status_code < 600:
+            return True
+        if status_code == 403:
+            lowered = body_snippet.lower()
+            if "ratelimitexceeded" in lowered or "userratelimitexceeded" in lowered:
+                return True
+        return False
+
+    @staticmethod
+    def _wait_backoff(
+        delay: float,
+        cancel_event: Optional[threading.Event],
+        abort_event: Optional[threading.Event],
+    ) -> None:
+        deadline = time.monotonic() + delay
+        while True:
+            if (cancel_event is not None and cancel_event.is_set()) or (
+                abort_event is not None and abort_event.is_set()
+            ):
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            step = min(remaining, 0.25)
+            if cancel_event is not None:
+                cancel_event.wait(step)
+            elif abort_event is not None:
+                abort_event.wait(step)
+            else:
+                time.sleep(step)
+
+    def _download_part_streaming(
+        self,
+        batch: ExportBatch,
+        rf: RemoteZipFile,
+        *,
+        local_path: Path,
+        tmp_path: Path,
+        creds: Any,
+        db: Optional[DedupeDB],
+        cancel_event: Optional[threading.Event],
+        abort_event: Optional[threading.Event],
+        report_progress: Callable[[int, bool], None],
+    ) -> int:
+        """Stream a single Drive file directly to disk with automatic HTTP Range resume."""
+        assert batch.remote_account is not None
+        url = DRIVE_MEDIA_URL_TEMPLATE.format(file_id=quote(rf.file_id, safe=""))
+        factory = self._session_factory or self._default_session_factory
+        current_creds = creds
+        session = factory(current_creds)
+
+        def _check_stop() -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise SyncCancelledError("Sync run cancelled by user during Drive download.")
+            if abort_event is not None and abort_event.is_set():
+                raise DriveFetchError("Aborted download due to pipeline failure.")
+
+        last_pct = -1
+        try:
+            for attempt in range(1, DOWNLOAD_MAX_RETRIES + 1):
+                _check_stop()
+                resume_offset = 0
+                if tmp_path.is_file():
+                    existing_size = tmp_path.stat().st_size
+                    if rf.size >= 0 and existing_size == rf.size:
+                        tmp_path.replace(local_path)
+                        report_progress(existing_size, True)
+                        return existing_size
+                    if rf.size >= 0 and existing_size > rf.size:
+                        logger.warning(
+                            "Discarding oversized partial file %s (%d > expected %d)",
+                            tmp_path.name,
+                            existing_size,
+                            rf.size,
+                        )
+                        tmp_path.unlink(missing_ok=True)
+                    elif existing_size > 0:
+                        resume_offset = existing_size
+                        logger.info(
+                            "Resuming Drive download %s from byte %d (attempt %d/%d)",
+                            rf.name,
+                            resume_offset,
+                            attempt,
+                            DOWNLOAD_MAX_RETRIES,
+                        )
+
+                headers = {"Range": f"bytes={resume_offset}-"} if resume_offset > 0 else {}
+                try:
+                    with session.get(
+                        url,
+                        headers=headers,
+                        stream=True,
+                        timeout=(DOWNLOAD_CONNECT_TIMEOUT, DOWNLOAD_READ_TIMEOUT),
+                    ) as resp:
+                        status_code = int(resp.status_code)
+                        if status_code == 401 and attempt < DOWNLOAD_MAX_RETRIES:
+                            logger.info(
+                                "Drive returned 401 for %s; refreshing OAuth token and retrying",
+                                rf.name,
+                            )
+                            try:
+                                session.close()
+                            except Exception:
+                                pass
+                            current_creds = self._build_credentials(
+                                batch.remote_account, db=db, force_refresh=True
+                            )
+                            session = factory(current_creds)
+                            continue
+
+                        if status_code == 416:
+                            if rf.size >= 0 and resume_offset >= rf.size:
+                                tmp_path.replace(local_path)
+                                report_progress(resume_offset, True)
+                                return resume_offset
+                            tmp_path.unlink(missing_ok=True)
+                            continue
+
+                        if status_code >= 400:
+                            snippet = ""
+                            try:
+                                snippet = (resp.text or "")[:300]
+                            except Exception:
+                                pass
+                            if (
+                                self._is_retryable_http_status(status_code, snippet)
+                                and attempt < DOWNLOAD_MAX_RETRIES
+                            ):
+                                delay = min(30.0, float(2**attempt))
+                                logger.warning(
+                                    "Transient HTTP %d downloading %s (attempt %d/%d); retrying in %.0fs",
+                                    status_code,
+                                    rf.name,
+                                    attempt,
+                                    DOWNLOAD_MAX_RETRIES,
+                                    delay,
+                                )
+                                self._wait_backoff(delay, cancel_event, abort_event)
+                                continue
+                            raise DriveFetchError(
+                                f"HTTP {status_code} downloading {rf.name} (id={rf.file_id}): {snippet}"
+                            )
+
+                        if status_code == 206 and resume_offset > 0:
+                            content_range = str(resp.headers.get("Content-Range", ""))
+                            if not content_range.startswith(f"bytes {resume_offset}-"):
+                                logger.warning(
+                                    "Unexpected Content-Range %r for %s at offset %d; restarting from 0",
+                                    content_range,
+                                    rf.name,
+                                    resume_offset,
+                                )
+                                resume_offset = 0
+                                open_mode = "wb"
+                                bytes_written = 0
+                            else:
+                                open_mode = "ab"
+                                bytes_written = resume_offset
+                        else:
+                            # 200 OK (or fresh start) -> write from byte 0
+                            open_mode = "wb"
+                            bytes_written = 0
+
+                        if bytes_written > 0:
+                            report_progress(bytes_written, False)
+                            if rf.size > 0:
+                                last_pct = max(last_pct, int((bytes_written / rf.size) * 100))
+
+                        last_reported = bytes_written
+                        with open(tmp_path, open_mode) as fh:
+                            for chunk in resp.iter_content(chunk_size=STREAM_READ_CHUNK_SIZE):
+                                _check_stop()
+                                if not chunk:
+                                    continue
+                                fh.write(chunk)
+                                bytes_written += len(chunk)
+                                if bytes_written - last_reported >= PROGRESS_REPORT_INTERVAL_BYTES:
+                                    last_reported = bytes_written
+                                    report_progress(bytes_written, False)
+                                if rf.size > 0:
+                                    pct = int((bytes_written / rf.size) * 100)
+                                    if pct >= last_pct + 5:
+                                        logger.info("Download %s: %d%%", rf.name, min(100, pct))
+                                        last_pct = pct
+
+                    _check_stop()
+                    actual_size = tmp_path.stat().st_size if tmp_path.exists() else 0
+                    if rf.size >= 0 and actual_size < rf.size:
+                        if attempt < DOWNLOAD_MAX_RETRIES:
+                            delay = min(30.0, float(2**attempt))
+                            logger.warning(
+                                "Drive stream for %s ended early at %d / %d bytes (attempt %d/%d); resuming in %.0fs",
+                                rf.name,
+                                actual_size,
+                                rf.size,
+                                attempt,
+                                DOWNLOAD_MAX_RETRIES,
+                                delay,
+                            )
+                            self._wait_backoff(delay, cancel_event, abort_event)
+                            continue
+                        raise DriveFetchError(
+                            f"Size mismatch for {local_path}: expected {rf.size}, got {actual_size}"
+                        )
+                    if rf.size >= 0 and actual_size > rf.size:
+                        tmp_path.unlink(missing_ok=True)
+                        raise DriveFetchError(
+                            f"Size mismatch for {local_path}: expected {rf.size}, got {actual_size}"
+                        )
+
+                    if last_pct < 100:
+                        logger.info("Download %s: 100%%", rf.name)
+                    tmp_path.replace(local_path)
+                    report_progress(actual_size, True)
+                    return actual_size
+                except SyncCancelledError:
+                    tmp_path.unlink(missing_ok=True)
+                    logger.warning("Aborted Drive download of %s due to cancellation", rf.name)
+                    raise
+                except DriveFetchError:
+                    raise
+                except (requests.RequestException, OSError) as exc:
+                    if attempt < DOWNLOAD_MAX_RETRIES:
+                        delay = min(30.0, float(2**attempt))
+                        logger.warning(
+                            "Network error downloading %s (attempt %d/%d): %s; retrying in %.0fs",
+                            rf.name,
+                            attempt,
+                            DOWNLOAD_MAX_RETRIES,
+                            exc,
+                            delay,
+                        )
+                        self._wait_backoff(delay, cancel_event, abort_event)
+                        continue
+                    raise DriveFetchError(
+                        f"Failed downloading {rf.name} (id={rf.file_id}) for {batch.account}: {exc}"
+                    ) from exc
+
+            raise DriveFetchError(
+                f"Exhausted retries downloading {rf.name} (id={rf.file_id}) for {batch.account}"
+            )
+        finally:
+            try:
+                session.close()
+            except Exception:
+                pass
+
+    def _download_part_legacy(
+        self,
+        batch: ExportBatch,
+        rf: RemoteZipFile,
+        *,
+        local_path: Path,
+        tmp_path: Path,
+        creds: Any,
+        cancel_event: Optional[threading.Event],
+        abort_event: Optional[threading.Event],
+        report_progress: Callable[[int, bool], None],
+    ) -> int:
+        """Fallback downloader using googleapiclient MediaIoBaseDownload (used for custom service_factory)."""
+
+        def _check_stop() -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise SyncCancelledError("Sync run cancelled by user during Drive download.")
+            if abort_event is not None and abort_event.is_set():
+                raise DriveFetchError("Aborted download due to pipeline failure.")
+
+        service = self._service_factory(creds)
+        try:
+            request = service.files().get_media(fileId=rf.file_id)
+            with open(tmp_path, "wb") as fh:
+                downloader = MediaIoBaseDownload(fh, request, chunksize=DOWNLOAD_CHUNK_SIZE)
+                done = False
+                last_pct = -1
+                while not done:
+                    _check_stop()
+                    status, done = downloader.next_chunk()
+                    if status:
+                        part_frac = float(status.progress())
+                        pct = int(part_frac * 100)
+                        resumable = getattr(status, "resumable_progress", None)
+                        if isinstance(resumable, (int, float)) and resumable >= 0:
+                            part_done = int(resumable)
+                        else:
+                            part_done = int(part_frac * max(0, rf.size))
+                        report_progress(part_done, False)
+                        if pct >= last_pct + 5 or done:
+                            logger.info("Download %s: %d%%", rf.name, pct)
+                            last_pct = pct
+            _check_stop()
+            tmp_path.replace(local_path)
+        except SyncCancelledError:
+            tmp_path.unlink(missing_ok=True)
+            logger.warning("Aborted Drive download of %s due to cancellation", rf.name)
+            raise
+        except DriveFetchError:
+            tmp_path.unlink(missing_ok=True)
+            raise
+        except Exception as exc:
+            tmp_path.unlink(missing_ok=True)
+            raise DriveFetchError(
+                f"Failed downloading {rf.name} (id={rf.file_id}) for {batch.account}: {exc}"
+            ) from exc
+
+        actual_size = local_path.stat().st_size
+        if rf.size >= 0 and actual_size != rf.size:
+            raise DriveFetchError(
+                f"Size mismatch for {local_path}: expected {rf.size}, got {actual_size}"
+            )
+        report_progress(actual_size, True)
+        return actual_size
+
     def download_batch(
         self,
         batch: ExportBatch,
         *,
         db: Optional[DedupeDB] = None,
         cancel_event: Optional[threading.Event] = None,
+        abort_event: Optional[threading.Event] = None,
         progress: Optional[RunProgressTracker] = None,
+        on_part_ready: Optional[Callable[[RemoteZipFile, Path, bool], None]] = None,
+        max_workers: Optional[int] = None,
+        thread_name_prefix: Optional[str] = None,
     ) -> list[Path]:
-        """Download ALL parts of a Drive export batch into /staging/<account>/<batch_id>/."""
+        """Download ALL parts of a Drive export batch into /staging/<account>/<batch_id>/.
+
+        Supports concurrent multi-part streaming downloads with HTTP Range resume and an
+        optional `on_part_ready(remote_file, local_path, reused)` callback invoked as each
+        archive becomes available on disk so extraction can run in parallel.
+        """
         if not batch.remote_account or not batch.remote_files:
             raise DriveFetchError(f"Batch ({batch.account}, {batch.batch_id}) has no remote files")
 
@@ -535,139 +937,153 @@ class GoogleDriveFetcher:
                 raise SyncCancelledError("Sync run cancelled by user during Drive download.")
 
         _check_cancelled()
-        service: Any = None
         dest_dir = self.config.staging_dir / batch.account / batch.batch_id
-        account_dir = self.config.staging_dir / batch.account
 
         total_parts = len(batch.remote_files)
-        total_bytes = sum(max(0, rf.size) for rf in batch.remote_files)
-        completed_bytes = 0
-
+        use_stage_progress = False
         if progress is not None:
-            progress.update_transfer(
-                phase="downloading",
-                current_item=batch.remote_files[0].name if batch.remote_files else None,
-                items_done=0,
-                items_total=total_parts,
-                bytes_done=0,
-                bytes_total=total_bytes,
-                percent=0.0 if (total_bytes > 0 or total_parts > 0) else None,
-                detail=f"Checking {total_parts} archive part(s)...",
-            )
+            snap = progress.snapshot()
+            stages = snap.get("stages")
+            if isinstance(stages, dict):
+                # Pipeline already initialized stage tracking (e.g. dual-stage or extract-only)
+                use_stage_progress = "downloading" in stages
+            else:
+                progress.begin_pipeline_transfer(
+                    parts=[(rf.name, max(0, rf.size)) for rf in batch.remote_files],
+                    has_downloads=True,
+                    has_extraction=False,
+                    detail=f"Checking {total_parts} archive part(s)...",
+                )
+                use_stage_progress = True
 
-        downloaded: list[Path] = []
-        for part_idx, rf in enumerate(batch.remote_files, 1):
+        # Partition into already-staged (reused) vs pending remote parts
+        results: list[Optional[Path]] = [None] * total_parts
+        pending: list[tuple[int, RemoteZipFile]] = []
+
+        for idx, rf in enumerate(batch.remote_files):
             _check_cancelled()
-            local_path = dest_dir / rf.name
-            fallback_path = account_dir / rf.name
-            reused_path: Optional[Path] = None
-            if rf.size >= 0:
-                if local_path.is_file() and local_path.stat().st_size == rf.size:
-                    reused_path = local_path
-                elif fallback_path.is_file() and fallback_path.stat().st_size == rf.size:
-                    reused_path = fallback_path
-
+            reused_path = self.find_reused_staged_zip(batch, rf)
             if reused_path is not None:
                 logger.info("Reusing already-staged zip %s (%d bytes)", reused_path, rf.size)
-                downloaded.append(reused_path)
-                completed_bytes += max(0, rf.size)
-                if progress is not None:
-                    progress.update_transfer(
-                        phase="downloading",
-                        current_item=rf.name,
-                        items_done=part_idx,
-                        items_total=total_parts,
-                        bytes_done=completed_bytes,
-                        bytes_total=total_bytes,
-                        detail=f"Reusing staged archive {rf.name} ({part_idx}/{total_parts})...",
+                results[idx] = reused_path
+                if progress is not None and use_stage_progress:
+                    progress.update_stage_part(
+                        "downloading",
+                        rf.name,
+                        bytes_done=max(0, rf.size),
+                        bytes_total=max(0, rf.size),
+                        completed=True,
+                        reused=True,
                     )
-                continue
+                if on_part_ready is not None:
+                    on_part_ready(rf, reused_path, True)
+            else:
+                pending.append((idx, rf))
 
-            if service is None:
-                service = self._get_service(batch.remote_account, db=db)
+        if pending:
+            # Refresh / validate credentials once upfront on the caller thread
+            creds = self._build_credentials(batch.remote_account, db=db)
+            use_streaming = self._use_streaming_downloader(creds)
             dest_dir.mkdir(parents=True, exist_ok=True)
 
-            tmp_path = dest_dir / f".{rf.name}.part"
-            logger.info("Downloading Drive file %s (id=%s) -> %s", rf.name, rf.file_id, local_path)
-            if progress is not None:
-                progress.update_transfer(
-                    phase="downloading",
-                    current_item=rf.name,
-                    items_done=part_idx,
-                    items_total=total_parts,
-                    bytes_done=completed_bytes,
-                    bytes_total=total_bytes,
-                    detail=f"Downloading {total_parts} archive part(s) from Google Drive...",
-                )
-            try:
-                request = service.files().get_media(fileId=rf.file_id)
-                with open(tmp_path, "wb") as fh:
-                    downloader = MediaIoBaseDownload(fh, request, chunksize=DOWNLOAD_CHUNK_SIZE)
-                    done = False
-                    last_pct = -1
-                    while not done:
-                        _check_cancelled()
-                        status, done = downloader.next_chunk()
-                        if status:
-                            part_frac = float(status.progress())
-                            pct = int(part_frac * 100)
-                            if progress is not None:
-                                resumable = getattr(status, "resumable_progress", None)
-                                if isinstance(resumable, (int, float)) and resumable >= 0:
-                                    part_done = int(resumable)
-                                else:
-                                    part_done = int(part_frac * max(0, rf.size))
-                                current_bytes = (
-                                    min(total_bytes, completed_bytes + part_done)
-                                    if total_bytes > 0
-                                    else completed_bytes + part_done
-                                )
-                                overall_pct = (
-                                    (current_bytes / total_bytes) * 100.0
-                                    if total_bytes > 0
-                                    else ((part_idx - 1 + part_frac) / total_parts) * 100.0
-                                )
-                                progress.update_transfer(
-                                    phase="downloading",
-                                    current_item=rf.name,
-                                    items_done=part_idx,
-                                    items_total=total_parts,
-                                    bytes_done=current_bytes,
-                                    bytes_total=total_bytes,
-                                    percent=overall_pct,
-                                )
-                            if pct >= last_pct + 5 or done:
-                                logger.info("Download %s: %d%%", rf.name, pct)
-                                last_pct = pct
+            worker_limit = (
+                max_workers if max_workers is not None else self.config.download_workers
+            )
+            worker_count = max(1, min(int(worker_limit), len(pending)))
+            internal_abort = abort_event or threading.Event()
+
+            def _download_one(idx: int, rf: RemoteZipFile) -> tuple[int, Path]:
                 _check_cancelled()
-                tmp_path.replace(local_path)
-            except SyncCancelledError:
-                tmp_path.unlink(missing_ok=True)
-                logger.warning("Aborted Drive download of %s due to cancellation", rf.name)
-                raise
-            except Exception as exc:
-                tmp_path.unlink(missing_ok=True)
-                raise DriveFetchError(
-                    f"Failed downloading {rf.name} (id={rf.file_id}) for {batch.account}: {exc}"
-                ) from exc
-
-            actual_size = local_path.stat().st_size
-            if rf.size >= 0 and actual_size != rf.size:
-                raise DriveFetchError(
-                    f"Size mismatch for {local_path}: expected {rf.size}, got {actual_size}"
+                if internal_abort.is_set():
+                    raise DriveFetchError("Aborted download due to pipeline failure.")
+                local_path = dest_dir / rf.name
+                tmp_path = dest_dir / f".{rf.name}.part"
+                logger.info(
+                    "Downloading Drive file %s (id=%s) -> %s", rf.name, rf.file_id, local_path
                 )
-            completed_bytes += max(0, rf.size if rf.size >= 0 else actual_size)
-            if progress is not None:
-                progress.update_transfer(
-                    phase="downloading",
-                    current_item=rf.name,
-                    items_done=part_idx,
-                    items_total=total_parts,
-                    bytes_done=min(total_bytes, completed_bytes) if total_bytes > 0 else completed_bytes,
-                    bytes_total=total_bytes,
-                )
-            downloaded.append(local_path)
+                if progress is not None and use_stage_progress:
+                    progress.update_stage_part(
+                        "downloading",
+                        rf.name,
+                        bytes_done=0,
+                        bytes_total=max(0, rf.size) if rf.size >= 0 else None,
+                        active=True,
+                    )
 
+                def _report(part_bytes: int, is_done: bool) -> None:
+                    if progress is not None and use_stage_progress:
+                        progress.update_stage_part(
+                            "downloading",
+                            rf.name,
+                            bytes_done=part_bytes,
+                            bytes_total=max(part_bytes, rf.size) if rf.size < 0 else None,
+                            active=not is_done,
+                            completed=is_done,
+                        )
+
+                if use_streaming:
+                    self._download_part_streaming(
+                        batch,
+                        rf,
+                        local_path=local_path,
+                        tmp_path=tmp_path,
+                        creds=creds,
+                        db=db,
+                        cancel_event=cancel_event,
+                        abort_event=internal_abort,
+                        report_progress=_report,
+                    )
+                else:
+                    self._download_part_legacy(
+                        batch,
+                        rf,
+                        local_path=local_path,
+                        tmp_path=tmp_path,
+                        creds=creds,
+                        cancel_event=cancel_event,
+                        abort_event=internal_abort,
+                        report_progress=_report,
+                    )
+
+                if on_part_ready is not None:
+                    on_part_ready(rf, local_path, False)
+                return idx, local_path
+
+            if worker_count == 1:
+                for idx, rf in pending:
+                    _, local_path = _download_one(idx, rf)
+                    results[idx] = local_path
+            else:
+                first_error: Optional[BaseException] = None
+                prefix = thread_name_prefix or "sync-dl"
+                with ThreadPoolExecutor(
+                    max_workers=worker_count, thread_name_prefix=prefix
+                ) as pool:
+                    future_map = {
+                        pool.submit(_download_one, idx, rf): (idx, rf) for idx, rf in pending
+                    }
+                    for fut in as_completed(future_map):
+                        try:
+                            idx, local_path = fut.result()
+                            results[idx] = local_path
+                        except CancelledError:
+                            continue
+                        except BaseException as exc:
+                            internal_abort.set()
+                            if first_error is None or isinstance(exc, SyncCancelledError):
+                                first_error = exc
+                            for other in future_map:
+                                other.cancel()
+
+                if cancel_event is not None and cancel_event.is_set():
+                    raise SyncCancelledError("Sync run cancelled by user during Drive download.")
+                if first_error is not None:
+                    raise first_error
+
+        if progress is not None and use_stage_progress:
+            progress.complete_stage("downloading")
+
+        downloaded = [p for p in results if p is not None]
         batch.local_zips = downloaded
         return downloaded
 

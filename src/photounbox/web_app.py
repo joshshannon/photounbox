@@ -505,6 +505,8 @@ def create_web_app(
                 "dry_run_default": config.dry_run,
                 "delete_from_drive": config.delete_from_drive,
                 "keep_staging_zips": config.keep_staging_zips,
+                "download_workers": config.download_workers,
+                "extract_workers": config.extract_workers,
                 "skip_trashed": config.skip_trashed,
                 "purge_trashed_from_library": config.purge_trashed_from_library,
                 "enable_phash_dedupe": config.enable_phash_dedupe,

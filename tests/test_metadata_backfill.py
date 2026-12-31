@@ -78,11 +78,13 @@ def test_parse_takeout_json_favorites_and_people_deduplication(tmp_path: Path) -
     assert cfg_off.write_people_metadata is False
 
 
-def test_pipeline_embeds_favorites_and_people_and_enriches_on_reexport(
+def test_pipeline_embeds_favorites_and_people_on_import_and_skips_exact_dupes(
     app_config: AppConfig, tmp_path: Path
 ) -> None:
-    """New imports embed Favorites/People, and a later re-export with newly added Favorite/People
-    non-destructively enriches the already-imported active file in /photos."""
+    """New imports embed Favorites/People, while repeat exact duplicates skip immediately
+    without touching ExifTool (retroactive enrichment is handled by `backfill-metadata`)."""
+    from unittest.mock import patch
+
     ts = int(datetime(2024, 7, 10, 16, 0, 0, tzinfo=timezone.utc).timestamp())
     img1_bytes = save_image(tmp_path / "pic1.jpg", width=800, height=600, seed=71).read_bytes()
     img2_bytes = save_image(tmp_path / "pic2.jpg", width=800, height=600, seed=72).read_bytes()
@@ -124,7 +126,7 @@ def test_pipeline_embeds_favorites_and_people_and_enriches_on_reexport(
         assert m2.is_favorited is False
         assert m2.people == ()
 
-    # Second sync: Google Photos later re-exports pic2 after user starred it and tagged Carol
+    # Second sync: re-exporting exact duplicate pic2 must skip immediately without calling ExifTool
     write_zip(
         app_config.staging_dir / "alice" / "takeout-20260811T000000Z-001.zip",
         {
@@ -137,14 +139,25 @@ def test_pipeline_embeds_favorites_and_people_and_enriches_on_reexport(
             ),
         },
     )
-    res2 = SyncPipeline(app_config).run(local_only=True)
+    pipeline2 = SyncPipeline(app_config)
+    with patch.object(
+        pipeline2.exiftool,
+        "enrich_existing_file",
+        side_effect=AssertionError("Exact dupes must not invoke ExifTool enrichment"),
+    ), patch.object(
+        pipeline2.exiftool,
+        "read_metadata",
+        side_effect=AssertionError("Exact dupes must not invoke ExifTool read_metadata"),
+    ):
+        res2 = pipeline2.run(local_only=True)
     assert res2.total_errors == 0
     assert res2.accounts["alice"].exact_dupes_skipped_same_account == 1
+    assert res2.accounts["alice"].metadata_merged == 0
 
     with ExifToolWrapper() as exif:
         m2_after = exif.read_metadata(pic2_dest, tz)
-        assert m2_after.is_favorited is True
-        assert m2_after.people == ("Carol",)
+        assert m2_after.is_favorited is False
+        assert m2_after.people == ()
 
 
 def test_backfill_metadata_cli_updates_existing_library_and_follows_winner(

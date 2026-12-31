@@ -34,6 +34,8 @@ services:
       SKIP_TRASHED: "${SKIP_TRASHED:-true}"
       PURGE_TRASHED_FROM_LIBRARY: "${PURGE_TRASHED_FROM_LIBRARY:-false}"
       DRIVE_SETTLE_SECONDS: "${DRIVE_SETTLE_SECONDS:-300}"
+      DOWNLOAD_WORKERS: "${DOWNLOAD_WORKERS:-3}"
+      EXTRACT_WORKERS: "${EXTRACT_WORKERS:-2}"
 
       # Perceptual image deduplication & Google Photos edit handling
       ENABLE_PHASH_DEDUPE: "${ENABLE_PHASH_DEDUPE:-true}"

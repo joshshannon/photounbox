@@ -42,7 +42,7 @@
           {{ elapsedLabel }}
         </span>
         <span
-          v-if="percentDisplay !== null"
+          v-if="percentDisplay !== null && stageRows.length === 0"
           class="text-subtitle-2 font-weight-bold text-primary"
           data-testid="active-run-percent"
         >
@@ -63,23 +63,81 @@
       </div>
     </div>
 
-    <v-progress-linear
-      :indeterminate="isIndeterminate"
-      :model-value="progressValue"
-      :color="activeRun.cancelling ? 'error' : phaseColor"
-      height="8"
-      rounded
-      class="mb-2"
-      data-testid="active-run-progress-bar"
-    />
-
     <div
-      class="d-flex flex-wrap align-center justify-space-between ga-2 text-caption text-medium-emphasis mb-3"
-      data-testid="active-run-detail"
+      v-if="stageRows.length > 0"
+      class="d-flex flex-column ga-3 mb-3"
+      data-testid="active-run-stages"
     >
-      <span class="text-truncate" style="max-width: 100%">{{ primaryDetail }}</span>
-      <span v-if="secondaryDetail" class="mono-code flex-shrink-0">{{ secondaryDetail }}</span>
+      <div
+        v-for="stage in stageRows"
+        :key="stage.key"
+        :data-testid="`active-run-stage-${stage.key}`"
+      >
+        <div class="d-flex flex-wrap align-center justify-space-between ga-2 text-caption mb-1">
+          <div class="d-flex align-center ga-2 min-w-0">
+            <v-icon
+              :icon="stage.status === 'completed' ? 'mdi-check-circle-outline' : stage.icon"
+              size="15"
+              :color="activeRun.cancelling ? 'error' : stage.color"
+            />
+            <span class="font-weight-medium text-high-emphasis">{{ stage.label }}</span>
+            <span class="text-medium-emphasis">{{ stage.statusText }}</span>
+          </div>
+          <div class="d-flex align-center ga-2 mono-code flex-shrink-0">
+            <span
+              v-if="stage.speedLabel"
+              class="font-weight-medium"
+              :class="`text-${stage.color}`"
+            >
+              {{ stage.speedLabel }}
+            </span>
+            <span v-if="stage.bytesLabel" class="text-medium-emphasis">
+              {{ stage.bytesLabel }}
+            </span>
+            <span v-if="stage.percentLabel" class="font-weight-bold text-high-emphasis">
+              {{ stage.percentLabel }}
+            </span>
+          </div>
+        </div>
+
+        <v-progress-linear
+          :indeterminate="stage.indeterminate"
+          :model-value="stage.percentValue"
+          :color="activeRun.cancelling ? 'error' : stage.color"
+          height="6"
+          rounded
+          :data-testid="`active-run-stage-bar-${stage.key}`"
+        />
+
+        <div
+          v-if="stage.activeItemsLabel"
+          class="text-caption text-medium-emphasis text-truncate mt-1"
+          style="max-width: 100%"
+        >
+          {{ stage.activeItemsLabel }}
+        </div>
+      </div>
     </div>
+
+    <template v-else>
+      <v-progress-linear
+        :indeterminate="isIndeterminate"
+        :model-value="progressValue"
+        :color="activeRun.cancelling ? 'error' : phaseColor"
+        height="8"
+        rounded
+        class="mb-2"
+        data-testid="active-run-progress-bar"
+      />
+
+      <div
+        class="d-flex flex-wrap align-center justify-space-between ga-2 text-caption text-medium-emphasis mb-3"
+        data-testid="active-run-detail"
+      >
+        <span class="text-truncate" style="max-width: 100%">{{ primaryDetail }}</span>
+        <span v-if="secondaryDetail" class="mono-code flex-shrink-0">{{ secondaryDetail }}</span>
+      </div>
+    </template>
 
     <v-row dense class="pt-2 border-t" data-testid="active-run-metrics">
       <v-col cols="6" sm="3">
@@ -134,8 +192,10 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import {
   formatBytes,
   formatDuration,
+  formatSpeed,
   formatVisualDupesSummary,
   type ActiveRunInfo,
+  type TransferStageProgress,
 } from '../api/client'
 
 const props = withDefaults(
@@ -181,6 +241,8 @@ const summary = computed(() => props.activeRun?.summary ?? null)
 
 const phaseLabel = computed(() => {
   switch (progress.value?.phase) {
+    case 'downloading_and_extracting':
+      return 'Downloading & Extracting'
     case 'downloading':
       return 'Downloading'
     case 'extracting':
@@ -198,6 +260,8 @@ const phaseLabel = computed(() => {
 
 const phaseIcon = computed(() => {
   switch (progress.value?.phase) {
+    case 'downloading_and_extracting':
+      return 'mdi-cloud-sync-outline'
     case 'downloading':
       return 'mdi-cloud-download-outline'
     case 'extracting':
@@ -215,6 +279,7 @@ const phaseIcon = computed(() => {
 
 const phaseColor = computed(() => {
   switch (progress.value?.phase) {
+    case 'downloading_and_extracting':
     case 'downloading':
       return 'info'
     case 'extracting':
@@ -224,6 +289,83 @@ const phaseColor = computed(() => {
     default:
       return 'warning'
   }
+})
+
+interface StageRowView {
+  key: 'downloading' | 'extracting'
+  label: string
+  icon: string
+  color: string
+  status: string
+  statusText: string
+  speedLabel: string
+  bytesLabel: string
+  percentLabel: string
+  percentValue: number
+  indeterminate: boolean
+  activeItemsLabel: string
+}
+
+function buildStageRow(
+  key: 'downloading' | 'extracting',
+  stage: TransferStageProgress,
+): StageRowView {
+  const isDownload = key === 'downloading'
+  const baseColor = isDownload ? 'info' : 'secondary'
+  const color = stage.status === 'completed' ? 'success' : baseColor
+  const partsText =
+    stage.items_total > 0 ? `${stage.items_done}/${stage.items_total} parts` : ''
+  let statusText = partsText
+  if (stage.status === 'completed') {
+    statusText = partsText ? `Done · ${partsText}` : 'Done'
+  } else if (stage.status === 'waiting') {
+    statusText = stage.detail || (isDownload ? 'Queued...' : 'Waiting for archive...')
+  } else if (stage.active_count > 0) {
+    const activePrefix = `${stage.active_count} active`
+    statusText = partsText ? `${activePrefix} · ${partsText}` : activePrefix
+  }
+
+  const speedLabel = stage.status === 'active' ? formatSpeed(stage.speed_bps) : ''
+  const bytesLabel =
+    stage.bytes_total > 0
+      ? `${formatBytes(stage.bytes_done)} / ${formatBytes(stage.bytes_total)}`
+      : ''
+  const percentLabel =
+    stage.percent != null && !Number.isNaN(stage.percent)
+      ? `${Math.round(stage.percent)}%`
+      : ''
+  const activeItemsLabel =
+    stage.status === 'active' && stage.active_items.length > 0
+      ? stage.active_items.join(', ')
+      : ''
+
+  return {
+    key,
+    label: isDownload ? 'Download' : 'Extract',
+    icon: isDownload ? 'mdi-cloud-download-outline' : 'mdi-folder-zip-outline',
+    color,
+    status: stage.status,
+    statusText,
+    speedLabel,
+    bytesLabel,
+    percentLabel,
+    percentValue: stage.percent ?? 0,
+    indeterminate: stage.status === 'active' && stage.percent == null,
+    activeItemsLabel,
+  }
+}
+
+const stageRows = computed<StageRowView[]>(() => {
+  const stages = progress.value?.stages
+  if (!stages) return []
+  const rows: StageRowView[] = []
+  if (stages.downloading && stages.downloading.status !== 'waiting') {
+    rows.push(buildStageRow('downloading', stages.downloading))
+  }
+  if (stages.extracting && stages.extracting.status !== 'waiting') {
+    rows.push(buildStageRow('extracting', stages.extracting))
+  }
+  return rows
 })
 
 const isIndeterminate = computed(() => progress.value?.percent == null)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 import logging
 from pathlib import Path
@@ -170,82 +171,129 @@ def check_staging_disk_space(
     return required, available
 
 
-def extract_batch_zips(
-    zip_paths: list[Path],
+def check_pre_download_disk_space(
+    target_dir: Path,
+    *,
+    total_compressed_bytes: int,
+    remaining_download_bytes: int,
+    multiplier: float = 2.5,
+) -> tuple[int, int]:
+    """Fail fast before downloading a Drive batch if staging lacks space for zips + extraction.
+
+    Equates mathematically to `available_after_download >= total_compressed * multiplier`:
+        available_before >= remaining_download_bytes + total_compressed_bytes * multiplier.
+    """
+    compressed = max(0, int(total_compressed_bytes))
+    remaining = max(0, int(remaining_download_bytes))
+    required = remaining + int(compressed * multiplier)
+
+    check_path = target_dir
+    while not check_path.exists() and check_path.parent != check_path:
+        check_path = check_path.parent
+    available = shutil.disk_usage(check_path).free
+
+    if available < required:
+        raise InsufficientDiskSpaceError(
+            f"Insufficient disk space in {check_path}: need ~{_format_bytes(required)} "
+            f"(remaining_download={_format_bytes(remaining)}, "
+            f"batch_compressed={_format_bytes(compressed)}, multiplier={multiplier:g}x), "
+            f"available={_format_bytes(available)}"
+        )
+
+    logger.info(
+        "Pre-download disk space check passed: need ~%s (remaining_download=%s, batch_compressed=%s), available %s",
+        _format_bytes(required),
+        _format_bytes(remaining),
+        _format_bytes(compressed),
+        _format_bytes(available),
+    )
+    return required, available
+
+
+def extract_single_zip(
+    zpath: Path,
     extract_dir: Path,
     *,
-    disk_space_multiplier: float = 2.5,
+    check_part_disk_space: bool = False,
+    path_locks: Optional[list[threading.Lock]] = None,
     cancel_event: Optional[threading.Event] = None,
+    abort_event: Optional[threading.Event] = None,
     progress: Optional[RunProgressTracker] = None,
-) -> Path:
-    """Extract all zip parts of a Takeout batch into one unified working directory."""
-    extract_dir.mkdir(parents=True, exist_ok=True)
-    check_staging_disk_space(zip_paths, extract_dir, multiplier=disk_space_multiplier)
+) -> int:
+    """Extract one zip archive safely into `extract_dir` (thread-safe when `path_locks` is shared)."""
 
-    total_zips = len(zip_paths)
-    total_uncompressed = 0
-    if progress is not None:
-        for zpath in zip_paths:
-            try:
-                with zipfile.ZipFile(zpath, "r") as zf:
-                    for info in zf.infolist():
-                        total_uncompressed += max(0, info.file_size)
-            except zipfile.BadZipFile:
-                pass
-        progress.update_transfer(
-            phase="extracting",
-            current_item=zip_paths[0].name if zip_paths else None,
-            items_done=0,
-            items_total=total_zips,
-            bytes_done=0,
-            bytes_total=total_uncompressed,
-            percent=0.0 if (total_uncompressed > 0 or total_zips > 0) else 100.0,
-            detail=f"Extracting {total_zips} archive(s)...",
-        )
+    def _check_stop() -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise SyncCancelledError("Sync run cancelled by user during zip extraction.")
+        if abort_event is not None and abort_event.is_set():
+            raise ExtractionError("Aborted extraction due to pipeline failure.")
+
+    _check_stop()
+    if not zpath.exists():
+        raise ExtractionError(f"Zip archive not found: {zpath}")
+
+    extract_dir.mkdir(parents=True, exist_ok=True)
+    resolved_root = extract_dir.resolve()
+    logger.info("Extracting %s -> %s", zpath.name, extract_dir)
 
     extracted_bytes = 0
     last_reported_bytes = 0
-    resolved_root = extract_dir.resolve()
-    for zip_idx, zpath in enumerate(zip_paths, 1):
-        if cancel_event is not None and cancel_event.is_set():
-            raise SyncCancelledError("Sync run cancelled by user during zip extraction.")
-        logger.info("Extracting %s -> %s", zpath.name, extract_dir)
-        if progress is not None:
-            progress.update_transfer(
-                phase="extracting",
-                current_item=zpath.name,
-                items_done=zip_idx,
-                items_total=total_zips,
-                bytes_done=extracted_bytes,
-                bytes_total=total_uncompressed,
-            )
-        try:
-            with zipfile.ZipFile(zpath, "r") as zf:
-                for member in zf.infolist():
-                    if cancel_event is not None and cancel_event.is_set():
-                        raise SyncCancelledError(
-                            "Sync run cancelled by user during zip extraction."
-                        )
-                    # Normalize and defend against zip-slip path traversal
-                    member_path = (resolved_root / member.filename).resolve()
-                    try:
-                        member_path.relative_to(resolved_root)
-                    except ValueError as exc:
-                        raise ExtractionError(
-                            f"Unsafe zip member path {member.filename!r} in {zpath}"
-                        ) from exc
 
-                    if member.is_dir():
-                        member_path.mkdir(parents=True, exist_ok=True)
-                        continue
+    try:
+        with zipfile.ZipFile(zpath, "r") as zf:
+            members = zf.infolist()
+            part_uncompressed = sum(max(0, m.file_size) for m in members)
 
-                    member_path.parent.mkdir(parents=True, exist_ok=True)
+            if check_part_disk_space and part_uncompressed > 0:
+                check_path = extract_dir
+                while not check_path.exists() and check_path.parent != check_path:
+                    check_path = check_path.parent
+                available = shutil.disk_usage(check_path).free
+                part_required = int(part_uncompressed * 1.1)
+                if available < part_required:
+                    raise InsufficientDiskSpaceError(
+                        f"Insufficient disk space in {check_path} while extracting {zpath.name}: "
+                        f"need ~{_format_bytes(part_required)} "
+                        f"(uncompressed={_format_bytes(part_uncompressed)}), "
+                        f"available={_format_bytes(available)}"
+                    )
+
+            if progress is not None:
+                progress.update_stage_part(
+                    "extracting",
+                    zpath.name,
+                    bytes_done=0,
+                    bytes_total=part_uncompressed,
+                    active=True,
+                )
+
+            for member in members:
+                _check_stop()
+                # Normalize and defend against zip-slip path traversal
+                member_path = (resolved_root / member.filename).resolve()
+                try:
+                    member_path.relative_to(resolved_root)
+                except ValueError as exc:
+                    raise ExtractionError(
+                        f"Unsafe zip member path {member.filename!r} in {zpath}"
+                    ) from exc
+
+                if member.is_dir():
+                    member_path.mkdir(parents=True, exist_ok=True)
+                    continue
+
+                member_path.parent.mkdir(parents=True, exist_ok=True)
+                lock = (
+                    path_locks[hash(member_path) % len(path_locks)]
+                    if path_locks
+                    else None
+                )
+
+                def _write_member() -> None:
+                    nonlocal extracted_bytes, last_reported_bytes
                     with zf.open(member, "r") as src, open(member_path, "wb") as dst:
                         while True:
-                            if cancel_event is not None and cancel_event.is_set():
-                                raise SyncCancelledError(
-                                    "Sync run cancelled by user during zip extraction."
-                                )
+                            _check_stop()
                             chunk = src.read(4 * 1024 * 1024)
                             if not chunk:
                                 break
@@ -255,30 +303,114 @@ def extract_batch_zips(
                                 extracted_bytes - last_reported_bytes >= 2 * 1024 * 1024
                             ):
                                 last_reported_bytes = extracted_bytes
-                                progress.update_transfer(
-                                    phase="extracting",
-                                    current_item=zpath.name,
-                                    items_done=zip_idx,
-                                    items_total=total_zips,
-                                    bytes_done=min(total_uncompressed, extracted_bytes)
-                                    if total_uncompressed > 0
-                                    else extracted_bytes,
-                                    bytes_total=total_uncompressed,
+                                progress.update_stage_part(
+                                    "extracting",
+                                    zpath.name,
+                                    bytes_done=extracted_bytes,
+                                    bytes_total=part_uncompressed,
+                                    active=True,
                                 )
-            if progress is not None:
-                last_reported_bytes = extracted_bytes
-                progress.update_transfer(
-                    phase="extracting",
-                    current_item=zpath.name,
-                    items_done=zip_idx,
-                    items_total=total_zips,
-                    bytes_done=min(total_uncompressed, extracted_bytes)
-                    if total_uncompressed > 0
-                    else extracted_bytes,
-                    bytes_total=total_uncompressed,
-                )
-        except zipfile.BadZipFile as exc:
-            raise ExtractionError(f"Failed to extract {zpath}: {exc}") from exc
+
+                if lock is not None:
+                    with lock:
+                        _write_member()
+                else:
+                    _write_member()
+
+        if progress is not None:
+            progress.update_stage_part(
+                "extracting",
+                zpath.name,
+                bytes_done=part_uncompressed if part_uncompressed > 0 else extracted_bytes,
+                bytes_total=part_uncompressed if part_uncompressed > 0 else extracted_bytes,
+                active=False,
+                completed=True,
+            )
+    except zipfile.BadZipFile as exc:
+        raise ExtractionError(f"Failed to extract {zpath}: {exc}") from exc
+
+    return extracted_bytes
+
+
+def extract_batch_zips(
+    zip_paths: list[Path],
+    extract_dir: Path,
+    *,
+    disk_space_multiplier: float = 2.5,
+    max_workers: int = 1,
+    cancel_event: Optional[threading.Event] = None,
+    progress: Optional[RunProgressTracker] = None,
+    thread_name_prefix: Optional[str] = None,
+) -> Path:
+    """Extract all zip parts of a Takeout batch into one unified working directory."""
+    extract_dir.mkdir(parents=True, exist_ok=True)
+    check_staging_disk_space(zip_paths, extract_dir, multiplier=disk_space_multiplier)
+
+    if progress is not None:
+        parts_info: list[tuple[str, int]] = []
+        for zpath in zip_paths:
+            part_uncompressed = 0
+            try:
+                with zipfile.ZipFile(zpath, "r") as zf:
+                    part_uncompressed = sum(max(0, info.file_size) for info in zf.infolist())
+            except zipfile.BadZipFile:
+                part_uncompressed = zpath.stat().st_size if zpath.exists() else 0
+            parts_info.append((zpath.name, part_uncompressed))
+        progress.begin_pipeline_transfer(
+            parts=parts_info,
+            has_downloads=False,
+            has_extraction=True,
+            detail=f"Extracting {len(zip_paths)} archive(s)...",
+        )
+
+    worker_count = max(1, min(int(max_workers), len(zip_paths))) if zip_paths else 1
+    if worker_count == 1:
+        for zpath in zip_paths:
+            extract_single_zip(
+                zpath,
+                extract_dir,
+                check_part_disk_space=False,
+                cancel_event=cancel_event,
+                progress=progress,
+            )
+    else:
+        path_locks = [threading.Lock() for _ in range(256)]
+        abort_event = threading.Event()
+        first_error: Optional[BaseException] = None
+        prefix = thread_name_prefix or "sync-ext"
+        with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix=prefix) as pool:
+            future_map = {
+                pool.submit(
+                    extract_single_zip,
+                    zpath,
+                    extract_dir,
+                    check_part_disk_space=False,
+                    path_locks=path_locks,
+                    cancel_event=cancel_event,
+                    abort_event=abort_event,
+                    progress=progress,
+                ): zpath
+                for zpath in zip_paths
+            }
+            for fut in as_completed(future_map):
+                try:
+                    fut.result()
+                except CancelledError:
+                    continue
+                except BaseException as exc:
+                    abort_event.set()
+                    if first_error is None or isinstance(exc, SyncCancelledError):
+                        first_error = exc
+                    for other in future_map:
+                        other.cancel()
+
+        if cancel_event is not None and cancel_event.is_set():
+            raise SyncCancelledError("Sync run cancelled by user during zip extraction.")
+        if first_error is not None:
+            raise first_error
+
+    if progress is not None:
+        progress.complete_stage("extracting")
 
     return extract_dir
 

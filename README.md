@@ -236,6 +236,8 @@ docker run --rm -v "$(pwd)/tests:/app/tests:ro" photounbox:test
 | `WRITE_FAVORITES_METADATA` | `true` | Embed Google Photos `favorited: true` items as standard `XMP:Rating=5` (recognized by Immich, Apple Photos, DigiKam, PhotoPrism, Lightroom). |
 | `WRITE_PEOPLE_METADATA` | `true` | Embed Google Photos `people` names into `XMP-iptcExt:PersonInImage`, `XMP-dc:Subject`, and `IPTC:Keywords` (still images), merged non-destructively with existing tags. |
 | `DRIVE_SETTLE_SECONDS` | `300` | Wait until remote Drive zips are at least N seconds old before downloading. |
+| `DOWNLOAD_WORKERS` | `3` | Concurrent Google Drive archive part downloads per batch using HTTP streaming with automatic `Range` resume (`1` disables parallel downloads). |
+| `EXTRACT_WORKERS` | `2` | Concurrent zip extraction workers pipelined behind downloads (`2` is ideal for SSDs; set `1` on spinning HDDs to avoid seek thrashing). |
 | `DISK_SPACE_MULTIPLIER` | `2.5` | Minimum free staging space factor relative to compressed archive size. |
 | `PUID` / `PGID` | *(unset)* | Optional UID/GID ownership applied to created files and directories. |
 | `TZ` | `UTC` | Timezone for EXIF local timestamps and cron scheduling. |

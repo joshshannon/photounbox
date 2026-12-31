@@ -1147,7 +1147,52 @@ def test_web_ui_live_run_progress_and_summary_overlay(app_config: AppConfig) -> 
         snap = tracker.snapshot()
         assert snap["phase"] == "downloading"
         assert snap["percent"] == 50.0
+        assert snap["stages"] is None
         assert tracker.snapshot_summary()["new_imported"] == 11
+
+        # Dual-stage pipelined download + extract snapshot
+        tracker.begin_pipeline_transfer(
+            parts=[("part-001.zip", 1000), ("part-002.zip", 1000)],
+            has_downloads=True,
+            has_extraction=True,
+        )
+        # While downloading first part before extraction begins -> phase is "downloading"
+        tracker.update_stage_part("downloading", "part-001.zip", bytes_done=400, active=True)
+        dl_only_snap = client.get("/api/status").json()["active_run"]["progress"]
+        assert dl_only_snap["phase"] == "downloading"
+        assert dl_only_snap["percent"] == 20.0
+        assert dl_only_snap["stages"]["downloading"]["status"] == "active"
+        assert dl_only_snap["stages"]["extracting"]["status"] == "waiting"
+
+        # Once part 1 finishes downloading and starts extracting alongside part 2 -> "downloading_and_extracting"
+        tracker.update_stage_part(
+            "downloading", "part-001.zip", bytes_done=1000, active=False, completed=True
+        )
+        tracker.update_stage_part(
+            "downloading", "part-002.zip", bytes_done=500, active=True
+        )
+        tracker.update_stage_part(
+            "extracting", "part-001.zip", bytes_done=500, bytes_total=1000, active=True
+        )
+        dual_snap = client.get("/api/status").json()["active_run"]["progress"]
+        assert dual_snap["phase"] == "downloading_and_extracting"
+        assert dual_snap["stages"]["downloading"]["items_done"] == 1
+        assert dual_snap["stages"]["downloading"]["items_total"] == 2
+        assert dual_snap["stages"]["downloading"]["active_items"] == ["part-002.zip"]
+        assert dual_snap["stages"]["downloading"]["percent"] == 75.0
+        assert dual_snap["stages"]["extracting"]["active_items"] == ["part-001.zip"]
+        assert dual_snap["stages"]["extracting"]["percent"] == 25.0
+        assert dual_snap["percent"] == 50.0
+
+        # Once all downloads complete while extraction finishes tail part -> "extracting"
+        tracker.update_stage_part(
+            "downloading", "part-002.zip", bytes_done=1000, active=False, completed=True
+        )
+        tracker.complete_stage("downloading")
+        tail_snap = client.get("/api/status").json()["active_run"]["progress"]
+        assert tail_snap["phase"] == "extracting"
+        assert tail_snap["stages"]["downloading"]["status"] == "completed"
+        assert tail_snap["stages"]["extracting"]["status"] == "active"
     finally:
         coordinator._active_run = None
 

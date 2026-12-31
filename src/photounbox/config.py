@@ -150,6 +150,8 @@ class AppConfig:
     rename_pattern: str = "{YYYY}-{MM}-{DD}_{HH}-{mm}-{ss}_{original_stem}"
     drive_settle_seconds: int = 300
     disk_space_multiplier: float = 2.5
+    download_workers: int = 3
+    extract_workers: int = 2
 
     puid: Optional[int] = None
     pgid: Optional[int] = None
@@ -329,6 +331,22 @@ class AppConfig:
                         f"{defaults.drive_settle_seconds}s",
                         self.drive_settle_seconds != defaults.drive_settle_seconds,
                         "Wait time after last Drive modification before downloading a batch",
+                    ),
+                    _val_item(
+                        "DOWNLOAD_WORKERS",
+                        "Parallel Download Workers",
+                        str(self.download_workers),
+                        str(defaults.download_workers),
+                        self.download_workers != defaults.download_workers,
+                        "Concurrent Google Drive archive part downloads per batch (1 disables parallel downloads)",
+                    ),
+                    _val_item(
+                        "EXTRACT_WORKERS",
+                        "Parallel Extract Workers",
+                        str(self.extract_workers),
+                        str(defaults.extract_workers),
+                        self.extract_workers != defaults.extract_workers,
+                        "Concurrent zip extraction workers pipelined behind downloads (1 recommended for HDD, 2+ for SSD)",
                     ),
                 ],
             },
@@ -676,6 +694,8 @@ def load_app_config(env: Optional[Mapping[str, str]] = None) -> AppConfig:
         or "{YYYY}-{MM}-{DD}_{HH}-{mm}-{ss}_{original_stem}",
         drive_settle_seconds=_parse_int(source.get("DRIVE_SETTLE_SECONDS"), 300, minimum=0),
         disk_space_multiplier=disk_mult,
+        download_workers=_parse_int(source.get("DOWNLOAD_WORKERS"), 3, minimum=1),
+        extract_workers=_parse_int(source.get("EXTRACT_WORKERS"), 2, minimum=1),
         puid=_parse_optional_int(source.get("PUID")),
         pgid=_parse_optional_int(source.get("PGID")),
         tz=tz_name,

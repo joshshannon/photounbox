@@ -504,6 +504,7 @@ function runProgressInlineLabel(run: SyncRunItem): string {
   const p = run.progress ?? (status.value?.active_run?.run_id === run.id ? status.value.active_run.progress : null)
   if (!p) return ''
   const phaseNames: Record<string, string> = {
+    downloading_and_extracting: 'Downloading & Extracting',
     downloading: 'Downloading',
     extracting: 'Extracting',
     processing: 'Processing',

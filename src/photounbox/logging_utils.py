@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 import threading
 import time
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 LOG_FORMAT = "%(asctime)s %(levelname)-7s [%(name)s] %(message)s"
 LOG_DATEFMT = "%Y-%m-%dT%H:%M:%S%z"
@@ -40,25 +40,39 @@ class RingBufferLogHandler(logging.Handler):
 
 
 class _ThreadFilter(logging.Filter):
-    """Allow only log records emitted from a specific worker thread."""
+    """Allow log records emitted from the run worker thread or its child worker pool threads."""
 
-    def __init__(self, thread_id: int) -> None:
+    def __init__(self, thread_id: int, thread_name_prefix: Optional[str] = None) -> None:
         super().__init__()
         self.thread_id = thread_id
+        self.thread_name_prefix = thread_name_prefix or ""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        return record.thread == self.thread_id
+        if record.thread == self.thread_id:
+            return True
+        if self.thread_name_prefix and (record.threadName or "").startswith(
+            self.thread_name_prefix
+        ):
+            return True
+        return False
 
 
 class RunFileLogHandler(logging.FileHandler):
-    """Writes log lines from a single sync run worker thread to /data/logs/run-<id>.log."""
+    """Writes log lines from a single sync run (and its worker pool) to /data/logs/run-<id>.log."""
 
-    def __init__(self, log_path: Path, *, thread_id: int) -> None:
+    def __init__(
+        self,
+        log_path: Path,
+        *,
+        thread_id: int,
+        thread_name_prefix: Optional[str] = None,
+    ) -> None:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         super().__init__(str(log_path), mode="a", encoding="utf-8")
         self.thread_id = thread_id
+        self.thread_name_prefix = thread_name_prefix or ""
         self.setFormatter(logging.Formatter(fmt=LOG_FORMAT, datefmt=LOG_DATEFMT))
-        self.addFilter(_ThreadFilter(thread_id))
+        self.addFilter(_ThreadFilter(thread_id, thread_name_prefix=thread_name_prefix))
 
     def emit(self, record: logging.LogRecord) -> None:
         super().emit(record)
@@ -340,6 +354,100 @@ class RunSummary:
         logger.info("%sCOMBINED_SUMMARY %s", prefix, json.dumps(self.to_dict(), sort_keys=False))
 
 
+@dataclass
+class _TransferStageState:
+    """Thread-unsafe internal tracker for one concurrent transfer stage (caller holds lock)."""
+
+    items_total: int = 0
+    part_bytes: dict[str, int] = field(default_factory=dict)
+    part_totals: dict[str, int] = field(default_factory=dict)
+    active_parts: list[str] = field(default_factory=list)
+    completed_parts: set[str] = field(default_factory=set)
+    reused_parts: set[str] = field(default_factory=set)
+    started_at: Optional[float] = None
+    samples: deque[tuple[float, int]] = field(default_factory=deque)
+    completed: bool = False
+    detail: Optional[str] = None
+
+    @property
+    def bytes_done(self) -> int:
+        return sum(self.part_bytes.values())
+
+    @property
+    def bytes_total(self) -> int:
+        return sum(self.part_totals.values())
+
+    @property
+    def active_transfer_bytes(self) -> int:
+        return sum(v for k, v in self.part_bytes.items() if k not in self.reused_parts)
+
+    @property
+    def status(self) -> str:
+        if self.completed or (self.items_total > 0 and len(self.completed_parts) >= self.items_total):
+            return "completed"
+        if self.active_parts or self.completed_parts:
+            return "active"
+        return "waiting"
+
+    @property
+    def percent(self) -> Optional[float]:
+        if self.status == "completed":
+            return 100.0
+        total = self.bytes_total
+        if total > 0:
+            return round(max(0.0, min(100.0, (self.bytes_done / total) * 100.0)), 1)
+        if self.items_total > 0:
+            return round(
+                max(0.0, min(100.0, (len(self.completed_parts) / self.items_total) * 100.0)),
+                1,
+            )
+        return None
+
+    def record_sample(self, now: float) -> None:
+        transferred = self.active_transfer_bytes
+        if self.started_at is None:
+            self.started_at = now
+        if self.samples and (now - self.samples[-1][0]) < 0.2:
+            self.samples[-1] = (now, transferred)
+        else:
+            self.samples.append((now, transferred))
+        cutoff = now - 8.0
+        while len(self.samples) > 2 and self.samples[1][0] < cutoff:
+            self.samples.popleft()
+
+    def speed_bps(self, now: float) -> Optional[float]:
+        if self.status != "active" or not self.active_parts:
+            return None
+        cutoff = now - 8.0
+        while len(self.samples) > 2 and self.samples[1][0] < cutoff:
+            self.samples.popleft()
+        if len(self.samples) >= 2:
+            dt = self.samples[-1][0] - self.samples[0][0]
+            db = self.samples[-1][1] - self.samples[0][1]
+            if dt >= 0.35 and db > 0:
+                return round(db / dt, 1)
+        if self.started_at is not None:
+            dt = now - self.started_at
+            transferred = self.active_transfer_bytes
+            if dt >= 0.35 and transferred > 0:
+                return round(transferred / dt, 1)
+        return None
+
+    def to_dict(self, now: float) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "items_done": len(self.completed_parts),
+            "items_total": self.items_total,
+            "active_count": len(self.active_parts),
+            "active_items": list(self.active_parts),
+            "bytes_done": self.bytes_done,
+            "bytes_total": self.bytes_total,
+            "percent": self.percent,
+            "speed_bps": self.speed_bps(now),
+            "detail": self.detail,
+        }
+
+
 class RunProgressTracker:
     """Thread-safe live progress and running-totals tracker for an active sync run."""
 
@@ -359,6 +467,8 @@ class RunProgressTracker:
         self._detail: Optional[str] = "Starting sync run..."
         self._run_summary: Optional[RunSummary] = None
         self._active_batch_summary: Optional[BatchSummary] = None
+        self._download_stage: Optional[_TransferStageState] = None
+        self._extract_stage: Optional[_TransferStageState] = None
 
     def bind_run_summary(self, run_summary: RunSummary) -> None:
         with self._lock:
@@ -424,6 +534,160 @@ class RunProgressTracker:
             self._bytes_total = max(0, bytes_total)
             self._percent = None if percent is None else round(max(0.0, min(100.0, percent)), 1)
             self._detail = detail
+            self._download_stage = None
+            self._extract_stage = None
+
+    def _sync_stage_summary_locked(self) -> None:
+        dl = self._download_stage
+        ex = self._extract_stage
+        if dl is not None and ex is not None:
+            dl_status = dl.status
+            ex_status = ex.status
+            dl_pct = dl.percent if dl.percent is not None else 0.0
+            ex_pct = ex.percent if ex.percent is not None else 0.0
+            if dl_status == "completed" and ex_status != "completed":
+                self._phase = "extracting"
+                self._percent = round(max(0.0, min(100.0, ex_pct)), 1)
+            elif ex_status == "waiting" and dl_status != "completed":
+                self._phase = "downloading"
+                self._percent = round(max(0.0, min(100.0, dl_pct)), 1)
+            else:
+                self._phase = "downloading_and_extracting"
+                self._percent = round(max(0.0, min(100.0, (dl_pct + ex_pct) / 2.0)), 1)
+            self._items_done = len(ex.completed_parts)
+            self._items_total = ex.items_total
+            self._bytes_done = dl.bytes_done + ex.bytes_done
+            self._bytes_total = dl.bytes_total + ex.bytes_total
+            active_all = dl.active_parts + [p for p in ex.active_parts if p not in dl.active_parts]
+            self._current_item = active_all[0] if active_all else self._current_item
+        elif dl is not None:
+            self._phase = "downloading"
+            self._percent = dl.percent
+            self._items_done = len(dl.completed_parts)
+            self._items_total = dl.items_total
+            self._bytes_done = dl.bytes_done
+            self._bytes_total = dl.bytes_total
+            self._current_item = dl.active_parts[0] if dl.active_parts else self._current_item
+        elif ex is not None:
+            self._phase = "extracting"
+            self._percent = ex.percent
+            self._items_done = len(ex.completed_parts)
+            self._items_total = ex.items_total
+            self._bytes_done = ex.bytes_done
+            self._bytes_total = ex.bytes_total
+            self._current_item = ex.active_parts[0] if ex.active_parts else self._current_item
+
+    def begin_pipeline_transfer(
+        self,
+        *,
+        parts: Sequence[tuple[str, int]],
+        has_downloads: bool,
+        has_extraction: bool = True,
+        detail: Optional[str] = None,
+    ) -> None:
+        """Initialize single- or dual-stage concurrent progress tracking for a batch."""
+        part_totals = {name: max(0, int(size)) for name, size in parts}
+        count = len(parts)
+        with self._lock:
+            self._download_stage = (
+                _TransferStageState(
+                    items_total=count,
+                    part_totals=dict(part_totals),
+                    detail=f"Downloading {count} archive part(s)...",
+                )
+                if has_downloads
+                else None
+            )
+            self._extract_stage = (
+                _TransferStageState(
+                    items_total=count,
+                    part_totals=dict(part_totals),
+                    detail=(
+                        "Waiting for first archive..."
+                        if has_downloads
+                        else f"Extracting {count} archive(s)..."
+                    ),
+                )
+                if has_extraction
+                else None
+            )
+            self._current_item = parts[0][0] if parts else None
+            self._detail = detail
+            self._sync_stage_summary_locked()
+
+    def update_stage_part(
+        self,
+        stage: str,
+        part_name: str,
+        *,
+        bytes_done: Optional[int] = None,
+        bytes_total: Optional[int] = None,
+        active: Optional[bool] = None,
+        completed: bool = False,
+        reused: bool = False,
+        detail: Optional[str] = None,
+    ) -> None:
+        """Thread-safely update byte/part progress for one concurrent worker."""
+        now = time.monotonic()
+        with self._lock:
+            target = (
+                self._download_stage
+                if stage == "downloading"
+                else self._extract_stage
+                if stage == "extracting"
+                else None
+            )
+            if target is None:
+                return
+            if bytes_total is not None:
+                target.part_totals[part_name] = max(0, int(bytes_total))
+            if reused:
+                target.reused_parts.add(part_name)
+            if bytes_done is not None:
+                capped = max(0, int(bytes_done))
+                known_total = target.part_totals.get(part_name, 0)
+                if known_total > 0:
+                    capped = min(known_total, capped)
+                target.part_bytes[part_name] = capped
+            if active is True:
+                if part_name not in target.active_parts:
+                    target.active_parts.append(part_name)
+                if not reused:
+                    target.record_sample(now)
+            elif active is False:
+                if part_name in target.active_parts:
+                    target.active_parts.remove(part_name)
+            if completed:
+                if part_name in target.active_parts:
+                    target.active_parts.remove(part_name)
+                target.completed_parts.add(part_name)
+                if bytes_done is None and part_name in target.part_totals:
+                    target.part_bytes[part_name] = target.part_totals[part_name]
+                if not reused:
+                    target.record_sample(now)
+            elif not reused and bytes_done is not None:
+                target.record_sample(now)
+            if detail is not None:
+                target.detail = detail
+            self._sync_stage_summary_locked()
+
+    def complete_stage(self, stage: str, *, detail: Optional[str] = None) -> None:
+        """Mark a pipeline stage as fully completed."""
+        with self._lock:
+            target = (
+                self._download_stage
+                if stage == "downloading"
+                else self._extract_stage
+                if stage == "extracting"
+                else None
+            )
+            if target is None:
+                return
+            target.completed = True
+            target.active_parts.clear()
+            if detail is not None:
+                target.detail = detail
+            self._sync_stage_summary_locked()
 
     def update_transfer(
         self,
@@ -443,6 +707,8 @@ class RunProgressTracker:
             elif items_total > 0:
                 percent = (items_done / items_total) * 100.0
         with self._lock:
+            self._download_stage = None
+            self._extract_stage = None
             self._phase = phase
             self._current_item = current_item
             self._items_done = max(0, items_done)
@@ -462,6 +728,8 @@ class RunProgressTracker:
     ) -> None:
         percent = (items_done / items_total) * 100.0 if items_total > 0 else 100.0
         with self._lock:
+            self._download_stage = None
+            self._extract_stage = None
             self._phase = "processing"
             self._current_item = current_item
             self._items_done = max(0, items_done)
@@ -472,7 +740,15 @@ class RunProgressTracker:
             self._detail = None
 
     def snapshot(self) -> dict[str, Any]:
+        now = time.monotonic()
         with self._lock:
+            stages: Optional[dict[str, Any]] = None
+            if self._download_stage is not None or self._extract_stage is not None:
+                stages = {}
+                if self._download_stage is not None:
+                    stages["downloading"] = self._download_stage.to_dict(now)
+                if self._extract_stage is not None:
+                    stages["extracting"] = self._extract_stage.to_dict(now)
             return {
                 "phase": self._phase,
                 "account": self._account,
@@ -486,6 +762,7 @@ class RunProgressTracker:
                 "bytes_total": self._bytes_total,
                 "percent": self._percent,
                 "detail": self._detail,
+                "stages": stages,
             }
 
     def snapshot_summary(self) -> dict[str, Any]:

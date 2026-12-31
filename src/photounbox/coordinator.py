@@ -228,7 +228,11 @@ class SyncCoordinator:
         if run_id is not None:
             try:
                 log_file = run_log_path(self.config.run_logs_dir, run_id)
-                run_handler = RunFileLogHandler(log_file, thread_id=threading.get_ident())
+                run_handler = RunFileLogHandler(
+                    log_file,
+                    thread_id=threading.get_ident(),
+                    thread_name_prefix=f"sync-run-{run_id}-",
+                )
                 root_logger.addHandler(run_handler)
                 self._active_log_handler = run_handler
             except Exception as exc:

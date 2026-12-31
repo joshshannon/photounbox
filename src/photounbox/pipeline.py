@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
+import inspect
 import logging
 import os
 from pathlib import Path
@@ -20,6 +22,7 @@ from .drive_fetcher import (
     DriveFetchError,
     ExportBatch,
     GoogleDriveFetcher,
+    RemoteZipFile,
     discover_local_inbox_batches,
 )
 from .exif_writer import ExifToolError, ExifToolWrapper
@@ -27,8 +30,10 @@ from .extractor import (
     DiscoveredMedia,
     ExtractionError,
     InsufficientDiskSpaceError,
+    check_pre_download_disk_space,
     discover_media_files,
     extract_batch_zips,
+    extract_single_zip,
     is_phash_eligible_image,
 )
 from .logging_utils import BatchSummary, RunProgressTracker, RunSummary
@@ -371,6 +376,220 @@ class SyncPipeline:
             selected.append(acc)
         return selected
 
+    def _supports_pipelined_download(self) -> bool:
+        """Return True if the configured drive_fetcher.download_batch accepts `on_part_ready`."""
+        try:
+            sig = inspect.signature(self.drive_fetcher.download_batch)
+        except (TypeError, ValueError):
+            return False
+        return "on_part_ready" in sig.parameters
+
+    def _download_and_extract_batch(
+        self,
+        batch: ExportBatch,
+        *,
+        work_dir: Path,
+        db: Optional[DedupeDB],
+    ) -> bool:
+        """Download (if from Drive) and extract all parts of a single batch into `work_dir`.
+
+        For Drive batches using the native fetcher, downloads run concurrently while each
+        already-staged or newly finished archive part is immediately extracted in parallel.
+        Returns False if the batch has no zip archives to process.
+        """
+        run_tag = f"sync-run-{self.run_id}" if self.run_id is not None else "sync"
+        dl_prefix = f"{run_tag}-dl"
+        ext_prefix = f"{run_tag}-ext"
+
+        if not batch.is_from_drive:
+            if not batch.local_zips:
+                logger.warning("Batch (%s, %s) has no zip files", batch.account, batch.batch_id)
+                return False
+            if work_dir.exists():
+                shutil.rmtree(work_dir)
+            extract_batch_zips(
+                batch.local_zips,
+                work_dir,
+                disk_space_multiplier=self.config.disk_space_multiplier,
+                max_workers=self.config.extract_workers,
+                cancel_event=self.cancel_event,
+                progress=self.progress,
+                thread_name_prefix=ext_prefix,
+            )
+            return True
+
+        # Fallback for custom Drive fetcher subclasses/fakes without `on_part_ready`
+        if not self._supports_pipelined_download():
+            try:
+                self.drive_fetcher.download_batch(
+                    batch,
+                    db=db,
+                    cancel_event=self.cancel_event,
+                    progress=self.progress,
+                )
+            except TypeError:
+                try:
+                    self.drive_fetcher.download_batch(
+                        batch,
+                        db=db,
+                        cancel_event=self.cancel_event,
+                    )
+                except TypeError:
+                    self.drive_fetcher.download_batch(batch, db=db)
+
+            if not batch.local_zips:
+                logger.warning("Batch (%s, %s) has no zip files", batch.account, batch.batch_id)
+                return False
+            if work_dir.exists():
+                shutil.rmtree(work_dir)
+            extract_batch_zips(
+                batch.local_zips,
+                work_dir,
+                disk_space_multiplier=self.config.disk_space_multiplier,
+                max_workers=self.config.extract_workers,
+                cancel_event=self.cancel_event,
+                progress=self.progress,
+                thread_name_prefix=ext_prefix,
+            )
+            return True
+
+        if not batch.remote_files:
+            logger.warning("Batch (%s, %s) has no zip files", batch.account, batch.batch_id)
+            return False
+
+        # Upfront disk space check before downloading any bytes from Drive
+        dest_dir = self.config.staging_dir / batch.account / batch.batch_id
+        total_compressed = 0
+        remaining_download = 0
+        has_pending_downloads = False
+        for rf in batch.remote_files:
+            size = max(0, rf.size)
+            total_compressed += size
+            reused = self.drive_fetcher.find_reused_staged_zip(batch, rf)
+            if reused is None:
+                has_pending_downloads = True
+                tmp_path = dest_dir / f".{rf.name}.part"
+                already_partial = 0
+                if tmp_path.is_file():
+                    p_size = tmp_path.stat().st_size
+                    if rf.size < 0 or p_size <= rf.size:
+                        already_partial = p_size
+                remaining_download += max(0, size - already_partial)
+
+        if total_compressed > 0:
+            check_pre_download_disk_space(
+                self.config.staging_dir,
+                total_compressed_bytes=total_compressed,
+                remaining_download_bytes=remaining_download,
+                multiplier=self.config.disk_space_multiplier,
+            )
+
+        if work_dir.exists():
+            shutil.rmtree(work_dir)
+        work_dir.mkdir(parents=True, exist_ok=True)
+
+        if self.progress is not None:
+            self.progress.begin_pipeline_transfer(
+                parts=[(rf.name, max(0, rf.size)) for rf in batch.remote_files],
+                has_downloads=has_pending_downloads,
+                has_extraction=True,
+                detail=(
+                    f"Downloading & extracting {len(batch.remote_files)} archive part(s)..."
+                    if has_pending_downloads
+                    else f"Extracting {len(batch.remote_files)} staged archive part(s)..."
+                ),
+            )
+
+        extract_workers = max(1, min(int(self.config.extract_workers), len(batch.remote_files)))
+        pipeline_abort = threading.Event()
+        path_locks = [threading.Lock() for _ in range(256)]
+        extract_futures: list[Future[int]] = []
+        futures_lock = threading.Lock()
+        first_extract_error: list[BaseException] = []
+
+        def _extract_worker(zpath: Path) -> int:
+            try:
+                return extract_single_zip(
+                    zpath,
+                    work_dir,
+                    check_part_disk_space=True,
+                    path_locks=path_locks,
+                    cancel_event=self.cancel_event,
+                    abort_event=pipeline_abort,
+                    progress=self.progress,
+                )
+            except BaseException as exc:
+                pipeline_abort.set()
+                with futures_lock:
+                    if not first_extract_error or isinstance(exc, SyncCancelledError):
+                        first_extract_error.append(exc)
+                raise
+
+        download_error: Optional[BaseException] = None
+        with ThreadPoolExecutor(
+            max_workers=extract_workers, thread_name_prefix=ext_prefix
+        ) as extract_pool:
+
+            def _on_part_ready(_rf: RemoteZipFile, local_path: Path, _reused: bool) -> None:
+                if pipeline_abort.is_set() or (
+                    self.cancel_event is not None and self.cancel_event.is_set()
+                ):
+                    return
+                with futures_lock:
+                    if not pipeline_abort.is_set():
+                        extract_futures.append(extract_pool.submit(_extract_worker, local_path))
+
+            try:
+                self.drive_fetcher.download_batch(
+                    batch,
+                    db=db,
+                    cancel_event=self.cancel_event,
+                    abort_event=pipeline_abort,
+                    progress=self.progress,
+                    on_part_ready=_on_part_ready,
+                    max_workers=self.config.download_workers,
+                    thread_name_prefix=dl_prefix,
+                )
+            except BaseException as exc:
+                download_error = exc
+                pipeline_abort.set()
+                with futures_lock:
+                    for fut in extract_futures:
+                        fut.cancel()
+
+            # Wait for all submitted extraction tasks to finish or unwind cleanly
+            for fut in as_completed(list(extract_futures)):
+                try:
+                    fut.result()
+                except CancelledError:
+                    continue
+                except BaseException as exc:
+                    pipeline_abort.set()
+                    with futures_lock:
+                        if not first_extract_error or isinstance(exc, SyncCancelledError):
+                            first_extract_error.append(exc)
+
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            raise SyncCancelledError("Sync run cancelled by user.")
+        if first_extract_error:
+            # Prefer the root extraction error if extraction aborted downloads
+            if download_error is not None and "Aborted download due to pipeline failure" in str(
+                download_error
+            ):
+                raise first_extract_error[0]
+            if download_error is None:
+                raise first_extract_error[0]
+        if download_error is not None:
+            raise download_error
+
+        if not batch.local_zips:
+            logger.warning("Batch (%s, %s) has no zip files", batch.account, batch.batch_id)
+            return False
+
+        if self.progress is not None:
+            self.progress.complete_stage("extracting")
+        return True
+
     def _process_batch(
         self,
         batch: ExportBatch,
@@ -400,41 +619,9 @@ class SyncPipeline:
 
         fatal_error = False
         try:
-            # Download ALL parts of Drive batch before extracting
-            if batch.is_from_drive:
-                try:
-                    self.drive_fetcher.download_batch(
-                        batch,
-                        db=db,
-                        cancel_event=self.cancel_event,
-                        progress=self.progress,
-                    )
-                except TypeError:
-                    try:
-                        # Backwards-compatible fallback for custom subclasses/fakes without progress
-                        self.drive_fetcher.download_batch(
-                            batch,
-                            db=db,
-                            cancel_event=self.cancel_event,
-                        )
-                    except TypeError:
-                        # Backwards-compatible fallback for custom subclasses/fakes without cancel_event
-                        self.drive_fetcher.download_batch(batch, db=db)
-
-            if not batch.local_zips:
-                logger.warning("Batch (%s, %s) has no zip files", batch.account, batch.batch_id)
+            has_archives = self._download_and_extract_batch(batch, work_dir=work_dir, db=db)
+            if not has_archives:
                 return batch_summary
-
-            if work_dir.exists():
-                shutil.rmtree(work_dir)
-
-            extract_batch_zips(
-                batch.local_zips,
-                work_dir,
-                disk_space_multiplier=self.config.disk_space_multiplier,
-                cancel_event=self.cancel_event,
-                progress=self.progress,
-            )
 
             discovered = discover_media_files(work_dir)
             batch_summary.total_files = len(discovered)
@@ -640,51 +827,6 @@ class SyncPipeline:
                 batch_summary.exact_dupes_skipped_same_account += 1
             else:
                 batch_summary.exact_dupes_skipped_cross_account += 1
-
-            # Enrich active library copy if this re-exported sidecar carries newly added Favorites/People
-            want_fav = bool(self.config.write_favorites_metadata and takeout_meta.favorited)
-            want_people = (
-                takeout_meta.people
-                if (self.config.write_people_metadata and takeout_meta.has_people)
-                else ()
-            )
-            if (want_fav or want_people) and not self.config.dry_run and db is not None:
-                target_rec: Optional[MediaRecord] = existing_exact
-                if (
-                    target_rec.status != "active"
-                    and target_rec.duplicate_of_id is not None
-                ):
-                    linked = db.get_by_id(target_rec.duplicate_of_id)
-                    if linked is not None and linked.status == "active":
-                        target_rec = linked
-                if target_rec is not None and target_rec.status == "active" and target_rec.dest_path:
-                    target_file = Path(target_rec.dest_path)
-                    if target_file.is_file():
-                        try:
-                            enrich_res = self.exiftool.enrich_existing_file(
-                                target_file,
-                                tz=self.tz,
-                                favorited=want_fav,
-                                people=want_people,
-                            )
-                            if enrich_res.updated and target_rec.id is not None:
-                                batch_summary.metadata_merged += 1
-                                db.update_metadata_after_rescue(
-                                    target_rec.id,
-                                    final_sha256=compute_sha256(target_file),
-                                    file_size=target_file.stat().st_size,
-                                    has_gps=target_rec.has_gps or enrich_res.has_gps,
-                                    has_description=(
-                                        target_rec.has_description or enrich_res.has_description
-                                    ),
-                                )
-                        except ExifToolError as exc:
-                            logger.warning(
-                                "ExifTool enrichment warning for %s: %s",
-                                target_file.name,
-                                exc,
-                            )
-                            batch_summary.metadata_warnings += 1
 
             # If a Live Photo still was already imported earlier, let its companion video still find it
             if (

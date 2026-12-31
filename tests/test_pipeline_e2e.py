@@ -801,3 +801,360 @@ def test_force_resync_and_clear_processed_batches_reprocesses_completed_drive_ba
     assert restored.accounts["account_a"].batches_processed == 1
     assert restored.accounts["account_a"].restored_missing == 1
     assert imported_photo.is_file()
+
+
+def test_streaming_download_resumes_via_range_and_downloads_parts_in_parallel(
+    app_config: AppConfig, tmp_path: Path, monkeypatch
+) -> None:
+    """Streaming downloads must download multiple parts concurrently and seamlessly resume
+    dropped connections using HTTP Range headers."""
+    import threading
+    from photounbox import drive_fetcher as df_mod
+
+    payloads = {
+        "f1": b"A" * 4096 + b"B" * 4096,
+        "f2": b"C" * 8192,
+        "f3": b"D" * 8192,
+    }
+    state_lock = threading.Lock()
+    active_downloads = 0
+    max_concurrent = 0
+    f1_attempts = 0
+    range_headers_seen: list[str] = []
+    ready_events: list[tuple[str, bool]] = []
+    barrier = threading.Barrier(2, timeout=5.0)
+
+    class _FakeResp:
+        def __init__(self, status_code: int, chunks: list[bytes], headers: dict[str, str]):
+            self.status_code = status_code
+            self._chunks = chunks
+            self.headers = headers
+            self.text = ""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def iter_content(self, chunk_size: int = 1024):
+            for ch in self._chunks:
+                yield ch
+
+    class _FakeSession:
+        def get(self, url: str, headers: dict[str, str] | None = None, **_kwargs):
+            nonlocal active_downloads, max_concurrent, f1_attempts
+            file_id = url.split("/files/")[1].split("?")[0]
+            hdrs = headers or {}
+            if "Range" in hdrs:
+                with state_lock:
+                    range_headers_seen.append(hdrs["Range"])
+
+            with state_lock:
+                active_downloads += 1
+                max_concurrent = max(max_concurrent, active_downloads)
+
+            try:
+                if file_id in ("f2", "f3"):
+                    # Wait briefly so both workers overlap concurrently
+                    barrier.wait()
+
+                data = payloads[file_id]
+                if file_id == "f1":
+                    with state_lock:
+                        f1_attempts += 1
+                        attempt = f1_attempts
+                    if attempt == 1:
+                        # Drop stream halfway through on first attempt!
+                        return _FakeResp(200, [data[:4096]], {})
+                    assert hdrs.get("Range") == "bytes=4096-"
+                    return _FakeResp(
+                        206,
+                        [data[4096:]],
+                        {"Content-Range": f"bytes 4096-{len(data) - 1}/{len(data)}"},
+                    )
+
+                return _FakeResp(200, [data[:4096], data[4096:]], {})
+            finally:
+                with state_lock:
+                    active_downloads -= 1
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(df_mod.GoogleDriveFetcher, "_wait_backoff", staticmethod(lambda *a, **k: None))
+
+    acc = AccountRecord(id=1, name="alice", email="alice@example.com", refresh_token="ref")
+    batch_id = "takeout-20261101T000000Z"
+    batch = ExportBatch(
+        account="alice",
+        batch_id=batch_id,
+        source="drive",
+        remote_account=acc,
+        remote_files=[
+            RemoteZipFile(file_id="f1", name=f"{batch_id}-001.zip", size=len(payloads["f1"]), mod_time=None, part_num=1),
+            RemoteZipFile(file_id="f2", name=f"{batch_id}-002.zip", size=len(payloads["f2"]), mod_time=None, part_num=2),
+            RemoteZipFile(file_id="f3", name=f"{batch_id}-003.zip", size=len(payloads["f3"]), mod_time=None, part_num=3),
+        ],
+    )
+    app_config.download_workers = 3
+    fetcher = GoogleDriveFetcher(app_config, session_factory=lambda _creds: _FakeSession())
+    monkeypatch.setattr(fetcher, "_build_credentials", lambda _acc, db=None, force_refresh=False: object())
+
+    paths = fetcher.download_batch(
+        batch,
+        on_part_ready=lambda rf, p, reused: ready_events.append((rf.name, reused)),
+    )
+
+    assert len(paths) == 3
+    assert [p.name for p in paths] == [f"{batch_id}-001.zip", f"{batch_id}-002.zip", f"{batch_id}-003.zip"]
+    assert paths[0].read_bytes() == payloads["f1"]
+    assert paths[1].read_bytes() == payloads["f2"]
+    assert paths[2].read_bytes() == payloads["f3"]
+    assert max_concurrent >= 2
+    assert range_headers_seen == ["bytes=4096-"]
+    assert len(ready_events) == 3
+    assert all(reused is False for _, reused in ready_events)
+
+
+def test_pipelined_download_and_extract_overlaps_reused_and_downloaded_parts(
+    app_config: AppConfig, tmp_path: Path, monkeypatch
+) -> None:
+    """In a multi-part Drive batch, already-staged parts start extracting while remaining
+    parts are still downloading, cross-part photo+JSON still match, and _work is cleaned up."""
+    import threading
+    from photounbox import pipeline as pipeline_mod
+    from photounbox.extractor import extract_single_zip as real_extract_single_zip
+    from photounbox.logging_utils import RunProgressTracker
+
+    ts = int(datetime(2024, 7, 15, 16, 0, 0, tzinfo=timezone.utc).timestamp())
+    img1 = save_image(tmp_path / "p1.jpg", width=640, height=480, seed=201).read_bytes()
+    img2 = save_image(tmp_path / "p2.jpg", width=640, height=480, seed=202).read_bytes()
+
+    batch_id = "takeout-20261102T000000Z"
+    # Part 1 is already staged on disk; Part 2 holds img2; Part 3 holds img2's JSON sidecar
+    p1_path = write_zip(
+        app_config.staging_dir / "alice" / batch_id / f"{batch_id}-001.zip",
+        {
+            "Takeout/Google Photos/Photos from 2024/IMG_P1.jpg": img1,
+            "Takeout/Google Photos/Photos from 2024/IMG_P1.jpg.json": make_takeout_json(
+                title="IMG_P1.jpg", taken_ts=ts
+            ),
+        },
+    )
+    p2_bytes = write_zip(
+        tmp_path / "src_p2.zip",
+        {
+            "Takeout/Google Photos/Photos from 2024/IMG_P2.jpg": img2,
+            "Takeout/archive_browser.html": b"<html>part2</html>",
+        },
+    ).read_bytes()
+    p3_bytes = write_zip(
+        tmp_path / "src_p3.zip",
+        {
+            "Takeout/Google Photos/Photos from 2024/IMG_P2.jpg.supplemental-metadata.json": make_takeout_json(
+                title="IMG_P2.jpg", taken_ts=ts + 120, geo=(40.7128, -74.006, 10.0)
+            ),
+            "Takeout/archive_browser.html": b"<html>part3</html>",
+        },
+    ).read_bytes()
+
+    part1_extracted = threading.Event()
+    observed_overlap = False
+
+    def _tracking_extract(zpath: Path, *args, **kwargs):
+        res = real_extract_single_zip(zpath, *args, **kwargs)
+        if zpath.name == f"{batch_id}-001.zip":
+            part1_extracted.set()
+        return res
+
+    monkeypatch.setattr(pipeline_mod, "extract_single_zip", _tracking_extract)
+
+    payloads = {"f2": p2_bytes, "f3": p3_bytes}
+
+    class _FakeResp:
+        def __init__(self, data: bytes):
+            self.status_code = 200
+            self.headers: dict[str, str] = {}
+            self.text = ""
+            self._data = data
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def iter_content(self, chunk_size: int = 1024):
+            yield self._data
+
+    class _OverlapSession:
+        def get(self, url: str, **_kwargs):
+            nonlocal observed_overlap
+            file_id = url.split("/files/")[1].split("?")[0]
+            if file_id == "f2":
+                # Verify part 1 actually extracted while part 2 is still in the downloader!
+                if part1_extracted.wait(timeout=5.0):
+                    observed_overlap = True
+            return _FakeResp(payloads[file_id])
+
+        def close(self) -> None:
+            pass
+
+    with DedupeDB(app_config.db_path) as db:
+        acc = db.upsert_account(
+            name="alice",
+            email="alice@example.com",
+            drive_folder="Takeout",
+            access_token="tok",
+            refresh_token="ref",
+        )
+
+    class _StreamingListFetcher(GoogleDriveFetcher):
+        def list_batches(self, account, *, db=None, now_utc=None):
+            return [
+                ExportBatch(
+                    account=account.name,
+                    batch_id=batch_id,
+                    source="drive",
+                    remote_account=account,
+                    remote_files=[
+                        RemoteZipFile("f1", f"{batch_id}-001.zip", p1_path.stat().st_size, None, 1),
+                        RemoteZipFile("f2", f"{batch_id}-002.zip", len(p2_bytes), None, 2),
+                        RemoteZipFile("f3", f"{batch_id}-003.zip", len(p3_bytes), None, 3),
+                    ],
+                )
+            ]
+
+    app_config.download_workers = 2
+    app_config.extract_workers = 2
+    fetcher = _StreamingListFetcher(app_config, session_factory=lambda _creds: _OverlapSession())
+    monkeypatch.setattr(fetcher, "_build_credentials", lambda _acc, db=None, force_refresh=False: object())
+
+    tracker = RunProgressTracker()
+    summary = SyncPipeline(app_config, drive_fetcher=fetcher, progress=tracker).run()
+
+    assert observed_overlap is True, "Reused part 1 should extract before part 2 finishes downloading"
+    assert summary.total_errors == 0
+    assert summary.accounts["alice"].new_imported == 2
+    assert summary.accounts["alice"].gps_written == 1
+    assert summary.accounts["alice"].unmatched_json == 0
+    assert not (app_config.staging_dir / "_work").exists()
+
+
+def test_pre_download_disk_space_check_fails_fast_before_downloading(
+    app_config: AppConfig, monkeypatch
+) -> None:
+    """If staging lacks space for remaining downloads + extraction, fail before any HTTP download."""
+    with DedupeDB(app_config.db_path) as db:
+        db.upsert_account(
+            name="alice",
+            email="alice@example.com",
+            drive_folder="Takeout",
+            access_token="tok",
+            refresh_token="ref",
+        )
+
+    download_called = False
+
+    def _fail_session(_creds):
+        nonlocal download_called
+        download_called = True
+        raise AssertionError("Download session should never be opened when disk space is insufficient")
+
+    class _LargeBatchFetcher(GoogleDriveFetcher):
+        def list_batches(self, account, *, db=None, now_utc=None):
+            return [
+                ExportBatch(
+                    account=account.name,
+                    batch_id="takeout-20261103T000000Z",
+                    source="drive",
+                    remote_account=account,
+                    remote_files=[
+                        RemoteZipFile("f1", "takeout-20261103T000000Z-001.zip", 50_000_000_000, None, 1),
+                    ],
+                )
+            ]
+
+    fake_usage = type("Usage", (), {"total": 1000, "used": 950, "free": 50})()
+    fetcher = _LargeBatchFetcher(app_config, session_factory=_fail_session)
+    with patch("photounbox.extractor.shutil.disk_usage", return_value=fake_usage):
+        summary = SyncPipeline(app_config, drive_fetcher=fetcher).run()
+
+    assert download_called is False
+    assert summary.total_errors == 1
+    assert any("Insufficient disk space" in d for d in summary.collect_failure_details())
+
+
+def test_parallel_extract_batch_zips_and_worker_thread_log_capture(
+    tmp_path: Path
+) -> None:
+    """Parallel zip extraction handles shared member paths safely, and RunFileLogHandler
+    captures log lines emitted from worker threads sharing its thread_name_prefix."""
+    import logging
+    import threading
+    from photounbox.extractor import extract_batch_zips
+    from photounbox.logging_utils import RunFileLogHandler
+
+    z1 = write_zip(
+        tmp_path / "p1.zip",
+        {
+            "Takeout/archive_browser.html": b"<html>1</html>",
+            "Takeout/Google Photos/Photos from 2024/a.jpg": b"aaa",
+        },
+    )
+    z2 = write_zip(
+        tmp_path / "p2.zip",
+        {
+            "Takeout/archive_browser.html": b"<html>2</html>",
+            "Takeout/Google Photos/Photos from 2024/b.jpg": b"bbb",
+        },
+    )
+    z3 = write_zip(
+        tmp_path / "p3.zip",
+        {
+            "Takeout/archive_browser.html": b"<html>3</html>",
+            "Takeout/Google Photos/Photos from 2024/c.jpg": b"ccc",
+        },
+    )
+
+    log_path = tmp_path / "run-42.log"
+    handler = RunFileLogHandler(
+        log_path,
+        thread_id=threading.get_ident(),
+        thread_name_prefix="sync-run-42-",
+    )
+    root = logging.getLogger()
+    root.addHandler(handler)
+    try:
+        out = extract_batch_zips(
+            [z1, z2, z3],
+            tmp_path / "work",
+            max_workers=2,
+            thread_name_prefix="sync-run-42-ext",
+        )
+        # Log from an unrelated thread must NOT leak into run-42.log
+        unrelated_done = threading.Event()
+
+        def _other_thread() -> None:
+            logging.getLogger("photounbox.test").info("UNRELATED_THREAD_MSG")
+            unrelated_done.set()
+
+        t = threading.Thread(target=_other_thread, name="unrelated-http-worker")
+        t.start()
+        t.join(timeout=5.0)
+        assert unrelated_done.is_set()
+    finally:
+        root.removeHandler(handler)
+        handler.close()
+
+    assert (out / "Takeout/Google Photos/Photos from 2024/a.jpg").read_bytes() == b"aaa"
+    assert (out / "Takeout/Google Photos/Photos from 2024/b.jpg").read_bytes() == b"bbb"
+    assert (out / "Takeout/Google Photos/Photos from 2024/c.jpg").read_bytes() == b"ccc"
+    assert (out / "Takeout/archive_browser.html").is_file()
+
+    log_text = log_path.read_text(encoding="utf-8")
+    assert "Extracting p1.zip" in log_text
+    assert "Extracting p2.zip" in log_text
+    assert "Extracting p3.zip" in log_text
+    assert "UNRELATED_THREAD_MSG" not in log_text

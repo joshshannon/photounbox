@@ -100,6 +100,17 @@ def test_load_app_config_env_parsing() -> None:
     with pytest.raises(ConfigError, match="Invalid EDIT_POLICY"):
         load_app_config({"EDIT_POLICY": "delete_everything"})
 
+    # DOWNLOAD_WORKERS / EXTRACT_WORKERS defaults and validation
+    assert cfg.download_workers == 3
+    assert cfg.extract_workers == 2
+    cfg_workers = load_app_config({"DOWNLOAD_WORKERS": "4", "EXTRACT_WORKERS": "1"})
+    assert cfg_workers.download_workers == 4
+    assert cfg_workers.extract_workers == 1
+    with pytest.raises(ConfigError, match="must be >= 1"):
+        load_app_config({"DOWNLOAD_WORKERS": "0"})
+    with pytest.raises(ConfigError, match="must be >= 1"):
+        load_app_config({"EXTRACT_WORKERS": "0"})
+
 
 def test_load_app_config_oidc_auth_settings() -> None:
     cfg = load_app_config(
