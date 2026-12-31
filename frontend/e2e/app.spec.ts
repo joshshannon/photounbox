@@ -1574,11 +1574,12 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     expect(mobileLightboxMetrics.closeRight).toBeLessThanOrEqual(
       mobileLightboxMetrics.viewportWidth + 1,
     )
-    expect(mobileLightboxMetrics.closeWidth).toBeGreaterThanOrEqual(44)
-    expect(mobileLightboxMetrics.closeHeight).toBeGreaterThanOrEqual(44)
-    expect(mobileLightboxMetrics.infoHeight).toBeGreaterThanOrEqual(44)
-    expect(mobileLightboxMetrics.dlHeight).toBeGreaterThanOrEqual(44)
-    expect(mobileLightboxMetrics.purgeHeight).toBeGreaterThanOrEqual(44)
+    // Allow 0.5px tolerance for Chromium subpixel layout rounding (e.g. 43.999996px on a 44px button)
+    expect(mobileLightboxMetrics.closeWidth).toBeGreaterThanOrEqual(43.5)
+    expect(mobileLightboxMetrics.closeHeight).toBeGreaterThanOrEqual(43.5)
+    expect(mobileLightboxMetrics.infoHeight).toBeGreaterThanOrEqual(43.5)
+    expect(mobileLightboxMetrics.dlHeight).toBeGreaterThanOrEqual(43.5)
+    expect(mobileLightboxMetrics.purgeHeight).toBeGreaterThanOrEqual(43.5)
     expect(mobileLightboxMetrics.purgeRight).toBeLessThanOrEqual(
       mobileLightboxMetrics.viewportWidth + 1,
     )
