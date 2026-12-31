@@ -54,6 +54,7 @@
     <ActiveRunProgressCard
       v-if="status?.running && status.active_run"
       :active-run="status.active_run"
+      @open-logs="openActiveRunLogs"
     />
 
     <!-- Filter Bar -->
@@ -358,161 +359,15 @@
     </AppDialog>
 
     <!-- Per-Run Log Viewer Dialog -->
-    <AppDialog
-      v-model="runLogsDialogOpen"
-      :title="`Run #${selectedRun?.id ?? ''} Logs`"
-      :max-width="1040"
-      scrollable
-      fullscreen-on-mobile
-      close-label="Close"
-      close-aria-label="Close run logs"
-      test-id="run-logs-dialog"
-      header-test-id="run-logs-dialog-header"
-      header-meta-test-id="run-logs-header-meta"
-      header-actions-test-id="run-logs-header-actions"
-      close-icon-test-id="close-run-logs-btn"
-      close-button-test-id="close-run-logs-footer-btn"
-      body-class="d-flex flex-column"
-    >
-      <template #header-meta>
-        <v-chip
-          v-if="selectedRun"
-          size="x-small"
-          variant="tonal"
-          :color="runStatusColor(selectedRun.status)"
-        >
-          {{ selectedRun.status }}
-        </v-chip>
-        <v-chip v-if="selectedRun" size="x-small" variant="tonal" prepend-icon="mdi-timer-outline">
-          {{ runDurationLabel(selectedRun) }}
-        </v-chip>
-        <v-chip v-if="runLogsData" size="x-small" variant="tonal">
-          {{ formatBytes(runLogsData.size_bytes) }}
-        </v-chip>
-        <span v-if="selectedRun" class="text-caption text-medium-emphasis">
-          {{ formatDateTime(selectedRun.started_at) }}
-        </span>
-      </template>
-
-      <template #header-actions>
-        <v-btn
-          variant="text"
-          size="small"
-          prepend-icon="mdi-refresh"
-          :loading="runLogsLoading"
-          @click="refreshSelectedRunLogs"
-        >
-          Refresh
-        </v-btn>
-        <v-btn
-          variant="text"
-          size="small"
-          prepend-icon="mdi-content-copy"
-          :disabled="!filteredRunLogText"
-          @click="copySelectedRunLogs"
-        >
-          Copy
-        </v-btn>
-        <v-btn
-          v-if="selectedRun"
-          variant="tonal"
-          color="primary"
-          size="small"
-          prepend-icon="mdi-download-outline"
-          :href="`/api/runs/${selectedRun.id}/logs?download=true`"
-          data-testid="download-run-log-btn"
-        >
-          Download
-        </v-btn>
-      </template>
-
-      <div class="d-flex flex-wrap align-center ga-3 mb-3 flex-shrink-0">
-        <v-text-field
-          v-model="runLogSearch"
-          density="compact"
-          variant="outlined"
-          hide-details
-          clearable
-          prepend-inner-icon="mdi-magnify"
-          placeholder="Filter log lines (filename, account, error...)"
-          class="run-logs-search-field flex-grow-1"
-          data-testid="run-log-search"
-        />
-        <v-btn-toggle
-          v-model="runLogLevel"
-          mandatory
-          density="compact"
-          rounded="pill"
-          variant="outlined"
-          color="primary"
-          class="run-logs-level-toggle flex-shrink-0"
-        >
-          <v-btn value="all" size="small" data-testid="run-log-level-all">All</v-btn>
-          <v-btn value="warn" size="small" data-testid="run-log-level-warn">
-            Warn &amp; Error
-          </v-btn>
-          <v-btn value="error" size="small" data-testid="run-log-level-error">Errors</v-btn>
-        </v-btn-toggle>
-      </div>
-
-      <v-alert
-        v-if="runLogsData?.truncated"
-        type="info"
-        variant="tonal"
-        density="compact"
-        rounded="lg"
-        class="mb-3 flex-shrink-0"
-      >
-        Showing the trailing 512 KB of this run log. Click <strong>Download</strong> for the
-        complete file.
-      </v-alert>
-
-      <v-progress-linear
-        v-if="runLogsLoading && !runLogsData"
-        indeterminate
-        color="primary"
-        rounded
-        class="mb-3 flex-shrink-0"
-      />
-
-      <div
-        ref="runLogsEl"
-        :class="['logs-terminal', 'logs-terminal-dialog', { 'logs-terminal-dialog-fullscreen': xs }]"
-        data-testid="run-logs-terminal"
-        @scroll="onRunLogsScroll"
-      >
-        {{ filteredRunLogText || (runLogsLoading ? 'Loading run log...' : 'No matching log lines.') }}
-      </div>
-
-      <div class="d-flex flex-wrap align-center justify-space-between ga-2 mt-2 text-caption text-medium-emphasis flex-shrink-0">
-        <span data-testid="run-log-line-count">
-          Showing {{ filteredRunLogLines.length.toLocaleString() }} of
-          {{ allRunLogLines.length.toLocaleString() }} lines
-        </span>
-        <v-btn
-          v-if="!runLogsAutoFollow"
-          variant="tonal"
-          color="primary"
-          size="x-small"
-          prepend-icon="mdi-arrow-down"
-          data-testid="run-logs-jump-bottom-btn"
-          @click="jumpRunLogsToBottom"
-        >
-          Jump to bottom
-        </v-btn>
-        <span v-else-if="status?.config.run_log_retention_days">
-          Per-run logs are retained in /data/logs/ for {{ status.config.run_log_retention_days }} days
-        </span>
-      </div>
-    </AppDialog>
+    <RunLogsDialog v-model="runLogsDialogOpen" :run="selectedRun" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useDisplay } from 'vuetify'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import ActiveRunProgressCard from '../components/ActiveRunProgressCard.vue'
 import AppDialog from '../components/AppDialog.vue'
+import RunLogsDialog, { type RunLogTarget } from '../components/RunLogsDialog.vue'
 import {
   api,
   formatBytes,
@@ -522,16 +377,14 @@ import {
   RUN_STATUS_OPTIONS,
   runStatusColor,
   runStatusTooltip,
-  type RunLogsResponse,
+  type ActiveRunInfo,
   type SyncRunItem,
 } from '../api/client'
 import { useAppState } from '../composables/useAppState'
 import { useNotifications } from '../composables/useNotifications'
 
-const { xs } = useDisplay()
 const { status, runs, loadRuns, triggerSync, cancelSync } = useAppState()
 const { notify } = useNotifications()
-const SCROLL_BOTTOM_THRESHOLD_PX = 40
 const RUNS_PAGE_LIMIT = 200
 
 const selectedStatuses = ref<string[]>([])
@@ -627,38 +480,15 @@ onMounted(() => {
   loadFilteredRuns()
 })
 
-const runLogsEl = ref<HTMLElement | null>(null)
-const runLogsAutoFollow = ref(true)
 const deleteRunDialogOpen = ref(false)
 const runPendingDelete = ref<SyncRunItem | null>(null)
 const deletingRun = ref(false)
-
-function isNearBottom(el: HTMLElement | null): boolean {
-  if (!el) return true
-  return el.scrollHeight - el.scrollTop - el.clientHeight <= SCROLL_BOTTOM_THRESHOLD_PX
-}
-
-function onRunLogsScroll(): void {
-  runLogsAutoFollow.value = isNearBottom(runLogsEl.value)
-}
-
-function jumpRunLogsToBottom(): void {
-  runLogsAutoFollow.value = true
-  if (runLogsEl.value) {
-    runLogsEl.value.scrollTop = runLogsEl.value.scrollHeight
-  }
-}
 
 const nowTick = ref(Date.now())
 let durationTickTimer: number | null = null
 
 const runLogsDialogOpen = ref(false)
-const selectedRun = ref<SyncRunItem | null>(null)
-const runLogsData = ref<RunLogsResponse | null>(null)
-const runLogsLoading = ref(false)
-const runLogSearch = ref('')
-const runLogLevel = ref<'all' | 'warn' | 'error'>('all')
-let runLogPollTimer: number | null = null
+const selectedRun = ref<RunLogTarget | null>(null)
 
 const hasRunningItem = computed(
   () => Boolean(status.value?.running) || displayedRuns.value.some((r) => r.status === 'running'),
@@ -713,46 +543,7 @@ function runProgressInlineLabel(run: SyncRunItem): string {
   return p.percent != null ? `${label} ${Math.round(p.percent)}%` : label
 }
 
-const allRunLogLines = computed(() => {
-  const content = runLogsData.value?.content ?? ''
-  if (!content) return []
-  return content.replace(/\n$/, '').split('\n')
-})
-
-const filteredRunLogLines = computed(() => {
-  const query = (runLogSearch.value || '').trim().toLowerCase()
-  const level = runLogLevel.value
-  return allRunLogLines.value.filter((line) => {
-    if (level === 'error' && !/\b(ERROR|CRITICAL)\b/.test(line)) {
-      return false
-    }
-    if (level === 'warn' && !/\b(WARNING|ERROR|CRITICAL)\b/.test(line)) {
-      return false
-    }
-    if (query && !line.toLowerCase().includes(query)) {
-      return false
-    }
-    return true
-  })
-})
-
-const filteredRunLogText = computed(() => filteredRunLogLines.value.join('\n'))
-
-function stopRunLogPolling(): void {
-  if (runLogPollTimer !== null) {
-    window.clearInterval(runLogPollTimer)
-    runLogPollTimer = null
-  }
-}
-
-watch(runLogsDialogOpen, (isOpen) => {
-  if (!isOpen) {
-    stopRunLogPolling()
-  }
-})
-
 onUnmounted(() => {
-  stopRunLogPolling()
   if (durationTickTimer !== null) {
     window.clearInterval(durationTickTimer)
     durationTickTimer = null
@@ -794,64 +585,20 @@ async function confirmDeleteRun(): Promise<void> {
   }
 }
 
-async function fetchSelectedRunLogs(forceScroll = false): Promise<RunLogsResponse | null> {
-  if (!selectedRun.value) return null
-  const runId = selectedRun.value.id
-  runLogsLoading.value = true
-  try {
-    const res = await api.getRunLogs(runId)
-    if (selectedRun.value?.id !== runId) return null
-    const shouldScroll = forceScroll || runLogsAutoFollow.value
-    runLogsData.value = res
-    if (shouldScroll) {
-      await nextTick()
-      if (runLogsEl.value && (forceScroll || runLogsAutoFollow.value)) {
-        runLogsEl.value.scrollTop = runLogsEl.value.scrollHeight
-      }
-    }
-    if (!res.running) {
-      stopRunLogPolling()
-    }
-    return res
-  } catch (err) {
-    if (selectedRun.value?.id === runId) {
-      notify(err instanceof Error ? err.message : 'Failed to load run logs', 'error')
-      stopRunLogPolling()
-    }
-    return null
-  } finally {
-    runLogsLoading.value = false
-  }
-}
-
-async function openRunLogs(run: SyncRunItem): Promise<void> {
-  stopRunLogPolling()
+function openRunLogs(run: SyncRunItem): void {
   selectedRun.value = run
-  runLogsData.value = null
-  runLogSearch.value = ''
-  runLogLevel.value = 'all'
-  runLogsAutoFollow.value = true
   runLogsDialogOpen.value = true
-  const loaded = await fetchSelectedRunLogs(true)
-  if (runLogsDialogOpen.value && loaded?.running) {
-    runLogPollTimer = window.setInterval(() => {
-      if (!document.hidden && runLogsDialogOpen.value) {
-        fetchSelectedRunLogs(false)
-      }
-    }, 3000)
-  }
 }
 
-async function refreshSelectedRunLogs(): Promise<void> {
-  await fetchSelectedRunLogs(false)
-}
-
-async function copySelectedRunLogs(): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(filteredRunLogText.value)
-    notify('Run logs copied to clipboard', 'success')
-  } catch {
-    notify('Unable to access clipboard', 'warning')
+function openActiveRunLogs(activeRun: ActiveRunInfo): void {
+  if (activeRun.run_id == null) return
+  const matchingRun = displayedRuns.value.find((r) => r.id === activeRun.run_id)
+  selectedRun.value = matchingRun ?? {
+    id: activeRun.run_id,
+    status: 'running',
+    started_at: activeRun.started_at,
+    finished_at: null,
   }
+  runLogsDialogOpen.value = true
 }
 </script>

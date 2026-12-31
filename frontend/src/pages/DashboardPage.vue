@@ -62,7 +62,7 @@
     <ActiveRunProgressCard
       v-if="status?.running && status.active_run"
       :active-run="status.active_run"
-      show-logs-link
+      @open-logs="openActiveRunLogs"
     />
 
     <!-- MD3 KPI Row -->
@@ -505,6 +505,9 @@
         </v-row>
       </v-card-text>
     </v-card>
+
+    <!-- Per-Run Log Viewer Dialog -->
+    <RunLogsDialog v-model="runLogsDialogOpen" :run="selectedLogRun" />
   </div>
 </template>
 
@@ -512,6 +515,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import ActiveRunProgressCard from '../components/ActiveRunProgressCard.vue'
+import RunLogsDialog, { type RunLogTarget } from '../components/RunLogsDialog.vue'
 import {
   formatBytes,
   formatDateTime,
@@ -519,6 +523,7 @@ import {
   formatVisualDupesSummary,
   runStatusColor,
   runStatusTooltip,
+  type ActiveRunInfo,
   type SyncRunItem,
   type VolumeDiskUsage,
 } from '../api/client'
@@ -526,6 +531,21 @@ import { useAppState } from '../composables/useAppState'
 
 const router = useRouter()
 const { status, accounts, runs, triggerSync, cancelSync } = useAppState()
+
+const runLogsDialogOpen = ref(false)
+const selectedLogRun = ref<RunLogTarget | null>(null)
+
+function openActiveRunLogs(activeRun: ActiveRunInfo): void {
+  if (activeRun.run_id == null) return
+  const matchingRun = runs.value.find((r) => r.id === activeRun.run_id)
+  selectedLogRun.value = matchingRun ?? {
+    id: activeRun.run_id,
+    status: 'running',
+    started_at: activeRun.started_at,
+    finished_at: null,
+  }
+  runLogsDialogOpen.value = true
+}
 
 const nowTick = ref(Date.now())
 let durationTickTimer: number | null = null

@@ -700,6 +700,25 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
       await route.fulfill({ response, json })
     })
 
+    await page.route('**/api/runs/99/logs*', async (route) => {
+      const content = [
+        '2026-12-31T10:21:00-0500 INFO    [photounbox.coordinator] Starting sync run #99 (trigger=manual, dry_run=False)',
+        '2026-12-31T10:21:14-0500 INFO    [photounbox.drive_fetcher] Downloading takeout-20260807T030000Z-002.zip for alice',
+        '2026-12-31T10:22:03-0500 INFO    [photounbox.pipeline] Processing media files: 3,412 / 8,920 (IMG_4821.HEIC)',
+      ].join('\n')
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          run_id: 99,
+          running: true,
+          truncated: false,
+          size_bytes: content.length,
+          content,
+        }),
+      })
+    })
+
     await page.goto('/')
     await expect(page.getByTestId('run-state-chip')).toContainText('Syncing')
     await expect(page.getByTestId('header-stop-run-btn')).toHaveCount(0)
@@ -710,12 +729,15 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await expect(page.getByTestId('active-run-percent')).toContainText('71%')
     await expect(page.getByTestId('active-run-imported')).toContainText('142')
     await expect(page.getByTestId('active-run-exact-dupes')).toContainText('51')
+    await expect(page.getByTestId('active-run-logs-link')).toHaveCount(0)
+    await expect(page.getByTestId('active-run-logs-btn')).toContainText('View Logs')
     await page.waitForTimeout(200)
 
     const runningHeaderMetrics = await page.evaluate(() => {
       const themeBtn = document.querySelector('[data-testid="theme-switcher"]') as HTMLElement
       const userBtn = document.querySelector('[data-testid="user-menu-btn"]') as HTMLElement
       const chip = document.querySelector('[data-testid="run-state-chip"]') as HTMLElement
+      const logsBtn = document.querySelector('[data-testid="active-run-logs-btn"]') as HTMLElement
       return {
         pageOverflow: document.documentElement.scrollWidth > window.innerWidth,
         viewportWidth: window.innerWidth,
@@ -723,6 +745,7 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
         themeLeft: themeBtn.getBoundingClientRect().left,
         themeRight: themeBtn.getBoundingClientRect().right,
         userRight: userBtn.getBoundingClientRect().right,
+        logsBtnRight: logsBtn.getBoundingClientRect().right,
       }
     })
     expect(runningHeaderMetrics.pageOverflow).toBe(false)
@@ -735,10 +758,22 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     expect(runningHeaderMetrics.userRight).toBeLessThanOrEqual(
       runningHeaderMetrics.viewportWidth + 1,
     )
+    expect(runningHeaderMetrics.logsBtnRight).toBeLessThanOrEqual(
+      runningHeaderMetrics.viewportWidth + 1,
+    )
 
     await page.screenshot({
       path: path.join(SCREENSHOT_DIR, 'vuetify-19-running-topbar-mobile-dark.png'),
     })
+
+    // Clicking View Logs on Dashboard opens the per-run logs dialog directly without navigating away
+    await page.getByTestId('active-run-logs-btn').click()
+    await expect(page).toHaveURL(/\/$/)
+    await expect(page.getByTestId('run-logs-dialog')).toBeVisible()
+    await expect(page.getByTestId('run-logs-dialog')).toContainText('Run #99 Logs')
+    await expect(page.getByTestId('run-logs-terminal')).toContainText('Starting sync run #99')
+    await page.getByTestId('close-run-logs-btn').click()
+    await expect(page.getByTestId('run-logs-dialog')).toBeHidden()
 
     // Also verify desktop Active Run Progress Card on Dashboard & Sync Runs with live table row counts
     await page.setViewportSize({ width: 1440, height: 900 })
@@ -833,6 +868,7 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await expect(page.getByTestId('active-run-progress-card')).toBeVisible()
     await expect(page.getByTestId('active-run-phase-chip')).toContainText('Processing')
     await expect(page.getByTestId('active-run-percent')).toContainText('38%')
+    await expect(page.getByTestId('active-run-logs-btn')).toContainText('View Logs')
     await expect(page.getByTestId('runs-table')).toContainText('Processing 38%')
     await expect(page.getByTestId('runs-table')).toContainText('142')
     await expect(page.getByTestId('runs-table')).toContainText('51 exact')
@@ -841,6 +877,27 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
       path: path.join(SCREENSHOT_DIR, 'vuetify-22-active-run-runs-desktop-dark.png'),
     })
 
+    // Clicking View Logs on Sync Runs active card opens Run #99 Logs dialog
+    await page.getByTestId('active-run-logs-btn').click()
+    await expect(page.getByTestId('run-logs-dialog')).toBeVisible()
+    await expect(page.getByTestId('run-logs-dialog')).toContainText('Run #99 Logs')
+    await expect(page.getByTestId('run-logs-terminal')).toContainText('IMG_4821.HEIC')
+    await page.getByTestId('close-run-logs-btn').click()
+    await expect(page.getByTestId('run-logs-dialog')).toBeHidden()
+
+    // Verify Sync Runs active run card on mobile viewport as well
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.waitForTimeout(250)
+    const runsMobileOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth,
+    )
+    expect(runsMobileOverflow).toBe(false)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-34-active-run-runs-mobile-dark.png'),
+    })
+    await page.setViewportSize({ width: 1440, height: 900 })
+
+    await page.unroute('**/api/runs/99/logs*')
     await page.unroute('**/api/runs?*')
     await page.unroute('**/api/status*')
     await page.unroute('**/api/auth/me')

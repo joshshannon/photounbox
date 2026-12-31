@@ -4,7 +4,7 @@
     class="md3-card mb-5 pa-4 pa-sm-5"
     data-testid="active-run-progress-card"
   >
-    <div class="d-flex flex-wrap align-center justify-space-between ga-2 mb-3">
+    <div class="d-flex flex-column flex-sm-row flex-wrap align-stretch align-sm-center justify-space-between ga-2 mb-3">
       <div class="d-flex flex-wrap align-center ga-2 min-w-0">
         <v-chip
           size="small"
@@ -33,32 +33,33 @@
         </span>
       </div>
 
-      <div class="d-flex align-center ga-3 flex-shrink-0">
-        <span
-          class="text-caption text-medium-emphasis d-inline-flex align-center ga-1"
-          data-testid="active-run-elapsed"
-        >
-          <v-icon icon="mdi-timer-outline" size="14" />
-          {{ elapsedLabel }}
-        </span>
-        <span
-          v-if="percentDisplay !== null && stageRows.length === 0"
-          class="text-subtitle-2 font-weight-bold text-primary"
-          data-testid="active-run-percent"
-        >
-          {{ percentDisplay }}
-        </span>
+      <div class="d-flex align-center justify-space-between justify-sm-end ga-3 flex-shrink-0">
+        <div class="d-flex align-center ga-3">
+          <span
+            class="text-caption text-medium-emphasis d-inline-flex align-center ga-1"
+            data-testid="active-run-elapsed"
+          >
+            <v-icon icon="mdi-timer-outline" size="14" />
+            {{ elapsedLabel }}
+          </span>
+          <span
+            v-if="percentDisplay !== null && stageRows.length === 0"
+            class="text-subtitle-2 font-weight-bold text-primary"
+            data-testid="active-run-percent"
+          >
+            {{ percentDisplay }}
+          </span>
+        </div>
         <v-btn
-          v-if="showLogsLink"
-          variant="text"
+          v-if="activeRun.run_id != null"
+          variant="tonal"
           color="primary"
           size="small"
-          to="/runs"
           prepend-icon="mdi-text-box-outline"
-          class="px-2"
-          data-testid="active-run-logs-link"
+          data-testid="active-run-logs-btn"
+          @click="emit('open-logs', activeRun)"
         >
-          Sync Runs
+          View Logs
         </v-btn>
       </div>
     </div>
@@ -198,15 +199,13 @@ import {
   type TransferStageProgress,
 } from '../api/client'
 
-const props = withDefaults(
-  defineProps<{
-    activeRun: ActiveRunInfo | null
-    showLogsLink?: boolean
-  }>(),
-  {
-    showLogsLink: false,
-  },
-)
+const props = defineProps<{
+  activeRun: ActiveRunInfo | null
+}>()
+
+const emit = defineEmits<{
+  'open-logs': [activeRun: ActiveRunInfo]
+}>()
 
 const nowTick = ref(Date.now())
 let tickTimer: number | null = null
