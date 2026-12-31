@@ -278,9 +278,9 @@ class SyncPipeline:
 
                     acc_summary.log(logger, dry_run=self.config.dry_run)
 
-            # 2. Local-inbox fallback mode: process manually dropped zips in /staging
+            # 2. Local staging mode: process manually dropped zips in /staging
             if self.progress is not None:
-                self.progress.set_phase("discovering", detail="Scanning local staging inbox...")
+                self.progress.set_phase("discovering", detail="Scanning local staging...")
             local_batches = discover_local_inbox_batches(
                 self.config.staging_dir,
                 account_filter=account_filter,

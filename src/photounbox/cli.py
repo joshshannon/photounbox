@@ -39,7 +39,7 @@ def build_parser() -> argparse.ArgumentParser:
         sub.add_argument(
             "--account",
             default=None,
-            help="Process only a single connected account name (or local inbox).",
+            help="Process only a single connected account name (or local staging).",
         )
         sub.add_argument(
             "--dry-run",

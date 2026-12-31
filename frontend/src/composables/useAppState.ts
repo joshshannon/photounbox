@@ -147,7 +147,7 @@ export function useAppState() {
       })
       const modeLabel = opts.dryRun ? 'Dry-run' : 'Live sync'
       const scopeLabel = opts.localOnly
-        ? ' (local inbox)'
+        ? ' (local staging)'
         : opts.account
           ? ` for '${opts.account}'`
           : ''

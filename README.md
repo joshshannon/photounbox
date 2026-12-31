@@ -8,13 +8,14 @@
 
 A self-hosted, multi-account, viewer-agnostic Docker container that automatically fetches **Google Photos** Google Takeout `.zip` exports directly from multiple Google Drive accounts via the native Google Drive API, merges Google's `.json` sidecar metadata back into standard embedded EXIF/XMP/QuickTime tags via `exiftool`, deduplicates across all accounts (exact SHA-256 + perceptual image hashing), and outputs a single clean chronological `YYYY/MM/` media library.
 
-- **Pure Python + `exiftool` only** — zero coupling to Immich, `immich-go`, Plex, or any photo manager's API or database, and **no `rclone`, `ffmpeg`, or manual config files**.
-- **Built-in Material Design 3 Web UI (Vue 3 + Vite + Vuetify 4, port `8080`)** — Light / Dark / System mode, Dashboard with live active sync progress & **Storage / Disk Space telemetry** (per-account footprint, reclaimed space, mounted volume headroom), **Photo Library** browser (timeline scrubber, video & Live Photo playback, **Lightbox Info/EXIF drawer** showing camera/exposure, GPS, captions, Favorites & People tags, and multi-select permanent purge), 1-click Google OAuth 2.0 account connect/reconnect with **on-demand Google Drive quota, `/Takeout` folder size, & pending batch inspection**, **Sync Runs History** (with per-run logs & run deletion), dedicated **Container Logs**, side-by-side **Dupes Review** (with full-screen decision lightbox, keyboard shortcuts, swipe, and clickable Google Maps GPS links), and read-only **System Config** with Database Backups and Ntfy testing.
-- **Automated nightly SQLite backups & self-healing library restore** — hot SQLite snapshots in `/backups` remember all accounts and duplicate/purge decisions without backing up raw photo files; restoring `sync.db` and re-syncing Takeouts automatically restores missing library files while keeping purged/superseded items skipped.
-- **Ntfy push notifications & renewal reminders** — single `NTFY_URL` env var sends alerts for manual runs, non-skipped scheduled runs (start & finish), Google OAuth re-auth failures, per-account stale Takeout renewal reminders (`STALE_EXPORT_ALERT_DAYS`, default 40 days), scheduled backup errors, and interrupted container restarts.
-- **Single-container deployment** — multi-stage Docker build compiles the Vue SPA in `node:26-slim` and serves only static assets from the final hardened Chainguard `wolfi-base` (Python 3.15, non-root `1000:1000`) runtime.
-- **No album clutter, no leftover `.json` sidecars** — `/photos` is a plain, self-contained `YYYY/MM/` tree readable by any photo viewer or file browser.
-- **Multi-account & idempotent** — safely merges exports from multiple Google accounts (e.g., you + spouse) and handles Google's annual full re-exports without duplicating files.
+- **Viewer-agnostic & lightweight** — Pure Python + `exiftool`, with no coupling to Immich, Plex, `rclone`, or `ffmpeg`.
+- **Clean `YYYY/MM/` library** — Plain chronological folder tree with no album clutter or leftover `.json` sidecars.
+- **Multi-account & idempotent** — Merges exports across multiple Google accounts and safely handles annual full re-exports.
+- **Built-in Web UI (port `8080`)** — Connect Google accounts via OAuth 2.0, browse your library with EXIF/video playback, review duplicates side-by-side, inspect logs, and monitor storage.
+- **Smart deduplication** — Exact SHA-256 matching, Google Photos edit/Portrait reconciliation, and perceptual hashing (`pHash`) with quarantine review.
+- **Automated backups & self-healing** — Nightly SQLite snapshots preserve accounts and purge decisions so `/photos` can be rebuilt from Takeout archives.
+- **Ntfy alerts & renewal reminders** — Optional push notifications for sync status, OAuth re-auth issues, stale Takeout schedules, and backup errors.
+- **Single-container deployment** — Hardened, non-root multi-arch image (`amd64`/`arm64`) ready for Docker or Kubernetes.
 
 ---
 
@@ -48,34 +49,10 @@ A self-hosted, multi-account, viewer-agnostic Docker container that automaticall
 
 ## Architecture & Pipeline
 
-1. **Multi-Account Native Drive Fetch (Google Drive API v3 + OAuth 2.0)**
-   - Polls each enabled account stored in `/data/sync.db` independently with failure isolation (an expired/revoked token on one account flags it `Needs Re-auth` in the Web UI and never blocks other accounts).
-   - Groups multi-part exports by `(account, export_timestamp_prefix)` and waits until all contiguous parts (`001..N`) are present, settled, and fully downloaded into `/staging/<account>/<batch_id>/` before extracting.
-   - Supports a **local-inbox fallback** for manually dropped `.zip` files in `/staging/`.
-2. **Extract & Metadata Merge (Python + `exiftool`)**
-   - Checks available disk space on `/staging` (~2.5× archive size) before extracting.
-   - Ignores album organization and prioritizes canonical `Photos from YYYY` folders so Takeout's album duplicates are skipped cleanly.
-   - Matches Google Takeout's quirky sidecar names: `.json`, `.supplemental-metadata.json`, ~46-character filename truncation, duplicate counter flips (`IMG_1234(1).jpg` ↔ `IMG_1234.jpg.supplemental-metadata(1).json` / `.json(1)`), and `-edited` variants falling back to the unedited file's JSON (including cross-extension `.HEIC` → `.jpg`).
-   - Writes timezone-aware timestamps:
-     - **Images:** Converts UTC Takeout timestamps to `TZ` for `EXIF:DateTimeOriginal` + `OffsetTimeOriginal` + `XMP:DateTimeOriginal`.
-     - **Videos (MP4/MOV):** Writes `QuickTime:CreateDate` in **UTC** (per QuickTime spec) and `Keys:CreationDate` in local `TZ` with explicit offset so photo viewers don't shift video times by several hours.
-   - Writes GPS from `geoData` (falling back to `geoDataExif`; ignoring `0.0, 0.0`), non-empty `description`, **Favorites** (`favorited: true` → `XMP:Rating=5`), and **People / face tags** (`people` → `XMP-iptcExt:PersonInImage`, `XMP-dc:Subject`, and `IPTC:Keywords` on still images, merged non-destructively without clobbering existing keywords). Never overwrites valid existing embedded EXIF/GPS/ratings with empty values.
-   - Updates filesystem `mtime` to match capture time. Non-fatal ExifTool quirks (e.g., JPEG bytes misnamed `.heic`/`.png`, read-only `.mpg` files, or truncated videos) fall back to filesystem `mtime` and are tracked as `metadata_warnings` without failing the batch or retaining archives.
-3. **Two-Stage Cross-Account Deduplication (`/data/sync.db` + `imagehash`)**
-   - **Stage 1 (Exact `raw_sha256`):** Hashed *before* `exiftool` modifies the file so identical shared photos across accounts or yearly full re-exports are skipped even if each account's JSON differs.
-   - **Stage 2 (Google Photos Edit Lineage + Perceptual `pHash`, still images incl. HEIC/HEIF):**
-     - **Same-account Edit & Pixel Portrait Lineage (`EDIT_POLICY`, default `prefer_skip`):** Automatically recognizes Google Photos cloud edits (`-edited`, `-EDIT`), Android/Pixel "Save copy" revisions (`~2`, `~3`, …), and Pixel Portrait pairs (`.PORTRAIT` / `.PORTRAIT-01.COVER` over `.PORTRAIT.ORIGINAL` / `.PORTRAIT-02.ORIGINAL`, plus legacy `00100*PORTRAIT_...` over `00000IMG_...`), while leaving camera RAW negatives (`.dng`, etc.) untouched. Higher-rank edits win over originals within the same account even when cropped or smaller in file size, rescuing missing GPS/captions first. With `prefer_skip`, superseded originals are skipped/replaced and recorded in SQLite so future full exports skip them; with `prefer_quarantine`, originals move to `/dupes_review/` tagged as `Google Photos Edit`; with `keep_both`, both are preserved.
-     - **Perceptual `pHash`:** Scoped to active photos within `±PHASH_WINDOW_HOURS` (default `24h`) and pHash distance `<= PHASH_THRESHOLD` (default `4`).
-     - **Winner selection:** Same-account edit rank (when `EDIT_POLICY != keep_both`) → higher resolution (`width × height`) → larger `file_size` → incumbent.
-     - **Metadata rescue:** If the losing copy has GPS or description that the winner lacks, those tags are merged into the winner via `exiftool` before superseding or quarantining the loser.
-     - **Quarantine, never blind-delete (pHash):** Losing perceptual duplicates are moved to `/dupes_review/` and shown side-by-side with the winning photo in the **Dupes Review** page.
-     - **Retroactive edit cleanup:** Run `photounbox reconcile-edits [--dry-run]` via CLI to reconcile legacy edit/original pairs already in `/photos` and `/dupes_review`.
-4. **Chronological Output (`/photos/YYYY/MM/`), Backups & Notifications**
-   - Formats filenames with `RENAME_PATTERN` (default `{YYYY}-{MM}-{DD}_{HH}-{mm}-{ss}_{original_stem}`).
-   - Keeps Live Photo / Motion Photo pairs (`.HEIC`/`.JPG` + `.MOV`) in the same `YYYY/MM/` folder with matching renamed stems.
-   - Falls back to `/photos/UnknownDate/` if neither JSON nor embedded EXIF has a date.
-   - **Nightly SQLite Hot Backups & Self-Healing Restore:** Automated online SQLite snapshots to `/backups` (`BACKUP_CRON`, default `0 2 * * *`, keeping the last `BACKUP_RETENTION_COUNT=7`), plus on-demand backup & download on `/config`. If `/photos` is ever lost, restoring `sync.db` and syncing Takeout archives automatically restores missing `active` and `quarantined` files while keeping `purged`, `superseded`, and `trashed` decisions skipped.
-   - **Ntfy Push Notifications:** Set `NTFY_URL` (e.g., `http://ntfy/photounbox`) to receive alerts on manual/CLI sync completion, non-skipped scheduled runs (start & finish with `Review Dupes` links), Google OAuth `needs_reauth`, scheduled backup failures, and interrupted runs recovered after container restarts.
+1. **Fetch from Google Drive (or Local Staging)** — Polls each connected account independently via Drive API v3 (with per-account failure isolation), waits for multi-part Takeout exports (`001..N`) to settle, and downloads them into `/staging`. Manually dropped `.zip` archives in `/staging/` are also supported.
+2. **Extract & Embed Metadata** — Prioritizes canonical `Photos from YYYY` folders to avoid album duplicates, matches Google's `.json` sidecars (including truncated and `-edited` variants), and writes timezone-aware timestamps, GPS, captions, Favorites, and People tags into embedded EXIF/XMP/QuickTime metadata via `exiftool`.
+3. **Deduplicate Across Accounts** — Runs exact `SHA-256` matching first (before metadata writes), followed by same-account edit/Portrait reconciliation and perceptual `pHash` matching for still images. Missing GPS or captions are rescued onto the winning copy, and lower-resolution perceptual duplicates are quarantined in `/dupes_review/` rather than blindly deleted.
+4. **Organize, Back Up & Notify** — Outputs renamed files (keeping Live Photo pairs together) into `/photos/YYYY/MM/`, saves nightly hot SQLite backups to `/backups` for self-healing restores, and optionally sends Ntfy notifications.
 
 ---
 
@@ -105,7 +82,7 @@ A self-hosted, multi-account, viewer-agnostic Docker container that automaticall
 
 ---
 
-### Step 2: Deploy the Container (Docker Compose / Komodo / Traefik)
+### Step 2: Deploy the Container (Docker / Kubernetes)
 
 Create the 5 host directories (no `/config` directory needed):
 
@@ -113,7 +90,7 @@ Create the 5 host directories (no `/config` directory needed):
 mkdir -p data staging photos dupes_review backups
 ```
 
-Configure `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `BASE_URL` in your `.env` (or Komodo Environment tab) and start the container:
+Configure `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `BASE_URL` in your `.env` (or container environment / Kubernetes secrets) and start the container:
 
 ```bash
 cp .env.example .env
@@ -173,7 +150,7 @@ Log in to [Google Takeout](https://takeout.google.com/) separately for **each** 
 
 ---
 
-## Local-Inbox Fallback Mode & CLI
+## Local Staging Mode & CLI
 
 Drop Takeout `.zip` archives directly into `/staging/` (imported as `local`) or `/staging/<account_name>/` and trigger **Local-Only Dry-Run** in the UI, or run via CLI:
 
@@ -261,7 +238,7 @@ docker run --rm -v "$(pwd)/tests:/app/tests:ro" photounbox:test
 | Container Path | Purpose |
 |---|---|
 | `/data` | Persistent shared SQLite database (`sync.db`) storing OAuth accounts, dedupe hashes, run history, and per-run logs. |
-| `/staging` | Temporary per-account download & extraction workspace (also serves as local zip inbox). |
+| `/staging` | Temporary per-account download & extraction workspace (also accepts manually dropped `.zip` archives). |
 | `/photos` | Clean, viewer-agnostic `YYYY/MM/` output library. |
 | `/dupes_review` | Quarantine folder for lower-resolution perceptual duplicate losers. |
 | `/backups` | Automated nightly and on-demand hot SQLite database backups (`photounbox-sync-*.db`). |
