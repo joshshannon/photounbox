@@ -70,9 +70,17 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await page.getByTestId('nav-dashboard').click()
     await expect(page).toHaveURL(/\/$/)
 
-    // Verify top app bar stays clean (no redundant Dry-Run/Sync Now buttons) and brand stays visible when drawer collapses
+    // Verify top app bar stays clean (no redundant Dry-Run/Sync Now buttons), includes GitHub link on desktop, and brand stays visible when drawer collapses
     await expect(page.getByTestId('header-dry-run-btn')).toHaveCount(0)
     await expect(page.getByTestId('header-sync-now-btn')).toHaveCount(0)
+    const desktopGithubLink = page.getByTestId('header-github-link')
+    await expect(desktopGithubLink).toBeVisible()
+    await expect(desktopGithubLink).toHaveAttribute(
+      'href',
+      'https://github.com/joshshannon/photounbox',
+    )
+    await expect(desktopGithubLink).toHaveAttribute('target', '_blank')
+    await expect(page.getByTestId('drawer-github-link')).toHaveCount(0)
     await page.getByTestId('nav-drawer-toggle').click()
     await expect(page.getByTestId('brand-logo')).toBeVisible()
     await expect(page.getByTestId('brand-name')).toBeVisible()
@@ -521,10 +529,18 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await expect(page).toHaveURL(/\/runs$/)
     await expect.poll(async () => page.evaluate(() => window.scrollY)).toBe(0)
 
-    // Clicking the hamburger menu button opens the drawer
+    // Clicking the hamburger menu button opens the drawer (with GitHub link in drawer footer instead of crowded mobile header)
+    await expect(page.getByTestId('header-github-link')).toHaveCount(0)
     await page.getByTestId('nav-drawer-toggle').click()
     await expect(navDrawer).toHaveClass(/v-navigation-drawer--active/)
     await expect(page.getByTestId('nav-dashboard')).toBeVisible()
+    const mobileGithubLink = page.getByTestId('drawer-github-link')
+    await expect(mobileGithubLink).toBeVisible()
+    await expect(mobileGithubLink).toHaveAttribute(
+      'href',
+      'https://github.com/joshshannon/photounbox',
+    )
+    await expect(mobileGithubLink).toHaveAttribute('target', '_blank')
 
     // Navigating via the mobile drawer closes it automatically
     await page.getByTestId('nav-dashboard').click()

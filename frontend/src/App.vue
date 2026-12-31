@@ -103,6 +103,23 @@
             </v-list>
           </v-menu>
 
+          <!-- GitHub Repository Link (desktop/tablet top bar) -->
+          <v-tooltip v-if="!xs" text="GitHub Repository" location="bottom">
+            <template #activator="{ props }">
+              <v-btn
+                v-bind="props"
+                icon="mdi-github"
+                variant="text"
+                size="small"
+                :href="GITHUB_REPO_URL"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Open PhotoUnbox on GitHub"
+                data-testid="header-github-link"
+              />
+            </template>
+          </v-tooltip>
+
           <!-- Google OIDC User Profile Avatar & Account Menu -->
           <v-menu v-if="authEnabled && authUser" location="bottom end" offset="6">
             <template #activator="{ props }">
@@ -204,6 +221,24 @@
 
         <template #append>
           <div class="px-3 pt-2 pb-4">
+            <template v-if="xs">
+              <v-divider class="mb-2" />
+              <v-list nav density="compact" class="pa-0 mb-2">
+                <v-list-item
+                  :href="GITHUB_REPO_URL"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  prepend-icon="mdi-github"
+                  title="GitHub"
+                  rounded="pill"
+                  data-testid="drawer-github-link"
+                >
+                  <template #append>
+                    <v-icon icon="mdi-open-in-new" size="14" class="text-medium-emphasis" />
+                  </template>
+                </v-list-item>
+              </v-list>
+            </template>
             <div class="sidebar-version text-center">
               PhotoUnbox{{ status?.version ? ` v${status.version}` : '' }}
             </div>
@@ -258,6 +293,8 @@ import { useAppState } from './composables/useAppState'
 import { useAuth } from './composables/useAuth'
 import { useNotifications } from './composables/useNotifications'
 import { useThemeMode } from './composables/useTheme'
+
+const GITHUB_REPO_URL = 'https://github.com/joshshannon/photounbox'
 
 const route = useRoute()
 const { mobile, xs } = useDisplay()
