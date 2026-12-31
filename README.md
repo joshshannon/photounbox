@@ -255,3 +255,9 @@ docker run --rm -v "$(pwd)/tests:/app/tests:ro" photounbox:test
 | `/photos` | Clean, viewer-agnostic `YYYY/MM/` output library. |
 | `/dupes_review` | Quarantine folder for lower-resolution perceptual duplicate losers. |
 | `/backups` | Automated nightly and on-demand hot SQLite database backups (`photounbox-sync-*.db`). |
+
+---
+
+## License
+
+PhotoUnbox is licensed under the [MIT License](LICENSE).

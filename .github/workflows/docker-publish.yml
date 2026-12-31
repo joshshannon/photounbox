@@ -282,6 +282,7 @@ jobs:
             org.opencontainers.image.title=PhotoUnbox
             org.opencontainers.image.description=Unbox, merge, deduplicate, and browse Google Photos Takeout archives
             org.opencontainers.image.documentation=https://github.com/${{ github.repository }}#readme
+            org.opencontainers.image.licenses=MIT
 
       - name: Build and push multi-arch image
         uses: docker/build-push-action@v7

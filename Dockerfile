@@ -31,7 +31,7 @@ RUN python3.15 -c "import pathlib, tomllib; deps = tomllib.loads(pathlib.Path('p
     && rm -f /tmp/requirements.txt
 
 # Build and install photounbox wheel into /opt/venv (no setuptools/pip left in /opt/venv)
-COPY README.md* ./
+COPY README.md* LICENSE* ./
 COPY src/ ./src/
 RUN python3.15 -m pip wheel --no-deps --no-build-isolation --wheel-dir /tmp/dist . \
     && python3.15 -m pip --python /opt/venv/bin/python install --no-cache-dir --no-deps /tmp/dist/photounbox-*.whl \
@@ -70,7 +70,8 @@ LABEL org.opencontainers.image.title="PhotoUnbox" \
       org.opencontainers.image.description="Unbox, merge, deduplicate, and browse Google Photos Takeout archives" \
       org.opencontainers.image.url="https://github.com/joshshannon/photounbox" \
       org.opencontainers.image.source="https://github.com/joshshannon/photounbox" \
-      org.opencontainers.image.documentation="https://github.com/joshshannon/photounbox#readme"
+      org.opencontainers.image.documentation="https://github.com/joshshannon/photounbox#readme" \
+      org.opencontainers.image.licenses="MIT"
 
 EXPOSE 8080
 
