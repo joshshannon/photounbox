@@ -1178,6 +1178,10 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await expect(page).toHaveTitle('PhotoUnbox - Config')
     await expect(page.getByTestId('config-readonly-banner')).toBeVisible()
     await expect(page.getByTestId('config-backups-card')).toBeVisible()
+    await expect(
+      page.getByTestId('config-backups-card').getByTestId('backups-refresh-btn'),
+    ).toBeVisible()
+    await page.getByTestId('backups-refresh-btn').click()
     await expect(page.getByTestId('backups-dir')).toContainText('/backups')
     await expect(page.getByTestId('backups-schedule')).toContainText('0 2 * * *')
     await expect(page.getByTestId('backups-schedule')).toContainText('Keep last 7')
@@ -1223,6 +1227,25 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
       path: path.join(SCREENSHOT_DIR, 'vuetify-23-config-desktop-dark.png'),
       fullPage: true,
     })
+
+    // Verify All/Custom scope toggle sits below the Database Backups card beside the search input
+    const desktopPlacement = await page.evaluate(() => {
+      const backups = document
+        .querySelector('[data-testid="config-backups-card"]')!
+        .getBoundingClientRect()
+      const search = document
+        .querySelector('[data-testid="config-search-input"]')!
+        .getBoundingClientRect()
+      const toggle = document
+        .querySelector('[data-testid="config-scope-toggle"]')!
+        .getBoundingClientRect()
+      return {
+        toggleBelowBackups: toggle.top >= backups.bottom - 1,
+        toggleBesideSearch: Math.abs(toggle.top + toggle.height / 2 - (search.top + search.height / 2)) < 12,
+      }
+    })
+    expect(desktopPlacement.toggleBelowBackups).toBe(true)
+    expect(desktopPlacement.toggleBesideSearch).toBe(true)
 
     // Filter to Custom overrides only
     await page.getByTestId('config-filter-custom').click()

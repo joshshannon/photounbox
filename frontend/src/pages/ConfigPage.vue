@@ -1,39 +1,10 @@
 <template>
   <div>
     <!-- Page Header -->
-    <div class="d-flex flex-wrap align-center justify-space-between ga-3 mb-5">
-      <div>
-        <h1 class="page-heading">System Config</h1>
-        <div class="text-body-2 text-medium-emphasis">
-          Read-only view of all effective container environment variables and their defaults
-        </div>
-      </div>
-      <div class="d-flex flex-wrap align-center ga-2">
-        <v-btn-toggle
-          v-model="scopeFilter"
-          mandatory
-          density="compact"
-          rounded="pill"
-          variant="outlined"
-          color="primary"
-          data-testid="config-scope-toggle"
-        >
-          <v-btn value="all" size="small" data-testid="config-filter-all">
-            All ({{ totalCount }})
-          </v-btn>
-          <v-btn value="custom" size="small" data-testid="config-filter-custom">
-            Custom ({{ customCount }})
-          </v-btn>
-        </v-btn-toggle>
-        <v-btn
-          variant="text"
-          size="small"
-          prepend-icon="mdi-refresh"
-          :loading="loading || backupsLoading"
-          @click="refreshAll"
-        >
-          Refresh
-        </v-btn>
+    <div class="mb-5">
+      <h1 class="page-heading">System Config</h1>
+      <div class="text-body-2 text-medium-emphasis">
+        Read-only view of all effective container environment variables and their defaults
       </div>
     </div>
 
@@ -91,6 +62,16 @@
           </div>
         </div>
         <div class="d-flex flex-wrap align-center ga-2">
+          <v-btn
+            variant="text"
+            size="small"
+            prepend-icon="mdi-refresh"
+            :loading="backupsLoading"
+            data-testid="backups-refresh-btn"
+            @click="loadBackups"
+          >
+            Refresh
+          </v-btn>
           <v-btn
             variant="tonal"
             color="secondary"
@@ -208,8 +189,8 @@
       </div>
     </v-card>
 
-    <!-- Search Bar -->
-    <div class="mb-5">
+    <!-- Search & Scope Filter Bar -->
+    <div class="d-flex flex-column flex-sm-row align-stretch align-sm-center ga-3 mb-5">
       <v-text-field
         v-model="searchQuery"
         density="compact"
@@ -218,8 +199,26 @@
         clearable
         prepend-inner-icon="mdi-magnify"
         placeholder="Filter settings by ENV_VAR, name, or value..."
+        class="flex-grow-1"
         data-testid="config-search-input"
       />
+      <v-btn-toggle
+        v-model="scopeFilter"
+        mandatory
+        density="compact"
+        rounded="pill"
+        variant="outlined"
+        color="primary"
+        class="flex-shrink-0 align-self-start align-self-sm-center"
+        data-testid="config-scope-toggle"
+      >
+        <v-btn value="all" size="small" data-testid="config-filter-all">
+          All ({{ totalCount }})
+        </v-btn>
+        <v-btn value="custom" size="small" data-testid="config-filter-custom">
+          Custom ({{ customCount }})
+        </v-btn>
+      </v-btn-toggle>
     </div>
 
     <v-progress-linear v-if="loading && !configData" indeterminate color="primary" rounded class="mb-5" />
