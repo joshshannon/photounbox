@@ -102,6 +102,21 @@ class PurgeAllRequest(BaseModel):
     account: Optional[str] = None
     max_distance: Optional[int] = Field(default=None, ge=0, le=64)
     match_reason: Optional[str] = None
+    include_group_siblings: bool = False
+
+
+class ResolveDupeGroupRequest(BaseModel):
+    keep_ids: list[int] = Field(default_factory=list)
+    purge_ids: list[int] = Field(default_factory=list)
+
+
+class ScanDupesRequest(BaseModel):
+    threshold: Optional[int] = Field(default=None, ge=0, le=64)
+    window_seconds: Optional[int] = Field(default=None, ge=0, le=86400 * 30)
+    account: Optional[str] = None
+    dry_run: bool = True
+    recompute_missing: bool = False
+    respect_ignored: bool = True
 
 
 class ReconcileEditsRequest(BaseModel):
@@ -1330,6 +1345,275 @@ def create_web_app(
             "dupes": items,
         }
 
+    @app.get("/api/dupes/groups")
+    def list_dupe_groups(
+        page: int = Query(default=1, ge=1),
+        page_size: int = Query(default=12, ge=1, le=100),
+        offset: Optional[int] = Query(default=None, ge=0),
+        account: Optional[str] = Query(default=None),
+        max_distance: Optional[int] = Query(default=None, ge=0, le=64),
+        match_reason: Optional[str] = Query(default=None),
+        sort: str = Query(default="closest"),
+        order: Optional[str] = Query(default=None),
+    ) -> dict[str, Any]:
+        """Return quarantined duplicates grouped by winner (duplicate_of_id).
+
+        When filters are active, any group where at least one photo matches is returned in full.
+        """
+        sort_aliases = {
+            "closest": "closest",
+            "captured": "captured",
+            "newest": "captured",
+            "size": "size",
+            "largest": "size",
+            "group_size": "group_size",
+        }
+        clean_sort = sort_aliases.get(sort, "closest")
+        default_order = "asc" if clean_sort == "closest" else "desc"
+        clean_order = order.lower() if order and order.lower() in {"asc", "desc"} else default_order
+        clean_account = account.strip() if account and account.strip() else None
+        clean_reason = (
+            match_reason.strip().lower()
+            if match_reason and match_reason.strip().lower() in {"phash", "google_edit"}
+            else None
+        )
+        with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
+            total_groups, total_quarantined, raw_groups = db.list_quarantined_groups_paginated(
+                page=page,
+                page_size=page_size,
+                offset=offset,
+                account=clean_account,
+                max_distance=max_distance,
+                match_reason=clean_reason,
+                sort=clean_sort,
+                order=clean_order,
+            )
+
+        total_pages = math.ceil(total_groups / page_size) if total_groups > 0 else 0
+        effective_offset = offset if offset is not None else (page - 1) * page_size
+
+        serialized_groups: list[dict[str, Any]] = []
+        for g in raw_groups:
+            winner_summary = _serialize_media_summary(g["winner"])
+            loser_summaries = [
+                s
+                for s in (_serialize_media_summary(l) for l in g["losers"])
+                if s is not None
+            ]
+            members: list[dict[str, Any]] = []
+            if winner_summary is not None:
+                members.append({**winner_summary, "is_winner": True, "distance": 0})
+            for ls in loser_summaries:
+                members.append(
+                    {
+                        **ls,
+                        "is_winner": False,
+                        "distance": ls.get("hamming_distance"),
+                    }
+                )
+            serialized_groups.append(
+                {
+                    "group_id": g["group_id"],
+                    "member_count": g["member_count"],
+                    "quarantined_count": len(loser_summaries),
+                    "min_distance": g["min_distance"],
+                    "max_distance": g["max_distance"],
+                    "match_reasons": g["match_reasons"],
+                    "capture_date": g["capture_date"],
+                    "total_quarantined_bytes": g["total_quarantined_bytes"],
+                    "winner": winner_summary,
+                    "losers": loser_summaries,
+                    "members": members,
+                }
+            )
+
+        return {
+            "count": total_groups,
+            "total": total_groups,
+            "total_groups": total_groups,
+            "total_quarantined": total_quarantined,
+            "page": page,
+            "page_size": page_size,
+            "offset": effective_offset,
+            "has_more": (effective_offset + len(serialized_groups)) < total_groups,
+            "total_pages": total_pages,
+            "sort": clean_sort,
+            "order": clean_order,
+            "groups": serialized_groups,
+        }
+
+    @app.post("/api/dupes/groups/resolve")
+    def resolve_dupe_group(payload: ResolveDupeGroupRequest) -> dict[str, Any]:
+        """Atomically keep selected photo IDs in /photos/ and permanently purge unselected IDs.
+
+        When 2+ photos are kept together, their pairwise IDs are stored in ignored_dupe_pairs
+        so future library scans will not re-quarantine them.
+        """
+        keep_ids = list(dict.fromkeys(int(i) for i in payload.keep_ids))
+        purge_ids = list(dict.fromkeys(int(i) for i in payload.purge_ids))
+        if not keep_ids and not purge_ids:
+            raise HTTPException(
+                status_code=400,
+                detail="At least one keep_id or purge_id must be provided.",
+            )
+        overlap = set(keep_ids) & set(purge_ids)
+        if overlap:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Record IDs cannot appear in both keep_ids and purge_ids: {sorted(overlap)}",
+            )
+
+        all_ids = [*keep_ids, *purge_ids]
+        with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
+            records: dict[int, MediaRecord] = {}
+            for rec_id in all_ids:
+                rec = db.get_by_id(rec_id)
+                if rec is None:
+                    raise HTTPException(status_code=404, detail=f"Media record {rec_id} not found")
+                if rec.status not in ("active", "quarantined"):
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Media record {rec_id} has status '{rec.status}' and cannot be resolved.",
+                    )
+                file_path = Path(rec.dest_path)
+                expected_root = (
+                    config.photos_dir if rec.status == "active" else config.dupes_review_dir
+                )
+                if not _is_within(file_path, expected_root):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Refusing to modify file outside expected directory for record {rec_id}.",
+                    )
+                if rec_id in keep_ids and rec.status == "quarantined" and not file_path.is_file():
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"Quarantined file missing on disk for '{rec.original_filename}'.",
+                    )
+                records[rec_id] = rec
+
+            # Stage any active files marked for purge into /dupes_review/ first for rollback safety
+            staged_active_purges: list[tuple[int, Path, Path]] = []  # (id, orig_photos_path, staged_path)
+            promoted_moves: list[tuple[int, Path, Path]] = []  # (id, orig_quarantine_path, new_photos_path)
+            reserved_photo_paths: set[Path] = set()
+            reserved_staging_paths: set[Path] = set()
+
+            def _rollback_moves() -> None:
+                for _rid, orig_q, new_p in reversed(promoted_moves):
+                    try:
+                        if new_p.is_file():
+                            atomic_move_file(new_p, orig_q)
+                    except Exception:
+                        logger.exception("Failed rolling back promoted file %s -> %s", new_p, orig_q)
+                for _rid, orig_p, staged_p in reversed(staged_active_purges):
+                    try:
+                        if staged_p.is_file():
+                            atomic_move_file(staged_p, orig_p)
+                    except Exception:
+                        logger.exception("Failed rolling back staged active file %s -> %s", staged_p, orig_p)
+
+            try:
+                for rec_id in purge_ids:
+                    rec = records[rec_id]
+                    if rec.status == "active":
+                        src_path = Path(rec.dest_path)
+                        if src_path.is_file():
+                            stage_path = resolve_quarantine_path(
+                                config.dupes_review_dir,
+                                rec.source_account,
+                                rec.export_batch_id,
+                                rec.original_filename,
+                                reserved_paths=reserved_staging_paths,
+                            )
+                            atomic_move_file(src_path, stage_path)
+                            staged_active_purges.append((rec_id, src_path, stage_path))
+
+                promoted_dests: dict[int, str] = {}
+                for rec_id in keep_ids:
+                    rec = records[rec_id]
+                    if rec.status == "quarantined":
+                        src_path = Path(rec.dest_path)
+                        dt_local = _record_local_datetime(rec, config.tz)
+                        dest_path = resolve_destination_path(
+                            config.photos_dir,
+                            dt_local,
+                            rec.original_filename,
+                            rename_pattern=config.rename_pattern,
+                            is_edited=rec.is_edited,
+                            reserved_paths=reserved_photo_paths,
+                            account=rec.source_account,
+                        )
+                        atomic_move_file(src_path, dest_path)
+                        promoted_moves.append((rec_id, src_path, dest_path))
+                        promoted_dests[rec_id] = str(dest_path)
+            except Exception:
+                _rollback_moves()
+                raise
+
+            try:
+                ignored_added = db.resolve_dupe_group(
+                    promoted_dests=promoted_dests,
+                    kept_ids=keep_ids,
+                    purged_ids=purge_ids,
+                )
+            except ValueError as exc:
+                _rollback_moves()
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            except Exception:
+                _rollback_moves()
+                raise
+
+            # DB transaction succeeded -> permanently delete purged files from disk
+            for _rid, orig_p, staged_p in staged_active_purges:
+                staged_p.unlink(missing_ok=True)
+                cleanup_empty_dirs(orig_p.parent, config.photos_dir)
+
+            for rec_id in purge_ids:
+                rec = records[rec_id]
+                if rec.status == "quarantined":
+                    q_path = Path(rec.dest_path)
+                    if q_path.exists():
+                        q_path.unlink(missing_ok=True)
+
+        _evict_thumb_cache(all_ids)
+        logger.info(
+            "Resolved dupe group: kept=%d (promoted=%d) purged=%d ignored_pairs_added=%d",
+            len(keep_ids),
+            len(promoted_dests),
+            len(purge_ids),
+            ignored_added,
+        )
+        return {
+            "resolved": True,
+            "kept_ids": keep_ids,
+            "promoted_ids": list(promoted_dests.keys()),
+            "purged_ids": purge_ids,
+            "ignored_pairs_added": ignored_added,
+            "restored_paths": {str(k): v for k, v in promoted_dests.items()},
+        }
+
+    @app.post("/api/dupes/scan")
+    def scan_library_dupes_api(
+        payload: Optional[ScanDupesRequest] = Body(default=None),
+    ) -> dict[str, Any]:
+        """Scan existing active /photos/ for perceptual duplicates & burst groups (preview or live)."""
+        req = payload or ScanDupesRequest()
+        try:
+            summary = coordinator.run_scan_dupes(
+                threshold=req.threshold,
+                window_seconds=req.window_seconds,
+                account=req.account,
+                dry_run=bool(req.dry_run),
+                recompute_missing=bool(req.recompute_missing),
+                respect_ignored=bool(req.respect_ignored),
+            )
+        except SyncAlreadyRunningError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if not req.dry_run and summary.photos_quarantined > 0:
+            # Clear cached paths so thumbnail endpoints immediately read updated /dupes_review/ paths
+            with media_path_cache_lock:
+                media_path_cache.clear()
+        return summary.to_dict()
+
     @app.get("/api/media/thumb/{record_id}")
     def media_thumbnail(record_id: int, size: int = Query(default=480, ge=64, le=1200)) -> Response:
         file_path = _resolve_media_path(record_id)
@@ -1866,13 +2150,23 @@ def create_web_app(
             and payload.match_reason.strip().lower() in {"phash", "google_edit"}
             else None
         )
+        include_group_siblings = bool(payload.include_group_siblings) if payload is not None else False
         purged_ids: list[int] = []
         with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
-            rows = db.list_all_quarantined_files(
-                account=clean_account,
-                max_distance=max_distance,
-                match_reason=clean_reason,
-            )
+            if include_group_siblings and (
+                clean_account is not None or max_distance is not None or clean_reason is not None
+            ):
+                rows = db.list_quarantined_files_for_matching_groups(
+                    account=clean_account,
+                    max_distance=max_distance,
+                    match_reason=clean_reason,
+                )
+            else:
+                rows = db.list_all_quarantined_files(
+                    account=clean_account,
+                    max_distance=max_distance,
+                    match_reason=clean_reason,
+                )
             to_delete: list[tuple[int, Path]] = []
             for record_id, dest_path in rows:
                 file_path = Path(dest_path)
@@ -1994,7 +2288,12 @@ def create_web_app(
                 account=rec.source_account,
             )
             atomic_move_file(src_path, dest_path)
-            db.mark_restored_active(record_id, dest_path=str(dest_path))
+            ignore_ids = [rec.duplicate_of_id] if rec.duplicate_of_id is not None else None
+            db.mark_restored_active(
+                record_id,
+                dest_path=str(dest_path),
+                ignore_with_ids=ignore_ids,
+            )
 
         _evict_thumb_cache([record_id])
         logger.info("Restored quarantined duplicate %d to %s (Keep Both)", record_id, dest_path)

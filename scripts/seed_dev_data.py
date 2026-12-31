@@ -360,10 +360,11 @@ def seed_dev_environment(
             processed_at=archive_export_iso,
         )
 
-        # 2. Active photos + 2 perceptual duplicate pairs in /dupes_review/
+        # 2. Active photos + 2 perceptual duplicate groups in /dupes_review/ (one 3-photo burst + one 2-photo pair)
         dt1 = datetime(2025, 7, 14, 19, 22, 10, tzinfo=timezone.utc)
         w1_path = photos_dir / "2025" / "07" / "2025-07-14_15-22-10_IMG_4821.HEIC"
         l1_path = dupes_dir / "bob_takeout-20260715T080000Z_IMG_4821_shared.jpg"
+        l1b_path = dupes_dir / "alice_takeout-20260715T080000Z_IMG_4821_burst2.jpg"
         _save_photo(w1_path, 1600, 1000, variant="sunset", quality=92)
         w1_bytes = _embed_demo_exif(
             w1_path,
@@ -400,6 +401,7 @@ def seed_dev_environment(
             ],
         )
         l1_bytes = _save_photo(l1_path, 800, 500, variant="sunset", quality=68)
+        l1b_bytes = _save_photo(l1b_path, 1200, 750, variant="sunset", quality=78)
 
         w1_id = db.insert_media(
             MediaRecord(
@@ -443,6 +445,29 @@ def seed_dev_environment(
                 status="quarantined",
                 duplicate_of_id=w1_id,
                 hamming_distance=1,
+            )
+        )
+        db.insert_media(
+            MediaRecord(
+                raw_sha256=hashlib.sha256(l1b_bytes).hexdigest(),
+                final_sha256=hashlib.sha256(l1b_bytes).hexdigest(),
+                phash="a1b2c3d4e5f6071f",
+                width=1200,
+                height=750,
+                file_size=len(l1b_bytes),
+                is_edited=False,
+                has_gps=True,
+                has_description=False,
+                original_filename="IMG_4821_burst2.jpg",
+                dest_path=str(l1b_path),
+                capture_date=(dt1 + timedelta(seconds=4)).isoformat(),
+                capture_epoch=int((dt1 + timedelta(seconds=4)).timestamp()),
+                source_account="alice",
+                export_batch_id="takeout-20260715T080000Z",
+                processed_at=(now - timedelta(hours=5)).isoformat(),
+                status="quarantined",
+                duplicate_of_id=w1_id,
+                hamming_distance=3,
             )
         )
 
@@ -567,34 +592,36 @@ def seed_dev_environment(
         )
 
         # Real active photos distributed across multiple years/months for Photo Browser & timeline scrubber
+        # Includes a 2-shot aurora burst 4s apart (pHash distance 6) so "Scan Library" previews a burst out-of-the-box
         gallery_specs = [
-            (datetime(2025, 8, 18, 16, 10, 0, tzinfo=timezone.utc), "alice", "aurora", "IMG_5101.jpg"),
-            (datetime(2025, 8, 16, 14, 30, 0, tzinfo=timezone.utc), "bob", "desert", "IMG_5102.jpg"),
-            (datetime(2025, 8, 12, 11, 5, 0, tzinfo=timezone.utc), "alice", "forest", "IMG_5103.jpg"),
-            (datetime(2025, 7, 22, 19, 45, 0, tzinfo=timezone.utc), "bob", "alpine", "IMG_5104.jpg"),
-            (datetime(2025, 7, 19, 13, 20, 0, tzinfo=timezone.utc), "alice", "sunset", "IMG_5105.jpg"),
-            (datetime(2025, 4, 11, 15, 0, 0, tzinfo=timezone.utc), "alice", "forest", "IMG_5106.jpg"),
-            (datetime(2025, 4, 8, 12, 10, 0, tzinfo=timezone.utc), "bob", "desert", "IMG_5107.jpg"),
-            (datetime(2024, 12, 24, 20, 15, 0, tzinfo=timezone.utc), "alice", "aurora", "IMG_5108.jpg"),
-            (datetime(2024, 12, 19, 17, 40, 0, tzinfo=timezone.utc), "bob", "sunset", "IMG_5109.jpg"),
-            (datetime(2024, 6, 15, 14, 5, 0, tzinfo=timezone.utc), "alice", "alpine", "IMG_5110.jpg"),
-            (datetime(2024, 6, 10, 10, 30, 0, tzinfo=timezone.utc), "bob", "forest", "IMG_5111.jpg"),
-            (datetime(2023, 9, 4, 18, 0, 0, tzinfo=timezone.utc), "archive", "desert", "IMG_5112.jpg"),
+            (datetime(2025, 8, 18, 16, 10, 0, tzinfo=timezone.utc), "alice", "aurora", "IMG_5101.jpg", "1020304050607080"),
+            (datetime(2025, 8, 18, 16, 10, 4, tzinfo=timezone.utc), "alice", "aurora", "IMG_5101_burst.jpg", "10203040506070bf"),
+            (datetime(2025, 8, 16, 14, 30, 0, tzinfo=timezone.utc), "bob", "desert", "IMG_5102.jpg", None),
+            (datetime(2025, 8, 12, 11, 5, 0, tzinfo=timezone.utc), "alice", "forest", "IMG_5103.jpg", None),
+            (datetime(2025, 7, 22, 19, 45, 0, tzinfo=timezone.utc), "bob", "alpine", "IMG_5104.jpg", None),
+            (datetime(2025, 7, 19, 13, 20, 0, tzinfo=timezone.utc), "alice", "sunset", "IMG_5105.jpg", None),
+            (datetime(2025, 4, 11, 15, 0, 0, tzinfo=timezone.utc), "alice", "forest", "IMG_5106.jpg", None),
+            (datetime(2025, 4, 8, 12, 10, 0, tzinfo=timezone.utc), "bob", "desert", "IMG_5107.jpg", None),
+            (datetime(2024, 12, 24, 20, 15, 0, tzinfo=timezone.utc), "alice", "aurora", "IMG_5108.jpg", None),
+            (datetime(2024, 12, 19, 17, 40, 0, tzinfo=timezone.utc), "bob", "sunset", "IMG_5109.jpg", None),
+            (datetime(2024, 6, 15, 14, 5, 0, tzinfo=timezone.utc), "alice", "alpine", "IMG_5110.jpg", None),
+            (datetime(2024, 6, 10, 10, 30, 0, tzinfo=timezone.utc), "bob", "forest", "IMG_5111.jpg", None),
+            (datetime(2023, 9, 4, 18, 0, 0, tzinfo=timezone.utc), "archive", "desert", "IMG_5112.jpg", None),
         ]
-        for idx, (g_dt, g_acc, g_var, g_name) in enumerate(gallery_specs, start=1):
+        for idx, (g_dt, g_acc, g_var, g_name, g_phash) in enumerate(gallery_specs, start=1):
             g_path = (
                 photos_dir
                 / f"{g_dt.year:04d}"
                 / f"{g_dt.month:02d}"
                 / f"{g_dt.strftime('%Y-%m-%d_%H-%M-%S')}_{g_name}"
             )
-            g_bytes = _save_photo(g_path, 960, 720, variant=g_var, quality=86)
+            g_bytes = _save_photo(g_path, 960, 720, variant=g_var, quality=86 if idx != 2 else 74)
             g_hash = hashlib.sha256(g_bytes + f"-{idx}".encode()).hexdigest()
             db.insert_media(
                 MediaRecord(
                     raw_sha256=g_hash,
                     final_sha256=hashlib.sha256(g_bytes).hexdigest(),
-                    phash=None,
+                    phash=g_phash,
                     width=960,
                     height=720,
                     file_size=len(g_bytes),

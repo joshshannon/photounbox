@@ -21,7 +21,7 @@ from .token_crypto import (
     account_refresh_token_aad,
 )
 
-LATEST_SCHEMA_VERSION = 4
+LATEST_SCHEMA_VERSION = 5
 
 MIGRATIONS_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -494,6 +494,34 @@ def _mig_004_encrypt_refresh_tokens_and_drop_access_token(conn: sqlite3.Connecti
     )
 
 
+def _mig_005_add_ignored_dupe_pairs(conn: sqlite3.Connection) -> None:
+    """Create ignored_dupe_pairs table and duplicate_of_id index for grouped review & rescans."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS ignored_dupe_pairs (
+            media_id_a INTEGER NOT NULL REFERENCES media_files(id) ON DELETE CASCADE,
+            media_id_b INTEGER NOT NULL REFERENCES media_files(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (media_id_a, media_id_b),
+            CHECK (media_id_a < media_id_b)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_ignored_dupe_pairs_b
+            ON ignored_dupe_pairs(media_id_b)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_media_duplicate_of
+            ON media_files(duplicate_of_id)
+            WHERE duplicate_of_id IS NOT NULL
+        """
+    )
+
+
 SCHEMA_MIGRATIONS: tuple[tuple[int, str, Callable[[sqlite3.Connection], None]], ...] = (
     (1, "initial_schema", _mig_001_initial_schema),
     (2, "add_edit_lineage_columns", _mig_002_add_edit_lineage),
@@ -503,6 +531,7 @@ SCHEMA_MIGRATIONS: tuple[tuple[int, str, Callable[[sqlite3.Connection], None]], 
         "encrypt_refresh_tokens_and_drop_access_token",
         _mig_004_encrypt_refresh_tokens_and_drop_access_token,
     ),
+    (5, "add_ignored_dupe_pairs", _mig_005_add_ignored_dupe_pairs),
 )
 
 
@@ -1372,7 +1401,13 @@ class DedupeDB:
         self._conn.commit()
         return True
 
-    def mark_restored_active(self, record_id: int, *, dest_path: str) -> bool:
+    def mark_restored_active(
+        self,
+        record_id: int,
+        *,
+        dest_path: str,
+        ignore_with_ids: Optional[list[int]] = None,
+    ) -> bool:
         """Restore a quarantined duplicate back to active status inside /photos/."""
         cur = self._conn.execute(
             """
@@ -1386,8 +1421,201 @@ class DedupeDB:
             """,
             (dest_path, record_id),
         )
+        if cur.rowcount == 0:
+            self._conn.rollback()
+            return False
+        if ignore_with_ids:
+            now_iso = datetime.now(timezone.utc).isoformat()
+            for partner_id in ignore_with_ids:
+                if partner_id and partner_id != record_id:
+                    a, b = (record_id, partner_id) if record_id < partner_id else (partner_id, record_id)
+                    self._conn.execute(
+                        """
+                        INSERT OR IGNORE INTO ignored_dupe_pairs (media_id_a, media_id_b, created_at)
+                        VALUES (?, ?, ?)
+                        """,
+                        (a, b, now_iso),
+                    )
         self._conn.commit()
-        return cur.rowcount > 0
+        return True
+
+    def record_ignored_dupe_pairs(self, media_ids: list[int]) -> int:
+        """Record all unordered pairs among media_ids so future scans do not re-flag them."""
+        unique_ids = sorted({int(i) for i in media_ids if i is not None})
+        if len(unique_ids) < 2:
+            return 0
+        now_iso = datetime.now(timezone.utc).isoformat()
+        inserted = 0
+        for i in range(len(unique_ids)):
+            a = unique_ids[i]
+            for j in range(i + 1, len(unique_ids)):
+                b = unique_ids[j]
+                cur = self._conn.execute(
+                    """
+                    INSERT OR IGNORE INTO ignored_dupe_pairs (media_id_a, media_id_b, created_at)
+                    VALUES (?, ?, ?)
+                    """,
+                    (a, b, now_iso),
+                )
+                inserted += cur.rowcount
+        self._conn.commit()
+        return inserted
+
+    def list_ignored_dupe_pairs(self) -> set[tuple[int, int]]:
+        """Return all persisted (media_id_a, media_id_b) kept-together pairs."""
+        rows = self._conn.execute(
+            "SELECT media_id_a, media_id_b FROM ignored_dupe_pairs"
+        ).fetchall()
+        return {(int(r["media_id_a"]), int(r["media_id_b"])) for r in rows}
+
+    def count_ignored_dupe_pairs(self) -> int:
+        row = self._conn.execute("SELECT COUNT(*) FROM ignored_dupe_pairs").fetchone()
+        return int(row[0]) if row else 0
+
+    def update_image_metrics(
+        self,
+        record_id: int,
+        *,
+        phash: str,
+        width: Optional[int],
+        height: Optional[int],
+    ) -> None:
+        """Backfill perceptual hash and pixel dimensions on an existing media record."""
+        self._conn.execute(
+            """
+            UPDATE media_files
+            SET phash = ?,
+                width = COALESCE(?, width),
+                height = COALESCE(?, height)
+            WHERE id = ?
+            """,
+            (phash, width, height, record_id),
+        )
+        self._conn.commit()
+
+    def list_active_images_for_dupe_scan(
+        self,
+        *,
+        account: Optional[str] = None,
+        include_edited: bool = True,
+    ) -> list[MediaRecord]:
+        """Return active media rows ordered by capture_epoch for retroactive duplicate scanning."""
+        clauses = ["status = 'active'"]
+        params: list[Any] = []
+        if account:
+            clauses.append("source_account = ?")
+            params.append(account)
+        if not include_edited:
+            clauses.append("is_edited = 0")
+        where_sql = " AND ".join(clauses)
+        cur = self._conn.execute(
+            f"""
+            SELECT * FROM media_files
+            WHERE {where_sql}
+            ORDER BY CASE WHEN capture_epoch IS NULL THEN 1 ELSE 0 END ASC,
+                     capture_epoch ASC,
+                     id ASC
+            """,
+            params,
+        )
+        return [_row_to_record(r) for r in cur.fetchall()]
+
+    def resolve_dupe_group(
+        self,
+        *,
+        promoted_dests: dict[int, str],
+        kept_ids: list[int],
+        purged_ids: list[int],
+    ) -> int:
+        """Atomically promote kept quarantined copies, purge unwanted copies, and record co-kept pairs.
+
+        Returns the number of newly persisted ignored_dupe_pairs entries.
+        """
+        clean_kept = list(dict.fromkeys(int(i) for i in kept_ids))
+        clean_purged = list(dict.fromkeys(int(i) for i in purged_ids))
+        promoted_set = {int(i) for i in promoted_dests.keys()}
+
+        try:
+            for rec_id, new_dest in promoted_dests.items():
+                cur = self._conn.execute(
+                    """
+                    UPDATE media_files
+                    SET status = 'active',
+                        dest_path = ?,
+                        duplicate_of_id = NULL,
+                        hamming_distance = NULL,
+                        match_reason = NULL
+                    WHERE id = ? AND status = 'quarantined'
+                    """,
+                    (new_dest, int(rec_id)),
+                )
+                if cur.rowcount == 0:
+                    self._conn.rollback()
+                    raise ValueError(f"Record {rec_id} is no longer quarantined")
+
+            for rec_id in clean_purged:
+                cur = self._conn.execute(
+                    """
+                    UPDATE media_files
+                    SET status = 'purged'
+                    WHERE id = ? AND status IN ('active', 'quarantined')
+                    """,
+                    (rec_id,),
+                )
+                if cur.rowcount == 0:
+                    self._conn.rollback()
+                    raise ValueError(f"Record {rec_id} is no longer active or quarantined")
+
+            # Re-point any remaining quarantined rows outside this resolution that referenced a purged winner
+            if clean_purged:
+                new_anchor = clean_kept[0] if clean_kept else None
+                placeholders = ",".join("?" for _ in clean_purged)
+                excluded = list(promoted_set | set(clean_purged))
+                if excluded:
+                    ex_placeholders = ",".join("?" for _ in excluded)
+                    self._conn.execute(
+                        f"""
+                        UPDATE media_files
+                        SET duplicate_of_id = ?
+                        WHERE status = 'quarantined'
+                          AND duplicate_of_id IN ({placeholders})
+                          AND id NOT IN ({ex_placeholders})
+                        """,
+                        [new_anchor, *clean_purged, *excluded],
+                    )
+                else:
+                    self._conn.execute(
+                        f"""
+                        UPDATE media_files
+                        SET duplicate_of_id = ?
+                        WHERE status = 'quarantined'
+                          AND duplicate_of_id IN ({placeholders})
+                        """,
+                        [new_anchor, *clean_purged],
+                    )
+
+            ignored_added = 0
+            if len(clean_kept) >= 2:
+                now_iso = datetime.now(timezone.utc).isoformat()
+                sorted_kept = sorted(clean_kept)
+                for i in range(len(sorted_kept)):
+                    a = sorted_kept[i]
+                    for j in range(i + 1, len(sorted_kept)):
+                        b = sorted_kept[j]
+                        cur = self._conn.execute(
+                            """
+                            INSERT OR IGNORE INTO ignored_dupe_pairs (media_id_a, media_id_b, created_at)
+                            VALUES (?, ?, ?)
+                            """,
+                            (a, b, now_iso),
+                        )
+                        ignored_added += cur.rowcount
+
+            self._conn.commit()
+            return ignored_added
+        except Exception:
+            self._conn.rollback()
+            raise
 
     def update_restored_media(
         self,
@@ -1721,6 +1949,279 @@ class DedupeDB:
         """Return (quarantined_loser, active_winner) pairs (single JOIN)."""
         _total, pairs = self.list_quarantined_pairs_paginated(page=1, page_size=100_000)
         return pairs
+
+    def _collect_filtered_dupe_groups(
+        self,
+        *,
+        account: Optional[str] = None,
+        max_distance: Optional[int] = None,
+        match_reason: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        """Group all quarantined duplicates by duplicate_of_id and apply full-group filter matching.
+
+        When any filter is active, a group is included if ANY photo in the group matches the
+        active filter criteria, and the FULL group (winner + all quarantined siblings) is returned.
+        """
+        cols = (
+            "id",
+            "raw_sha256",
+            "final_sha256",
+            "phash",
+            "width",
+            "height",
+            "file_size",
+            "is_edited",
+            "has_gps",
+            "has_description",
+            "original_filename",
+            "dest_path",
+            "capture_date",
+            "capture_epoch",
+            "source_account",
+            "export_batch_id",
+            "processed_at",
+            "status",
+            "duplicate_of_id",
+            "hamming_distance",
+            "base_stem",
+            "edit_rank",
+            "match_reason",
+        )
+        select_q = ", ".join(f"q.{c} AS q_{c}" for c in cols)
+        select_w = ", ".join(f"w.{c} AS w_{c}" for c in cols)
+
+        cur = self._conn.execute(
+            f"""
+            SELECT {select_q}, {select_w}
+            FROM media_files q
+            LEFT JOIN media_files w ON q.duplicate_of_id = w.id
+            WHERE q.status = 'quarantined'
+            ORDER BY q.id ASC
+            """
+        )
+
+        def _extract(row: sqlite3.Row, prefix: str) -> Optional[MediaRecord]:
+            if row[f"{prefix}id"] is None:
+                return None
+            return MediaRecord(
+                id=row[f"{prefix}id"],
+                raw_sha256=row[f"{prefix}raw_sha256"],
+                final_sha256=row[f"{prefix}final_sha256"],
+                phash=row[f"{prefix}phash"],
+                width=row[f"{prefix}width"],
+                height=row[f"{prefix}height"],
+                file_size=row[f"{prefix}file_size"],
+                is_edited=bool(row[f"{prefix}is_edited"]),
+                has_gps=bool(row[f"{prefix}has_gps"]),
+                has_description=bool(row[f"{prefix}has_description"]),
+                original_filename=row[f"{prefix}original_filename"],
+                dest_path=row[f"{prefix}dest_path"],
+                capture_date=row[f"{prefix}capture_date"],
+                capture_epoch=row[f"{prefix}capture_epoch"],
+                source_account=row[f"{prefix}source_account"],
+                export_batch_id=row[f"{prefix}export_batch_id"],
+                processed_at=row[f"{prefix}processed_at"],
+                status=row[f"{prefix}status"],
+                duplicate_of_id=row[f"{prefix}duplicate_of_id"],
+                hamming_distance=row[f"{prefix}hamming_distance"],
+                base_stem=row[f"{prefix}base_stem"],
+                edit_rank=int(row[f"{prefix}edit_rank"]) if row[f"{prefix}edit_rank"] is not None else 0,
+                match_reason=row[f"{prefix}match_reason"],
+            )
+
+        buckets: dict[str, dict[str, Any]] = {}
+        for row in cur.fetchall():
+            loser = _extract(row, "q_")
+            if loser is None or loser.id is None:
+                continue
+            raw_winner = _extract(row, "w_")
+            winner = raw_winner if (raw_winner is not None and raw_winner.status == "active") else None
+            if winner is not None and winner.id is not None:
+                group_key = f"winner-{winner.id}"
+                anchor_id = winner.id
+            elif loser.duplicate_of_id is not None:
+                group_key = f"detached-{loser.duplicate_of_id}"
+                anchor_id = loser.duplicate_of_id
+            else:
+                group_key = f"orphan-{loser.id}"
+                anchor_id = loser.id
+
+            entry = buckets.get(group_key)
+            if entry is None:
+                entry = {
+                    "group_id": group_key,
+                    "anchor_id": anchor_id,
+                    "winner": winner,
+                    "losers": [],
+                }
+                buckets[group_key] = entry
+            entry["losers"].append(loser)
+
+        filtered_groups: list[dict[str, Any]] = []
+        for entry in buckets.values():
+            winner: Optional[MediaRecord] = entry["winner"]
+            losers: list[MediaRecord] = entry["losers"]
+            losers.sort(
+                key=lambda rec: (
+                    rec.hamming_distance is None,
+                    rec.hamming_distance if rec.hamming_distance is not None else 999,
+                    -rec.resolution,
+                    -rec.file_size,
+                    rec.id or 0,
+                )
+            )
+
+            # Full-group filter matching: include entire group if any photo matches each active filter
+            if account:
+                in_winner = winner is not None and winner.source_account == account
+                in_losers = any(l.source_account == account for l in losers)
+                if not (in_winner or in_losers):
+                    continue
+            if match_reason == "google_edit":
+                if not any(l.match_reason == "google_edit" for l in losers):
+                    continue
+            elif match_reason == "phash":
+                if not any((l.match_reason == "phash" or l.match_reason is None) for l in losers):
+                    continue
+            if max_distance is not None:
+                if not any(
+                    l.hamming_distance is not None and l.hamming_distance <= max_distance
+                    for l in losers
+                ):
+                    continue
+
+            distances = [l.hamming_distance for l in losers if l.hamming_distance is not None]
+            min_dist = min(distances) if distances else None
+            max_dist = max(distances) if distances else None
+            reasons = sorted({(l.match_reason or "phash") for l in losers})
+            cap_epoch = (
+                winner.capture_epoch
+                if (winner is not None and winner.capture_epoch is not None)
+                else max((l.capture_epoch for l in losers if l.capture_epoch is not None), default=None)
+            )
+            cap_date = (
+                winner.capture_date
+                if (winner is not None and winner.capture_date)
+                else next((l.capture_date for l in losers if l.capture_date), None)
+            )
+            total_quarantined_bytes = sum(l.file_size for l in losers)
+            member_count = (1 if winner is not None else 0) + len(losers)
+
+            entry.update(
+                {
+                    "losers": losers,
+                    "min_distance": min_dist,
+                    "max_distance": max_dist,
+                    "match_reasons": reasons,
+                    "capture_epoch": cap_epoch,
+                    "capture_date": cap_date,
+                    "total_quarantined_bytes": total_quarantined_bytes,
+                    "member_count": member_count,
+                }
+            )
+            filtered_groups.append(entry)
+
+        return filtered_groups
+
+    def list_quarantined_groups_paginated(
+        self,
+        *,
+        page: int = 1,
+        page_size: int = 12,
+        offset: Optional[int] = None,
+        account: Optional[str] = None,
+        max_distance: Optional[int] = None,
+        match_reason: Optional[str] = None,
+        sort: str = "closest",
+        order: Optional[str] = None,
+    ) -> tuple[int, int, list[dict[str, Any]]]:
+        """Return (total_groups, total_quarantined_files, page_groups) grouped by duplicate_of_id."""
+        groups = self._collect_filtered_dupe_groups(
+            account=account,
+            max_distance=max_distance,
+            match_reason=match_reason,
+        )
+        total_groups = len(groups)
+        total_quarantined = sum(len(g["losers"]) for g in groups)
+        if total_groups == 0:
+            return 0, 0, []
+
+        sort_key = {
+            "closest": "closest",
+            "captured": "captured",
+            "newest": "captured",
+            "size": "size",
+            "largest": "size",
+            "group_size": "group_size",
+        }.get(sort, "closest")
+        default_orders = {
+            "closest": "asc",
+            "captured": "desc",
+            "size": "desc",
+            "group_size": "desc",
+        }
+        direction = (
+            order.lower()
+            if order and order.lower() in {"asc", "desc"}
+            else default_orders[sort_key]
+        )
+        is_asc = direction == "asc"
+
+        if sort_key == "captured":
+            def _cap_key(g: dict[str, Any]) -> tuple[Any, ...]:
+                ep = g["capture_epoch"]
+                if ep is None:
+                    return (1, 0, -g["anchor_id"])
+                return (0, ep if is_asc else -ep, g["anchor_id"] if is_asc else -g["anchor_id"])
+
+            groups.sort(key=_cap_key)
+        elif sort_key == "size":
+            def _size_key(g: dict[str, Any]) -> tuple[Any, ...]:
+                sz = g["total_quarantined_bytes"]
+                return (sz if is_asc else -sz, g["anchor_id"] if is_asc else -g["anchor_id"])
+
+            groups.sort(key=_size_key)
+        elif sort_key == "group_size":
+            def _gsize_key(g: dict[str, Any]) -> tuple[Any, ...]:
+                cnt = g["member_count"]
+                min_d = g["min_distance"] if g["min_distance"] is not None else 999
+                return (cnt if is_asc else -cnt, min_d, -g["anchor_id"])
+
+            groups.sort(key=_gsize_key)
+        else:
+            def _closest_key(g: dict[str, Any]) -> tuple[Any, ...]:
+                md = g["min_distance"]
+                ep = g["capture_epoch"]
+                ep_key = (0, -ep) if ep is not None else (1, 0)
+                if md is None:
+                    return (1, 0, ep_key, -g["anchor_id"])
+                return (0, md if is_asc else -md, ep_key, -g["anchor_id"])
+
+            groups.sort(key=_closest_key)
+
+        effective_offset = max(0, offset) if offset is not None else max(0, (page - 1) * page_size)
+        page_slice = groups[effective_offset : effective_offset + max(1, page_size)]
+        return total_groups, total_quarantined, page_slice
+
+    def list_quarantined_files_for_matching_groups(
+        self,
+        *,
+        account: Optional[str] = None,
+        max_distance: Optional[int] = None,
+        match_reason: Optional[str] = None,
+    ) -> list[tuple[int, str]]:
+        """Return (id, dest_path) for every quarantined file in groups matching full-group filters."""
+        groups = self._collect_filtered_dupe_groups(
+            account=account,
+            max_distance=max_distance,
+            match_reason=match_reason,
+        )
+        files: list[tuple[int, str]] = []
+        for g in groups:
+            for loser in g["losers"]:
+                if loser.id is not None:
+                    files.append((int(loser.id), str(loser.dest_path)))
+        return files
 
     def update_metadata_after_rescue(
         self,

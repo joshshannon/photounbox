@@ -131,7 +131,7 @@ def test_refresh_token_encrypted_in_sqlite_and_access_token_never_persisted(
 ) -> None:
     secret_refresh = "1//0g-very-secret-refresh-token-value"
     with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as db:
-        assert db.get_schema_version() == LATEST_SCHEMA_VERSION == 4
+        assert db.get_schema_version() == LATEST_SCHEMA_VERSION == 5
         acc = db.upsert_account(
             name="alice",
             email="alice@example.com",
@@ -362,9 +362,9 @@ def test_schema_v3_upgrade_drops_access_token_and_scrubs_plaintext_refresh_token
     finally:
         conn.close()
 
-    # Opening DedupeDB applies migration v4
+    # Opening DedupeDB applies migrations v4 -> latest
     with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as db:
-        assert db.get_schema_version() == 4
+        assert db.get_schema_version() == LATEST_SCHEMA_VERSION
         acc = db.get_account_by_name("alice")
         assert acc is not None
         assert acc.email == "alice@example.com"

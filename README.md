@@ -29,7 +29,7 @@ A self-hosted, multi-account, viewer-agnostic Docker container that automaticall
 |---|---|
 | ![PhotoUnbox Photo Library](docs/screenshots/photo-library-dark.png) | ![PhotoUnbox Google Accounts](docs/screenshots/accounts-dark.png) |
 
-| Dupes Review (Side-by-Side Quarantine Viewer) | Full-Screen Lightbox (Instant Decisions & Shortcuts) |
+| Dupes Review (Grouped Burst & Duplicate Review) | Full-Screen Filmstrip Lightbox (Decisions & EXIF) |
 |---|---|
 | ![PhotoUnbox Dupes Review](docs/screenshots/dupes-review-dark.png) | ![PhotoUnbox Dupes Lightbox](docs/screenshots/dupes-lightbox-dark.png) |
 
@@ -156,7 +156,7 @@ Log in to [Google Takeout](https://takeout.google.com/) separately for **each** 
 1. Click **Run Dry-Run** in the PhotoUnbox UI (and monitor live progress on the Dashboard, **Sync Runs**, or **Logs**) to verify everything safely without modifying `/photos`, `/dupes_review`, or Drive.
 2. When satisfied, set `DRY_RUN=false` in your container environment (or click **Run Sync Now** for a one-off live run).
 3. After verifying imported files in `/photos` (or browsing them in **Photo Library**), optionally set `DELETE_FROM_DRIVE=true` so processed Takeout zips are deleted from Google Drive after zero-error batches.
-4. Open **Dupes Review** in the UI to compare quarantined duplicates side-by-side against the winning photo in `/photos`, click **GPS** chips to open embedded coordinates in Google Maps, or open the full-screen zoom viewer for fast review with instant decisions (`P` Purge Quarantined, `K` Keep Both, `S` Swap Winner & purge old copy, `Shift+P` Purge Both, `←`/`→`/`Space` compare, `↑`/`↓` prev/next pair). Purged `raw_sha256` hashes remain in `/data/sync.db` so future full exports continue skipping them.
+4. Open **Dupes Review** in the UI to review grouped duplicate & burst clusters together, toggle which shots to **Keep** vs **Purge** in each group (co-kept pairs are remembered so future scans skip them), click **GPS** chips to open embedded coordinates in Google Maps, or open the full-screen filmstrip lightbox for fast keyboard culling (`←`/`→`/`1–9` switch shot, `Space` toggle Keep, `O` keep only this, `K` keep all, `Enter` apply & next group, `↑`/`↓` prev/next group, `I` Info/EXIF). You can also click **Scan Library** (or run `photounbox scan-dupes`) to retroactively scan existing `/photos/` for multi-shot bursts. Purged `raw_sha256` hashes remain in `/data/sync.db` so future full exports continue skipping them.
 
 ---
 
@@ -172,6 +172,9 @@ docker exec -it photounbox photounbox run --keep-staging-zips
 docker exec -it photounbox photounbox backup-db
 docker exec -it photounbox photounbox reconcile-edits --dry-run
 docker exec -it photounbox photounbox reconcile-edits
+# Retroactively scan existing /photos/ for burst photo groups & near-duplicates
+docker exec -it photounbox photounbox scan-dupes --dry-run --threshold 8 --window-minutes 5
+docker exec -it photounbox photounbox scan-dupes --threshold 8 --window-minutes 5
 # Backfill Favorites (XMP:Rating=5), People/face tags, GPS, and descriptions into an existing /photos library
 docker exec -it photounbox photounbox backfill-metadata --dry-run
 docker exec -it photounbox photounbox backfill-metadata --local-only

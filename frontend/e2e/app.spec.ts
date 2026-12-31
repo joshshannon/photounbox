@@ -61,7 +61,7 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await expect(page.getByTestId('storage-volume-chip-photos')).toBeVisible()
     await expect(page.getByTestId('storage-volume-chip-staging')).toBeVisible()
     await expect(page.getByTestId('storage-staging-headroom')).toContainText('Staging headroom:')
-    await expect(page.getByTestId('kpi-quarantined')).toContainText('2')
+    await expect(page.getByTestId('kpi-quarantined')).toContainText('3')
 
     // Clicking the Library Photos KPI card navigates to /library
     await page.getByTestId('kpi-library-card').click()
@@ -919,19 +919,25 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await page.unroute('**/api/auth/me')
   })
 
-  test('renders Dupes Review side-by-side HEIC/JPEG thumbnails and lightbox preview', async ({
+  test('renders grouped Dupes Review bursts, filmstrip lightbox, and Scan Library modal on desktop and mobile', async ({
     page,
   }) => {
     await page.goto('/dupes')
     await expect(page).toHaveTitle('PhotoUnbox - Dupes Review')
     await expect(page.getByTestId('dupes-toolbar')).toBeVisible()
-    await expect(page.getByTestId('dupes-range-summary')).toContainText('Showing 2 of 2')
-    await expect(page.getByTestId('purge-loaded-btn')).toContainText('Purge Loaded (2)')
-    await expect(page.getByTestId('purge-all-btn')).toContainText('Purge All (2)')
-    await expect(page.getByTestId('dupes-infinite-sentinel')).toContainText('All 2 duplicates loaded')
+    await expect(page.getByTestId('dupes-range-summary')).toContainText(
+      'Showing 2 of 2 duplicate groups (3 quarantined files)',
+    )
+    await expect(page.getByTestId('purge-loaded-btn')).toContainText('Purge Loaded (3)')
+    await expect(page.getByTestId('purge-all-btn')).toContainText('Purge All (3)')
+    await expect(page.getByTestId('dupes-infinite-sentinel')).toContainText(
+      'All 2 duplicate groups loaded',
+    )
 
     const cards = page.locator('[data-testid^="dupe-card-"]')
     await expect(cards).toHaveCount(2)
+    await expect(cards.first()).toContainText('3 similar photos')
+    await expect(cards.nth(1)).toContainText('2 photos')
 
     // Ensure virtualized cards are measured cleanly with zero vertical overlap
     await expect
@@ -947,17 +953,17 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
       await cards.nth(i).scrollIntoViewIfNeeded()
     }
 
-    // Verify all rendered comparison images loaded with naturalWidth > 0
+    // Verify all 5 rendered comparison images (3 in burst group + 2 in pair group) loaded
     const imgs = page.locator('.v-img__img')
-    await expect(imgs).toHaveCount(4)
-    for (let i = 0; i < 4; i++) {
+    await expect(imgs).toHaveCount(5)
+    for (let i = 0; i < 5; i++) {
       await imgs.nth(i).scrollIntoViewIfNeeded()
       await expect
         .poll(async () => imgs.nth(i).evaluate((el: HTMLImageElement) => el.naturalWidth))
         .toBeGreaterThan(0)
     }
 
-    // Dark mode screenshot
+    // Dark mode screenshot (desktop)
     await page.getByTestId('theme-switcher').click()
     await page.getByTestId('theme-option-dark').click()
     await page.evaluate(() => window.scrollTo(0, 0))
@@ -967,7 +973,7 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
       fullPage: true,
     })
 
-    // Light mode screenshot
+    // Light mode screenshot (desktop)
     await page.getByTestId('theme-switcher').click()
     await page.getByTestId('theme-option-light').click()
     await page.evaluate(() => window.scrollTo(0, 0))
@@ -977,28 +983,46 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
       fullPage: true,
     })
 
-    // Open full-size lightbox preview on winner, toggle between Kept Winner & Quarantined via button and keyboard, and verify Info drawer
-    await page.locator('[data-testid^="dupe-winner-img-"]').first().click()
-    await expect(page.getByTestId('close-lightbox-btn')).toBeVisible()
-    await expect(page.getByTestId('lightbox-side-badge')).toContainText('Kept Winner')
-    await expect(page.getByTestId('lightbox-winner-img')).toBeVisible()
-    await expect(page.getByTestId('lightbox-loser-img')).toBeHidden()
-    // Verify full-screen lightbox shows account chip, Info button (no redundant GPS chip in top bar), decision buttons, and pair counter
-    await expect(page.getByTestId('lightbox-account-chip')).toContainText('alice')
-    await expect(page.getByTestId('lightbox-gps-chip')).toHaveCount(0)
-    await expect(page.getByTestId('lightbox-info-btn')).toBeVisible()
-    await expect(page.getByTestId('lightbox-pair-counter')).toContainText('1 / 2')
-    await expect(page.getByTestId('lightbox-purge-btn')).toBeVisible()
-    await expect(page.getByTestId('lightbox-keep-both-btn')).toBeVisible()
-    await expect(page.getByTestId('lightbox-swap-winner-btn')).toBeVisible()
-    await expect(page.getByTestId('lightbox-purge-both-btn')).toBeVisible()
-    await expect(page.getByTestId('lightbox-shortcuts-hint')).toBeVisible()
-    await expect(page.getByTestId('lightbox-swap-btn')).toHaveCount(0)
+    // Switch back to Dark mode for lightbox & dialog screenshots
+    await page.getByTestId('theme-switcher').click()
+    await page.getByTestId('theme-option-dark').click()
 
-    // Open docked Info/EXIF drawer and verify GPS & EXIF live inside Info and update when toggling Winner <-> Quarantined
+    // Toggle Keep on the 2nd photo of the 3-photo burst card and verify summary + button update
+    const secondKeepToggle = cards.first().locator('[data-testid^="dupe-keep-toggle-"]').nth(1)
+    await expect(secondKeepToggle).toContainText('Purge')
+    await secondKeepToggle.click()
+    await expect(secondKeepToggle).toContainText('Keep')
+    await expect(cards.first().locator('[data-testid^="apply-group-btn-"]')).toContainText(
+      'Apply: Keep 2, Purge 1',
+    )
+    // Reset back to Best Only preset
+    await cards.first().locator('[data-testid^="preset-best-only-"]').click()
+    await expect(cards.first().locator('[data-testid^="apply-group-btn-"]')).toContainText(
+      'Apply: Keep 1, Purge 2',
+    )
+
+    // Open full-size Filmstrip Lightbox on the 3-photo burst group
+    await cards.first().locator('[data-testid^="dupe-member-img-"]').first().click()
+    await expect(page.getByTestId('close-lightbox-btn')).toBeVisible()
+    await expect(page.getByTestId('lightbox-role-badge')).toContainText('Winner')
+    await expect(page.getByTestId('lightbox-keep-badge')).toContainText('Keep')
+    await expect(page.getByTestId('lightbox-account-chip')).toContainText('alice')
+    await expect(page.getByTestId('lightbox-group-counter')).toContainText('Group 1 / 2')
+    await expect(page.getByTestId('lightbox-photo-counter')).toContainText('1 / 3')
+    await expect(page.getByTestId('lightbox-filmstrip')).toBeVisible()
+    await expect(page.locator('[data-testid^="lightbox-filmstrip-item-"]')).toHaveCount(3)
+    await expect(page.getByTestId('lightbox-toggle-keep-btn')).toBeVisible()
+    await expect(page.getByTestId('lightbox-keep-only-btn')).toBeVisible()
+    await expect(page.getByTestId('lightbox-keep-all-btn')).toBeVisible()
+    await expect(page.getByTestId('lightbox-apply-group-btn')).toContainText(
+      'Apply: Keep 1, Purge 2',
+    )
+    await expect(page.getByTestId('lightbox-shortcuts-hint')).toBeVisible()
+
+    // Open docked Info/EXIF drawer and capture desktop lightbox screenshot
     await page.getByTestId('lightbox-info-btn').click()
     await expect(page.getByTestId('lightbox-info-drawer')).toBeVisible()
-    await expect(page.getByTestId('info-side-badge')).toContainText('Kept Winner')
+    await expect(page.getByTestId('info-side-badge')).toContainText('Winner (/photos)')
     await expect(page.getByTestId('info-gps-maps-btn')).toHaveAttribute(
       'href',
       /https:\/\/www\.google\.com\/maps\?q=37\.7749/,
@@ -1008,145 +1032,139 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
       path: path.join(SCREENSHOT_DIR, 'vuetify-11-lightbox-dark.png'),
     })
 
-    // Toggle to Quarantined via top segmented button and verify account chip & Info drawer update to loser
-    await page.getByTestId('lightbox-toggle-loser').click()
-    await expect(page.getByTestId('lightbox-side-badge')).toContainText('Quarantined')
+    // Step to photo 2 via keyboard ArrowRight, verify badge/account/info update, toggle Keep via Space
+    await page.keyboard.press('ArrowRight')
+    await expect(page.getByTestId('lightbox-photo-counter')).toContainText('2 / 3')
+    await expect(page.getByTestId('lightbox-role-badge')).toContainText('Quarantined · d=1')
+    await expect(page.getByTestId('lightbox-keep-badge')).toContainText('Purge')
     await expect(page.getByTestId('lightbox-account-chip')).toContainText('bob')
-    await expect(page.getByTestId('info-side-badge')).toContainText('Quarantined')
     await expect(page.getByTestId('info-account-chip')).toContainText('bob')
-    await expect(page.getByTestId('lightbox-loser-img')).toBeVisible()
-    await expect(page.getByTestId('lightbox-winner-img')).toBeHidden()
+
+    await page.keyboard.press(' ')
+    await expect(page.getByTestId('lightbox-keep-badge')).toContainText('Keep')
+    await expect(page.getByTestId('lightbox-apply-group-btn')).toContainText(
+      'Apply: Keep 2, Purge 1',
+    )
+    // Toggle back to Purge so default state stays clean
+    await page.keyboard.press(' ')
+    await expect(page.getByTestId('lightbox-keep-badge')).toContainText('Purge')
+
+    // Jump straight to photo 3 with number key '3'
+    await page.keyboard.press('3')
+    await expect(page.getByTestId('lightbox-photo-counter')).toContainText('3 / 3')
+    await expect(page.getByTestId('lightbox-role-badge')).toContainText('Quarantined · d=3')
 
     // Keyboard shortcut 'i' closes Info drawer cleanly
     await page.keyboard.press('i')
     await expect(page.getByTestId('lightbox-info-drawer')).toHaveCount(0)
 
-    // Toggle back to Kept Winner via keyboard ArrowRight
-    await page.keyboard.press('ArrowRight')
-    await expect(page.getByTestId('lightbox-side-badge')).toContainText('Kept Winner')
-    await expect(page.getByTestId('lightbox-account-chip')).toContainText('alice')
-    await expect(page.getByTestId('lightbox-winner-img')).toBeVisible()
-
-    // Navigate between dupe pairs with ArrowDown / ArrowUp
+    // Navigate between duplicate groups with ArrowDown / ArrowUp
     await page.keyboard.press('ArrowDown')
-    await expect(page.getByTestId('lightbox-pair-counter')).toContainText('2 / 2')
+    await expect(page.getByTestId('lightbox-group-counter')).toContainText('Group 2 / 2')
+    await expect(page.getByTestId('lightbox-photo-counter')).toContainText('1 / 2')
     await page.keyboard.press('ArrowUp')
-    await expect(page.getByTestId('lightbox-pair-counter')).toContainText('1 / 2')
+    await expect(page.getByTestId('lightbox-group-counter')).toContainText('Group 1 / 2')
+    await expect(page.getByTestId('lightbox-photo-counter')).toContainText('1 / 3')
 
-    // Toggle via Spacebar
-    await page.keyboard.press(' ')
-    await expect(page.getByTestId('lightbox-side-badge')).toContainText('Quarantined')
-    await expect(page.getByTestId('lightbox-account-chip')).toContainText('bob')
-
-    await page.getByTestId('close-lightbox-btn').click()
-    await expect(page.getByTestId('close-lightbox-btn')).toBeHidden()
-
-    // Verify Match Type filter remains available while one-time Clean Up Edits button is not shown
-    await expect(page.getByTestId('dupes-reason-select')).toBeVisible()
-    await expect(page.getByTestId('reconcile-edits-btn')).toHaveCount(0)
-    await page.getByTestId('theme-switcher').click()
-    await page.getByTestId('theme-option-dark').click()
-
-    // Filter by Max pHash Distance <= 1 and confirm button switches to Purge Filtered (1)
-    await expect(cards.first()).toContainText('pHash Distance:')
-    await page.getByTestId('dupes-distance-select').click()
-    await page.getByRole('option', { name: 'Very close (≤ 1)' }).click()
-    await expect(page.getByTestId('purge-all-btn')).toContainText('Purge Filtered (1)')
-    await expect(cards).toHaveCount(1)
-    await page.getByRole('button', { name: 'Clear Filters' }).click()
-    await expect(page.getByTestId('purge-all-btn')).toContainText('Purge All (2)')
-    await expect(cards).toHaveCount(2)
-
-    // Verify Date Captured sort + Asc/Desc order toggle flips card order cleanly
-    await page.getByTestId('dupes-sort-select').click()
-    await page.getByRole('option', { name: 'Date captured' }).click()
-    await expect(cards.first()).toContainText('PXL_20250803_compressed.jpg')
-    await page.getByTestId('dupes-order-toggle').click()
-    await expect(cards.first()).toContainText('IMG_4821_shared.jpg')
-    // Reset sort back to Match closeness
-    await page.getByTestId('dupes-sort-select').click()
-    await page.getByRole('option', { name: 'Match closeness' }).click()
-
-    // Verify desktop shows all 4 individual action buttons directly and test round-trip Swap Winner
-    await expect(page.locator('[data-testid^="purge-dupe-btn-"]').first()).toBeVisible()
-    await expect(page.locator('[data-testid^="keep-both-btn-"]').first()).toBeVisible()
-    await expect(page.locator('[data-testid^="swap-winner-btn-"]').first()).toBeVisible()
-    await expect(page.locator('[data-testid^="purge-both-btn-"]').first()).toBeVisible()
-    await expect(page.locator('[data-testid^="dupe-actions-menu-"]').first()).toBeHidden()
-
-    // Verify desktop confirmation dialog has top-right close X, bottom-right Cancel, and updated Swap & Purge Old copy
-    await page.locator('[data-testid^="swap-winner-btn-"]').first().click()
-    await expect(page.getByTestId('swap-winner-dialog')).toBeVisible()
-    await expect(page.getByTestId('swap-winner-dialog')).toContainText('permanently purge the replaced winner')
-    await expect(page.getByTestId('confirm-swap-winner-btn')).toContainText('Swap & Purge Old')
-    await expect(page.getByTestId('close-swap-winner-icon-btn')).toBeVisible()
-    await page.waitForTimeout(250)
-    await page.screenshot({
-      path: path.join(SCREENSHOT_DIR, 'vuetify-16-confirm-dialog-desktop-dark.png'),
-    })
-    await page.getByTestId('close-swap-winner-icon-btn').click()
-    await expect(page.getByTestId('swap-winner-dialog')).toBeHidden()
-
-    // Verify instant keyboard shortcut 's' (Swap Winner) in lightbox calls swap API and auto-advances
-    await page.route('**/api/dupes/*/swap', async (route) => {
+    // Test instant Enter resolution in lightbox with mocked resolve route + auto-advance
+    await page.route('**/api/dupes/groups/resolve', async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
-          swapped: true,
-          purged_old_winner: true,
-          new_winner_id: 999,
-          new_winner_path: '/photos/2025/08/promoted.jpg',
-          purged_winner_id: 998,
+          resolved: true,
+          kept_ids: [1],
+          promoted_ids: [],
+          purged_ids: [2, 3],
+          ignored_pairs_added: 0,
+          restored_paths: {},
         }),
       })
     })
-    await page.locator('[data-testid^="dupe-loser-img-"]').first().click()
-    await expect(page.getByTestId('lightbox-side-badge')).toContainText('Quarantined')
-    await expect(page.getByTestId('lightbox-pair-counter')).toContainText('1 / 2')
-    await page.keyboard.press('s')
-    await expect(page.getByTestId('app-snackbar')).toContainText('purged old winner')
-    await expect(page.getByTestId('lightbox-pair-counter')).toContainText('1 / 1')
-    // Advancing to the next pair must always land on Kept Winner (not stay on Quarantined)
-    await expect(page.getByTestId('lightbox-side-badge')).toContainText('Kept Winner')
+    await page.keyboard.press('Enter')
+    await expect(page.getByTestId('app-snackbar')).toContainText('Kept 1 photo and purged 2')
+    await expect(page.getByTestId('lightbox-group-counter')).toContainText('Group 1 / 1')
+    await expect(page.getByTestId('lightbox-photo-counter')).toContainText('1 / 2')
     await page.getByTestId('close-lightbox-btn').click()
-    await page.unroute('**/api/dupes/*/swap')
-    // Reload dupes so both seeded pairs remain visible for subsequent mobile checks
+    await page.unroute('**/api/dupes/groups/resolve')
     await page.getByRole('button', { name: 'Refresh' }).click()
     await expect(cards).toHaveCount(2)
 
-    // Verify mobile viewport (390x844) switches to compact split-action dropdown with zero overflow/overlap
+    // Full-group filter test: Max pHash Distance <= 1 matches Group 1 and shows ALL 3 photos (including d=3!)
+    await page.getByTestId('dupes-distance-select').click()
+    await page.getByRole('option', { name: 'Very close (≤ 1)' }).click()
+    await expect(cards).toHaveCount(1)
+    await expect(cards.first()).toContainText('3 similar photos')
+    await expect(page.getByTestId('purge-all-btn')).toContainText('Purge Filtered (2)')
+    await page.getByRole('button', { name: 'Clear Filters' }).click()
+    await expect(page.getByTestId('purge-all-btn')).toContainText('Purge All (3)')
+    await expect(cards).toHaveCount(2)
+
+    // Verify Group Size sort flips 2-photo pair vs 3-photo burst cleanly
+    await page.getByTestId('dupes-sort-select').click()
+    await page.getByRole('option', { name: 'Group size' }).click()
+    await expect(cards.first()).toContainText('3 similar photos')
+    await page.getByTestId('dupes-order-toggle').click()
+    await expect(cards.first()).toContainText('2 photos')
+    await page.getByTestId('dupes-sort-select').click()
+    await page.getByRole('option', { name: 'Match closeness' }).click()
+
+    // Verify desktop Confirm Group Resolution dialog
+    await cards.first().locator('[data-testid^="apply-group-btn-"]').click()
+    await expect(page.getByTestId('resolve-group-dialog')).toBeVisible()
+    await expect(page.getByTestId('confirm-resolve-group-btn')).toContainText(
+      'Apply: Keep 1, Purge 2',
+    )
+    await expect(page.getByTestId('close-resolve-group-icon-btn')).toBeVisible()
+    await page.waitForTimeout(200)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-16-confirm-dialog-desktop-dark.png'),
+    })
+    await page.getByTestId('close-resolve-group-icon-btn').click()
+    await expect(page.getByTestId('resolve-group-dialog')).toBeHidden()
+
+    // Verify Scan Library modal with live dry-run preview (finds the seeded aurora burst)
+    await page.getByTestId('open-scan-dupes-btn').click()
+    await expect(page.getByTestId('scan-dupes-dialog')).toBeVisible()
+    await page.getByTestId('scan-dupes-preview-btn').click()
+    await expect(page.getByTestId('scan-preview-results')).toBeVisible()
+    await expect(page.getByTestId('scan-preview-results')).toContainText('Found 1 group')
+    await expect(page.getByTestId('scan-dupes-apply-btn')).toContainText('Move 1 to Dupes Review')
+    await page.waitForTimeout(200)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-35-dupes-scan-dialog-dark.png'),
+    })
+    await page.getByTestId('close-scan-dupes-icon-btn').click()
+    await expect(page.getByTestId('scan-dupes-dialog')).toBeHidden()
+
+    // Verify mobile viewport (390x844) layout, zero horizontal overflow, single-row headers, and filmstrip lightbox
     await page.setViewportSize({ width: 390, height: 844 })
     await page.waitForTimeout(300)
-    await expect(page.locator('[data-testid^="dupe-actions-menu-"]').first()).toBeVisible()
-    await expect(page.locator('[data-testid^="keep-both-btn-"]').first()).toBeHidden()
-    await page.locator('[data-testid^="dupe-actions-menu-"]').first().click()
-    await expect(page.locator('[data-testid^="keep-both-option-"]').first()).toBeVisible()
-    await expect(page.locator('[data-testid^="swap-winner-option-"]').first()).toBeVisible()
-    await expect(page.locator('[data-testid^="purge-both-option-"]').first()).toBeVisible()
-    await page.keyboard.press('Escape')
 
-    // Verify mobile card headers keep status chip and account chip on ONE single row for both photos
     const mobileHeaderMetrics = await page.evaluate(() => {
-      const loserHeader = document.querySelector('[data-testid="dupe-loser-header"]') as HTMLElement
-      const winnerHeader = document.querySelector('[data-testid="dupe-winner-header"]') as HTMLElement
-      const loserAcct = document.querySelector('[data-testid="dupe-loser-account-chip"]') as HTMLElement
-      const winnerAcct = document.querySelector('[data-testid="dupe-winner-account-chip"]') as HTMLElement
+      const headers = Array.from(
+        document.querySelectorAll('[data-testid="dupe-member-header"]'),
+      ) as HTMLElement[]
+      const accts = Array.from(
+        document.querySelectorAll('[data-testid="dupe-member-account-chip"]'),
+      ) as HTMLElement[]
       return {
-        loserHeight: loserHeader.getBoundingClientRect().height,
-        winnerHeight: winnerHeader.getBoundingClientRect().height,
-        loserAcctRight: loserAcct.getBoundingClientRect().right,
-        loserHeaderRight: loserHeader.getBoundingClientRect().right,
-        winnerAcctRight: winnerAcct.getBoundingClientRect().right,
-        winnerHeaderRight: winnerHeader.getBoundingClientRect().right,
+        count: headers.length,
+        maxHeight: Math.max(...headers.map((h) => h.getBoundingClientRect().height)),
+        maxRightDelta: Math.max(
+          ...headers.map((h, i) =>
+            Math.abs(accts[i].getBoundingClientRect().right - h.getBoundingClientRect().right),
+          ),
+        ),
+        pageOverflow: document.documentElement.scrollWidth > window.innerWidth,
       }
     })
-    expect(mobileHeaderMetrics.loserHeight).toBeLessThan(40)
-    expect(mobileHeaderMetrics.winnerHeight).toBeLessThan(40)
-    expect(Math.abs(mobileHeaderMetrics.loserAcctRight - mobileHeaderMetrics.loserHeaderRight)).toBeLessThan(4)
-    expect(Math.abs(mobileHeaderMetrics.winnerAcctRight - mobileHeaderMetrics.winnerHeaderRight)).toBeLessThan(4)
+    expect(mobileHeaderMetrics.count).toBeGreaterThanOrEqual(3)
+    expect(mobileHeaderMetrics.maxHeight).toBeLessThan(40)
+    expect(mobileHeaderMetrics.maxRightDelta).toBeLessThan(4)
+    expect(mobileHeaderMetrics.pageOverflow).toBe(false)
 
-    // Dismiss any active toast before capturing clean mobile card header screenshot
+    // Dismiss any active toast before capturing mobile card screenshot
     const dismissBtn = page.getByRole('button', { name: 'Dismiss' })
     if (await dismissBtn.isVisible()) {
       await dismissBtn.click()
@@ -1164,21 +1182,7 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
       path: path.join(SCREENSHOT_DIR, 'vuetify-25-dupes-card-mobile-dark.png'),
     })
 
-    const hasOverflow = await page.evaluate(
-      () => document.documentElement.scrollWidth > window.innerWidth,
-    )
-    expect(hasOverflow).toBe(false)
-    await expect
-      .poll(async () => {
-        const b0 = await cards.nth(0).boundingBox()
-        const b1 = await cards.nth(1).boundingBox()
-        return b0 && b1 ? b1.y >= b0.y + b0.height : false
-      })
-      .toBe(true)
-
-    // Verify small confirmation dialog stays a compact modal on mobile with top-right X and bottom-right Cancel
-    await page.getByTestId('theme-switcher').click()
-    await page.getByTestId('theme-option-dark').click()
+    // Confirm mobile Purge All dialog stays compact
     await page.getByTestId('purge-all-btn').click()
     const mobileConfirmDialog = page.getByTestId('purge-all-dialog')
     await expect(mobileConfirmDialog).toBeVisible()
@@ -1192,22 +1196,21 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await page.getByTestId('close-purge-all-icon-btn').click()
     await expect(mobileConfirmDialog).toBeHidden()
 
-    // Verify mobile lightbox supports horizontal touch swipe, account chip, thumb-sized Info button (no redundant GPS chip), and split decision controls
-    await page.locator('[data-testid^="dupe-winner-img-"]').first().scrollIntoViewIfNeeded()
-    await page.locator('[data-testid^="dupe-winner-img-"]').first().click()
-    await expect(page.getByTestId('lightbox-side-badge')).toContainText('Kept Winner')
+    // Mobile Filmstrip Lightbox + swipe + Info drawer
+    await cards.first().locator('[data-testid^="dupe-member-img-"]').first().scrollIntoViewIfNeeded()
+    await cards.first().locator('[data-testid^="dupe-member-img-"]').first().click()
+    await expect(page.getByTestId('lightbox-role-badge')).toContainText('Winner')
+    await expect(page.getByTestId('lightbox-filmstrip')).toBeVisible()
     await expect(page.getByTestId('lightbox-mobile-account-chip')).toContainText('alice')
-    await expect(page.getByTestId('lightbox-mobile-gps-chip')).toHaveCount(0)
     await expect(page.getByTestId('lightbox-info-btn')).toBeVisible()
-    await expect(page.getByTestId('lightbox-prev-btn')).toBeHidden()
-    await expect(page.getByTestId('lightbox-purge-mobile-btn')).toBeVisible()
-    await expect(page.getByTestId('lightbox-actions-menu')).toBeVisible()
-    await page.waitForTimeout(200)
+    await expect(page.getByTestId('lightbox-mobile-toggle-keep-btn')).toBeVisible()
+    await expect(page.getByTestId('lightbox-apply-mobile-btn')).toBeVisible()
+    await page.waitForTimeout(250)
     await page.screenshot({
       path: path.join(SCREENSHOT_DIR, 'vuetify-26-dupes-lightbox-mobile-dark.png'),
     })
 
-    // Open mobile Info/EXIF overlay drawer and verify GPS maps link + zero horizontal overflow
+    // Mobile Info/EXIF overlay drawer
     await page.getByTestId('lightbox-info-btn').click()
     await expect(page.getByTestId('lightbox-info-drawer')).toBeVisible()
     await expect(page.getByTestId('lightbox-info-scrim')).toBeVisible()
@@ -1250,21 +1253,22 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
       )
     }
 
-    // Horizontal swipe left toggles Kept Winner -> Quarantined and updates mobile account chip
+    // Swipe left advances photo 1 -> photo 2 (bob)
     await swipeLightbox(280, 400, 120, 405)
-    await expect(page.getByTestId('lightbox-side-badge')).toContainText('Quarantined')
+    await expect(page.getByTestId('lightbox-photo-counter')).toContainText('2 / 3')
     await expect(page.getByTestId('lightbox-mobile-account-chip')).toContainText('bob')
 
     // Vertical drag does NOT switch photos
     await swipeLightbox(200, 300, 210, 500)
-    await expect(page.getByTestId('lightbox-side-badge')).toContainText('Quarantined')
+    await expect(page.getByTestId('lightbox-photo-counter')).toContainText('2 / 3')
 
-    // Horizontal swipe right toggles Quarantined -> Kept Winner
+    // Swipe right returns photo 2 -> photo 1 (alice)
     await swipeLightbox(120, 400, 280, 395)
-    await expect(page.getByTestId('lightbox-side-badge')).toContainText('Kept Winner')
+    await expect(page.getByTestId('lightbox-photo-counter')).toContainText('1 / 3')
 
     await page.getByTestId('close-lightbox-btn').click()
     await expect(page.getByTestId('close-lightbox-btn')).toBeHidden()
+    await page.setViewportSize({ width: 1440, height: 900 })
   })
 
   test('renders read-only System Config page with Default/Custom badges on desktop and mobile', async ({

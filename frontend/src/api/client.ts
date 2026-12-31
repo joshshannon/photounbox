@@ -376,7 +376,26 @@ export interface DupePairItem {
   match_reason?: 'phash' | 'google_edit' | string
 }
 
-export type DupeSortOption = 'closest' | 'captured' | 'size'
+export interface DupeGroupMember extends MediaSummaryItem {
+  is_winner: boolean
+  distance: number | null
+}
+
+export interface DupeGroupItem {
+  group_id: string
+  member_count: number
+  quarantined_count: number
+  min_distance: number | null
+  max_distance: number | null
+  match_reasons: string[]
+  capture_date: string | null
+  total_quarantined_bytes: number
+  winner: MediaSummaryItem | null
+  losers: MediaSummaryItem[]
+  members: DupeGroupMember[]
+}
+
+export type DupeSortOption = 'closest' | 'group_size' | 'captured' | 'size'
 export type DupeSortOrder = 'asc' | 'desc'
 
 export interface DupesQueryParams {
@@ -401,6 +420,75 @@ export interface DupesPageResponse {
   sort: DupeSortOption
   order: DupeSortOrder
   dupes: DupePairItem[]
+}
+
+export interface DupeGroupsPageResponse {
+  count: number
+  total: number
+  total_groups: number
+  total_quarantined: number
+  page: number
+  page_size: number
+  offset: number
+  has_more: boolean
+  total_pages: number
+  sort: DupeSortOption
+  order: DupeSortOrder
+  groups: DupeGroupItem[]
+}
+
+export interface ResolveDupeGroupResponse {
+  resolved: boolean
+  kept_ids: number[]
+  promoted_ids: number[]
+  purged_ids: number[]
+  ignored_pairs_added: number
+  restored_paths: Record<string, string>
+}
+
+export interface DupeScanSampleMember {
+  id: number
+  filename: string
+  source_account: string
+  width: number | null
+  height: number | null
+  file_size: number
+  distance: number
+  is_winner: boolean
+  thumb_url: string
+}
+
+export interface DupeScanSampleGroup {
+  winner_id: number
+  winner_filename: string
+  winner_account: string
+  capture_date: string | null
+  size: number
+  min_distance: number
+  max_distance: number
+  members: DupeScanSampleMember[]
+}
+
+export interface DupeScanResponse {
+  dry_run: boolean
+  threshold: number
+  window_seconds: number
+  account_filter: string | null
+  respect_ignored: boolean
+  scanned_active_photos: number
+  eligible_with_phash: number
+  missing_phash_count: number
+  phashes_computed: number
+  ignored_pairs_skipped: number
+  groups_found: number
+  total_photos_in_groups: number
+  photos_quarantined: number
+  largest_group_size: number
+  metadata_rescued: number
+  errors: number
+  group_size_breakdown: Record<string, number>
+  distance_histogram: Record<string, number>
+  sample_groups: DupeScanSampleGroup[]
 }
 
 export type LibraryMediaTypeFilter = 'all' | 'photo' | 'video'
@@ -763,6 +851,50 @@ export const api = {
     return request<DupesPageResponse>(query ? `/api/dupes?${query}` : '/api/dupes')
   },
 
+  getDupeGroups(params?: DupesQueryParams): Promise<DupeGroupsPageResponse> {
+    const qs = new URLSearchParams()
+    if (params?.page) qs.set('page', String(params.page))
+    if (params?.page_size) qs.set('page_size', String(params.page_size))
+    if (params?.offset !== undefined && params?.offset !== null) {
+      qs.set('offset', String(params.offset))
+    }
+    if (params?.account) qs.set('account', params.account)
+    if (params?.max_distance !== undefined && params?.max_distance !== null) {
+      qs.set('max_distance', String(params.max_distance))
+    }
+    if (params?.match_reason) qs.set('match_reason', params.match_reason)
+    if (params?.sort) qs.set('sort', params.sort)
+    if (params?.order) qs.set('order', params.order)
+    const query = qs.toString()
+    return request<DupeGroupsPageResponse>(
+      query ? `/api/dupes/groups?${query}` : '/api/dupes/groups',
+    )
+  },
+
+  resolveDupeGroup(keepIds: number[], purgeIds: number[]): Promise<ResolveDupeGroupResponse> {
+    return request<ResolveDupeGroupResponse>('/api/dupes/groups/resolve', {
+      method: 'POST',
+      body: JSON.stringify({
+        keep_ids: keepIds,
+        purge_ids: purgeIds,
+      }),
+    })
+  },
+
+  scanLibraryDupes(payload: {
+    threshold?: number | null
+    window_seconds?: number | null
+    account?: string | null
+    dry_run: boolean
+    recompute_missing?: boolean
+    respect_ignored?: boolean
+  }): Promise<DupeScanResponse> {
+    return request<DupeScanResponse>('/api/dupes/scan', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  },
+
   purgeDupe(id: number): Promise<{ purged: boolean; id: number }> {
     return request<{ purged: boolean; id: number }>(`/api/dupes/${id}/purge`, {
       method: 'POST',
@@ -812,6 +944,7 @@ export const api = {
     account?: string | null
     max_distance?: number | null
     match_reason?: DupeMatchReasonFilter
+    include_group_siblings?: boolean
   }): Promise<{ purged_count: number; filtered?: boolean }> {
     return request<{ purged_count: number; filtered?: boolean }>('/api/dupes/purge-all', {
       method: 'POST',
@@ -819,6 +952,7 @@ export const api = {
         account: filters?.account ?? null,
         max_distance: filters?.max_distance ?? null,
         match_reason: filters?.match_reason ?? null,
+        include_group_siblings: filters?.include_group_siblings ?? false,
       }),
     })
   },

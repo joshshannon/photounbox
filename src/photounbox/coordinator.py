@@ -14,6 +14,7 @@ from .backup_db import BackupResult, create_db_backup
 from .config import AppConfig
 from .dedupe_db import DedupeDB, evaluate_account_freshness, should_send_stale_export_alert
 from .drive_fetcher import GoogleDriveFetcher
+from .dupe_scanner import DupeScanSummary, scan_library_for_dupes
 from .edit_reconciler import EditReconcileSummary, reconcile_existing_edits
 from .exif_writer import ExifToolWrapper
 from .metadata_backfill import MetadataBackfillSummary, backfill_existing_library
@@ -430,6 +431,35 @@ class SyncCoordinator:
             return reconcile_existing_edits(
                 self.config,
                 dry_run=dry_run,
+                exiftool=self._exiftool,
+            )
+        finally:
+            self._lock.release()
+
+    def run_scan_dupes(
+        self,
+        *,
+        threshold: Optional[int] = None,
+        window_seconds: Optional[int] = None,
+        account: Optional[str] = None,
+        dry_run: bool = False,
+        recompute_missing: bool = False,
+        respect_ignored: bool = True,
+        include_edited: Optional[bool] = None,
+    ) -> DupeScanSummary:
+        """Acquire the sync lock and scan active /photos/ for perceptual duplicates & bursts."""
+        if not self._lock.acquire(blocking=False):
+            raise SyncAlreadyRunningError("Cannot scan for duplicates while a sync run is in progress.")
+        try:
+            return scan_library_for_dupes(
+                self.config,
+                threshold=threshold,
+                window_seconds=window_seconds,
+                account=account,
+                dry_run=dry_run,
+                recompute_missing=recompute_missing,
+                respect_ignored=respect_ignored,
+                include_edited=include_edited,
                 exiftool=self._exiftool,
             )
         finally:

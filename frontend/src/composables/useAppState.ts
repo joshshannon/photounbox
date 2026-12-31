@@ -2,8 +2,8 @@ import { ref } from 'vue'
 import {
   api,
   type AccountItem,
+  type DupeGroupItem,
   type DupeMatchReasonFilter,
-  type DupePairItem,
   type DupeSortOption,
   type DupeSortOrder,
   type StatusResponse,
@@ -16,8 +16,9 @@ const DUPES_BATCH_SIZE = 12
 const status = ref<StatusResponse | null>(null)
 const accounts = ref<AccountItem[]>([])
 const runs = ref<SyncRunItem[]>([])
-const dupes = ref<DupePairItem[]>([])
+const dupeGroups = ref<DupeGroupItem[]>([])
 const dupesTotal = ref(0)
+const dupesTotalQuarantined = ref(0)
 const dupesHasMore = ref(false)
 const dupesSort = ref<DupeSortOption>('closest')
 const dupesOrder = ref<DupeSortOrder>('asc')
@@ -53,7 +54,7 @@ export function useAppState() {
     dupesLoading.value = true
     dupesLoadingMore.value = false
     try {
-      const res = await api.getDupes({
+      const res = await api.getDupeGroups({
         offset: 0,
         page_size: DUPES_BATCH_SIZE,
         account: dupesAccountFilter.value,
@@ -63,8 +64,9 @@ export function useAppState() {
         order: dupesOrder.value,
       })
       if (seq !== dupesRequestSeq) return
-      dupes.value = res.dupes
-      dupesTotal.value = res.total
+      dupeGroups.value = res.groups
+      dupesTotal.value = res.total_groups
+      dupesTotalQuarantined.value = res.total_quarantined
       dupesHasMore.value = res.has_more
     } catch (err) {
       if (seq !== dupesRequestSeq) return
@@ -81,8 +83,8 @@ export function useAppState() {
     const seq = dupesRequestSeq
     dupesLoadingMore.value = true
     try {
-      const res = await api.getDupes({
-        offset: dupes.value.length,
+      const res = await api.getDupeGroups({
+        offset: dupeGroups.value.length,
         page_size: DUPES_BATCH_SIZE,
         account: dupesAccountFilter.value,
         max_distance: dupesMaxDistance.value,
@@ -91,12 +93,13 @@ export function useAppState() {
         order: dupesOrder.value,
       })
       if (seq !== dupesRequestSeq) return
-      const seen = new Set(dupes.value.map((pair) => pair.loser.id))
-      const fresh = res.dupes.filter((pair) => !seen.has(pair.loser.id))
+      const seen = new Set(dupeGroups.value.map((group) => group.group_id))
+      const fresh = res.groups.filter((group) => !seen.has(group.group_id))
       if (fresh.length > 0) {
-        dupes.value = [...dupes.value, ...fresh]
+        dupeGroups.value = [...dupeGroups.value, ...fresh]
       }
-      dupesTotal.value = res.total
+      dupesTotal.value = res.total_groups
+      dupesTotalQuarantined.value = res.total_quarantined
       dupesHasMore.value = res.has_more && fresh.length > 0
     } catch (err) {
       if (seq !== dupesRequestSeq) return
@@ -108,19 +111,16 @@ export function useAppState() {
     }
   }
 
-  function removeDupeLocally(loserId: number): void {
-    const before = dupes.value.length
-    dupes.value = dupes.value.filter((pair) => pair.loser.id !== loserId)
-    if (dupes.value.length < before) {
-      dupesTotal.value = Math.max(0, dupesTotal.value - 1)
-    }
-    dupesHasMore.value = dupes.value.length < dupesTotal.value
-  }
-
-  function replaceDupeLocally(oldLoserId: number, updatedPair: DupePairItem): void {
-    dupes.value = dupes.value.map((pair) =>
-      pair.loser.id === oldLoserId ? updatedPair : pair,
+  function removeDupeGroupLocally(groupId: string): void {
+    const target = dupeGroups.value.find((group) => group.group_id === groupId)
+    if (!target) return
+    dupeGroups.value = dupeGroups.value.filter((group) => group.group_id !== groupId)
+    dupesTotal.value = Math.max(0, dupesTotal.value - 1)
+    dupesTotalQuarantined.value = Math.max(
+      0,
+      dupesTotalQuarantined.value - target.quarantined_count,
     )
+    dupesHasMore.value = dupeGroups.value.length < dupesTotal.value
   }
 
   async function refreshAll(): Promise<void> {
@@ -206,8 +206,9 @@ export function useAppState() {
     status,
     accounts,
     runs,
-    dupes,
+    dupeGroups,
     dupesTotal,
+    dupesTotalQuarantined,
     dupesHasMore,
     dupesSort,
     dupesOrder,
@@ -222,8 +223,7 @@ export function useAppState() {
     loadRuns,
     loadDupes,
     loadMoreDupes,
-    removeDupeLocally,
-    replaceDupeLocally,
+    removeDupeGroupLocally,
     refreshAll,
     triggerSync,
     cancelSync,

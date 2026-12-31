@@ -91,6 +91,53 @@ def build_parser() -> argparse.ArgumentParser:
         help="Preview changes without modifying /photos, /dupes_review, or /data/sync.db.",
     )
 
+    scan_dupes_parser = subparsers.add_parser(
+        "scan-dupes",
+        help="Retroactively scan existing active /photos/ for perceptual duplicates & burst photo groups.",
+    )
+    scan_dupes_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="Preview duplicate groups and distance distribution without moving files or updating sync.db.",
+    )
+    scan_dupes_parser.add_argument(
+        "--threshold",
+        type=int,
+        default=None,
+        help="Maximum 64-bit pHash Hamming distance (0-64). Defaults to PHASH_THRESHOLD (try 8-10 for bursts).",
+    )
+    window_group = scan_dupes_parser.add_mutually_exclusive_group()
+    window_group.add_argument(
+        "--window-minutes",
+        type=float,
+        default=None,
+        help="Capture-time comparison window in minutes (e.g. 5 for burst culling).",
+    )
+    window_group.add_argument(
+        "--window-hours",
+        type=float,
+        default=None,
+        help="Capture-time comparison window in hours (defaults to PHASH_WINDOW_HOURS).",
+    )
+    scan_dupes_parser.add_argument(
+        "--account",
+        default=None,
+        help="Limit duplicate scan to photos from a single connected account.",
+    )
+    scan_dupes_parser.add_argument(
+        "--recompute-missing",
+        action="store_true",
+        default=False,
+        help="Compute pHash from disk for active still images missing a stored phash in sync.db.",
+    )
+    scan_dupes_parser.add_argument(
+        "--include-previously-kept",
+        action="store_true",
+        default=False,
+        help="Also re-evaluate pairs previously kept together during Dupes Review.",
+    )
+
     subparsers.add_parser(
         "backup-db",
         help="Create an online hot backup of /data/sync.db into BACKUP_DIR and apply retention.",
@@ -195,6 +242,32 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     if command == "reconcile-edits":
         summary = coordinator.run_reconcile_edits(dry_run=bool(args.dry_run))
+        print(json.dumps(summary.to_dict(), indent=2))
+        return 0 if summary.errors == 0 else 1
+
+    if command == "scan-dupes":
+        window_seconds: Optional[int] = None
+        if args.window_minutes is not None:
+            if args.window_minutes < 0:
+                print("--window-minutes must be >= 0", file=sys.stderr)
+                return 2
+            window_seconds = int(round(args.window_minutes * 60))
+        elif args.window_hours is not None:
+            if args.window_hours < 0:
+                print("--window-hours must be >= 0", file=sys.stderr)
+                return 2
+            window_seconds = int(round(args.window_hours * 3600))
+        if args.threshold is not None and not (0 <= args.threshold <= 64):
+            print("--threshold must be between 0 and 64", file=sys.stderr)
+            return 2
+        summary = coordinator.run_scan_dupes(
+            threshold=args.threshold,
+            window_seconds=window_seconds,
+            account=args.account,
+            dry_run=bool(args.dry_run),
+            recompute_missing=bool(args.recompute_missing),
+            respect_ignored=not bool(args.include_previously_kept),
+        )
         print(json.dumps(summary.to_dict(), indent=2))
         return 0 if summary.errors == 0 else 1
 
