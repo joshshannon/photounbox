@@ -135,7 +135,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--include-previously-kept",
         action="store_true",
         default=False,
-        help="Also re-evaluate pairs previously kept together during Dupes Review.",
+        help="Also re-evaluate photos previously kept together during Dupes Review.",
     )
 
     subparsers.add_parser(

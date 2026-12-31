@@ -957,6 +957,31 @@ export const api = {
     })
   },
 
+  restoreAllDupes(options?: {
+    account?: string | null
+    max_distance?: number | null
+    match_reason?: DupeMatchReasonFilter
+    include_group_siblings?: boolean
+    remember_ignored_pairs?: boolean
+  }): Promise<{
+    restored_count: number
+    missing_count: number
+    ignored_pairs_added: number
+    filtered: boolean
+    remember_ignored_pairs: boolean
+  }> {
+    return request('/api/dupes/restore-all', {
+      method: 'POST',
+      body: JSON.stringify({
+        account: options?.account ?? null,
+        max_distance: options?.max_distance ?? null,
+        match_reason: options?.match_reason ?? null,
+        include_group_siblings: options?.include_group_siblings ?? true,
+        remember_ignored_pairs: options?.remember_ignored_pairs ?? false,
+      }),
+    })
+  },
+
   getLibraryTimeline(params?: {
     account?: string | null
     media_type?: LibraryMediaTypeFilter

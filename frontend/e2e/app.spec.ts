@@ -928,6 +928,7 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await expect(page.getByTestId('dupes-range-summary')).toContainText(
       'Showing 2 of 2 duplicate groups (3 quarantined files)',
     )
+    await expect(page.getByTestId('restore-all-btn')).toContainText('Restore All (3)')
     await expect(page.getByTestId('purge-loaded-btn')).toContainText('Purge Loaded (3)')
     await expect(page.getByTestId('purge-all-btn')).toContainText('Purge All (3)')
     await expect(page.getByTestId('dupes-infinite-sentinel')).toContainText(
@@ -1095,8 +1096,10 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await page.getByRole('option', { name: 'Very close (≤ 1)' }).click()
     await expect(cards).toHaveCount(1)
     await expect(cards.first()).toContainText('3 similar photos')
+    await expect(page.getByTestId('restore-all-btn')).toContainText('Restore Filtered (2)')
     await expect(page.getByTestId('purge-all-btn')).toContainText('Purge Filtered (2)')
     await page.getByRole('button', { name: 'Clear Filters' }).click()
+    await expect(page.getByTestId('restore-all-btn')).toContainText('Restore All (3)')
     await expect(page.getByTestId('purge-all-btn')).toContainText('Purge All (3)')
     await expect(cards).toHaveCount(2)
 
@@ -1136,6 +1139,27 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     })
     await page.getByTestId('close-scan-dupes-icon-btn').click()
     await expect(page.getByTestId('scan-dupes-dialog')).toBeHidden()
+
+    // Verify Restore All confirmation dialog clarity & checkbox toggle on desktop
+    await page.getByTestId('restore-all-btn').click()
+    await expect(page.getByTestId('restore-all-dialog')).toBeVisible()
+    await expect(page.getByTestId('restore-remember-ignored-hint')).toContainText(
+      'Unchecked (Undo mode)',
+    )
+    await page.waitForTimeout(200)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-36-dupes-restore-dialog-dark.png'),
+    })
+    await page.getByTestId('restore-remember-ignored-checkbox').locator('input').check()
+    await expect(page.getByTestId('restore-remember-ignored-hint')).toContainText(
+      'Checked (Keep permanently)',
+    )
+    await page.waitForTimeout(200)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-37-dupes-restore-dialog-checked-dark.png'),
+    })
+    await page.getByTestId('close-restore-all-icon-btn').click()
+    await expect(page.getByTestId('restore-all-dialog')).toBeHidden()
 
     // Verify mobile viewport (390x844) layout, zero horizontal overflow, single-row headers, and filmstrip lightbox
     await page.setViewportSize({ width: 390, height: 844 })
@@ -1195,6 +1219,21 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     })
     await page.getByTestId('close-purge-all-icon-btn').click()
     await expect(mobileConfirmDialog).toBeHidden()
+
+    // Verify mobile Restore All dialog fits cleanly with zero horizontal overflow
+    await page.getByTestId('restore-all-btn').click()
+    const mobileRestoreDialog = page.getByTestId('restore-all-dialog')
+    await expect(mobileRestoreDialog).toBeVisible()
+    await page.waitForTimeout(200)
+    const restoreOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth,
+    )
+    expect(restoreOverflow).toBe(false)
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'vuetify-38-dupes-restore-dialog-mobile-dark.png'),
+    })
+    await page.getByTestId('close-restore-all-icon-btn').click()
+    await expect(mobileRestoreDialog).toBeHidden()
 
     // Mobile Filmstrip Lightbox + swipe + Info drawer
     await cards.first().locator('[data-testid^="dupe-member-img-"]').first().scrollIntoViewIfNeeded()

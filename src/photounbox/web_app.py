@@ -105,6 +105,14 @@ class PurgeAllRequest(BaseModel):
     include_group_siblings: bool = False
 
 
+class RestoreAllDupesRequest(BaseModel):
+    account: Optional[str] = None
+    max_distance: Optional[int] = Field(default=None, ge=0, le=64)
+    match_reason: Optional[str] = None
+    include_group_siblings: bool = True
+    remember_ignored_pairs: bool = False
+
+
 class ResolveDupeGroupRequest(BaseModel):
     keep_ids: list[int] = Field(default_factory=list)
     purge_ids: list[int] = Field(default_factory=list)
@@ -2190,6 +2198,104 @@ def create_web_app(
             "filtered": bool(
                 clean_account is not None or max_distance is not None or clean_reason is not None
             ),
+        }
+
+    @app.post("/api/dupes/restore-all")
+    def restore_all_dupes(
+        payload: Optional[RestoreAllDupesRequest] = Body(default=None),
+    ) -> dict[str, Any]:
+        """Restore all (or filtered) quarantined duplicates back to /photos/YYYY/MM/ as active.
+
+        Optionally records co-kept group pairs in ignored_dupe_pairs when remember_ignored_pairs=True.
+        """
+        clean_account = (
+            payload.account.strip()
+            if payload and payload.account and payload.account.strip()
+            else None
+        )
+        max_distance = payload.max_distance if payload is not None else None
+        clean_reason = (
+            payload.match_reason.strip().lower()
+            if payload
+            and payload.match_reason
+            and payload.match_reason.strip().lower() in {"phash", "google_edit"}
+            else None
+        )
+        remember_ignored = bool(payload.remember_ignored_pairs) if payload is not None else False
+        has_filters = bool(
+            clean_account is not None or max_distance is not None or clean_reason is not None
+        )
+
+        restored_ids: list[int] = []
+        missing_count = 0
+        ignored_pairs_added = 0
+        reserved_photo_paths: set[Path] = set()
+
+        with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
+            groups = db._collect_filtered_dupe_groups(
+                account=clean_account,
+                max_distance=max_distance,
+                match_reason=clean_reason,
+            )
+
+            # Validate all target paths before moving any files
+            for g in groups:
+                for loser in g["losers"]:
+                    src_path = Path(loser.dest_path)
+                    if not _is_within(src_path, config.dupes_review_dir):
+                        raise HTTPException(
+                            status_code=400,
+                            detail="Refusing to move file outside /dupes_review/",
+                        )
+
+            for g in groups:
+                winner = g["winner"]
+                group_restored_ids: list[int] = []
+                for loser in g["losers"]:
+                    if loser.id is None:
+                        continue
+                    src_path = Path(loser.dest_path)
+                    if not src_path.is_file():
+                        missing_count += 1
+                        continue
+                    dt_local = _record_local_datetime(loser, config.tz)
+                    dest_path = resolve_destination_path(
+                        config.photos_dir,
+                        dt_local,
+                        loser.original_filename,
+                        rename_pattern=config.rename_pattern,
+                        is_edited=loser.is_edited,
+                        reserved_paths=reserved_photo_paths,
+                        account=loser.source_account,
+                    )
+                    atomic_move_file(src_path, dest_path)
+                    if db.mark_restored_active(loser.id, dest_path=str(dest_path)):
+                        restored_ids.append(loser.id)
+                        group_restored_ids.append(loser.id)
+
+                if remember_ignored and group_restored_ids:
+                    kept_group_ids = list(group_restored_ids)
+                    if winner is not None and winner.id is not None:
+                        kept_group_ids.insert(0, winner.id)
+                    if len(kept_group_ids) >= 2:
+                        ignored_pairs_added += db.record_ignored_dupe_pairs(kept_group_ids)
+
+        if restored_ids:
+            _evict_thumb_cache(restored_ids)
+        logger.info(
+            "Restored %d quarantined duplicate(s) to /photos/ (missing=%d, filtered=%s, remember_ignored=%s, ignored_pairs_added=%d)",
+            len(restored_ids),
+            missing_count,
+            has_filters,
+            remember_ignored,
+            ignored_pairs_added,
+        )
+        return {
+            "restored_count": len(restored_ids),
+            "missing_count": missing_count,
+            "ignored_pairs_added": ignored_pairs_added,
+            "filtered": has_filters,
+            "remember_ignored_pairs": remember_ignored,
         }
 
     @app.post("/api/library/reconcile-edits")

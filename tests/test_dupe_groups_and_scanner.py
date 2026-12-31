@@ -396,3 +396,74 @@ def test_scan_library_for_dupes_clustering_cli_and_api(
     assert groups_resp["total_groups"] == 2
     assert groups_resp["total_quarantined"] == 3
     assert [g["member_count"] for g in groups_resp["groups"]] == [3, 2]
+
+
+def test_restore_all_dupes_undo_vs_remember_ignored_and_filtered(app_config: AppConfig) -> None:
+    """Verify POST /api/dupes/restore-all supports filtered full-group restores, undo mode
+    (remember_ignored_pairs=False), and permanent keep mode (remember_ignored_pairs=True)."""
+    app_config.photos_dir.mkdir(parents=True, exist_ok=True)
+    app_config.dupes_review_dir.mkdir(parents=True, exist_ok=True)
+    dt1 = datetime(2025, 7, 14, 15, 0, 0, tzinfo=timezone.utc)
+    dt2 = datetime(2025, 8, 3, 12, 0, 0, tzinfo=timezone.utc)
+
+    with DedupeDB(app_config.db_path) as db:
+        # Group 1: 3-photo burst (distances 1 and 3)
+        w1 = _insert_photo(db, path=app_config.photos_dir / "2025" / "07" / "G1_W.jpg", raw_sha="ra-g1-w", phash="0000000000000000", width=1600, height=1200, capture_dt=dt1, seed=81, quality=95)
+        l1a = _insert_photo(db, path=app_config.dupes_review_dir / "G1_L1.jpg", raw_sha="ra-g1-l1", phash="0000000000000001", width=1200, height=900, capture_dt=dt1 + timedelta(seconds=2), status="quarantined", duplicate_of_id=w1, hamming_distance=1, seed=81, quality=80)
+        l1b = _insert_photo(db, path=app_config.dupes_review_dir / "G1_L2.jpg", raw_sha="ra-g1-l2", phash="0000000000000007", width=1000, height=750, capture_dt=dt1 + timedelta(seconds=4), status="quarantined", duplicate_of_id=w1, hamming_distance=3, seed=81, quality=75)
+
+        # Group 2: 2-photo pair (distance 4)
+        w2 = _insert_photo(db, path=app_config.photos_dir / "2025" / "08" / "G2_W.jpg", raw_sha="ra-g2-w", phash="ffffffffffffffff", width=1600, height=1200, capture_dt=dt2, seed=82, quality=95)
+        l2 = _insert_photo(db, path=app_config.dupes_review_dir / "G2_L1.jpg", raw_sha="ra-g2-l1", phash="fffffffffffffff0", width=1000, height=750, capture_dt=dt2 + timedelta(seconds=2), status="quarantined", duplicate_of_id=w2, hamming_distance=4, seed=82, quality=75)
+
+    client = TestClient(create_web_app(app_config, SyncCoordinator(app_config)))
+
+    # 1. Filtered Restore in Undo mode (max_distance=1 -> restores FULL Group 1: both l1a & l1b, 0 ignored pairs)
+    r1 = client.post(
+        "/api/dupes/restore-all",
+        json={"max_distance": 1, "remember_ignored_pairs": False},
+    )
+    assert r1.status_code == 200
+    d1 = r1.json()
+    assert d1["restored_count"] == 2
+    assert d1["missing_count"] == 0
+    assert d1["ignored_pairs_added"] == 0
+    assert d1["filtered"] is True
+    assert d1["remember_ignored_pairs"] is False
+
+    with DedupeDB(app_config.db_path) as db:
+        r_l1a = db.get_by_id(l1a)
+        r_l1b = db.get_by_id(l1b)
+        r_l2 = db.get_by_id(l2)
+        assert r_l1a is not None and r_l1a.status == "active" and Path(r_l1a.dest_path).is_file()
+        assert r_l1b is not None and r_l1b.status == "active" and Path(r_l1b.dest_path).is_file()
+        assert r_l2 is not None and r_l2.status == "quarantined"
+        assert db.count_ignored_dupe_pairs() == 0
+
+    # Undo mode allows a future scan-dupes run to re-discover Group 1
+    rescan_undo = scan_library_for_dupes(app_config, threshold=4, window_seconds=300, dry_run=True)
+    assert rescan_undo.groups_found == 1
+    assert rescan_undo.photos_quarantined == 2
+
+    # 2. Unfiltered Restore with remember_ignored_pairs=True restores Group 2 AND saves (w2, l2)
+    r2 = client.post(
+        "/api/dupes/restore-all",
+        json={"remember_ignored_pairs": True},
+    )
+    assert r2.status_code == 200
+    d2 = r2.json()
+    assert d2["restored_count"] == 1
+    assert d2["ignored_pairs_added"] == 1
+    assert d2["filtered"] is False
+    assert d2["remember_ignored_pairs"] is True
+
+    with DedupeDB(app_config.db_path) as db:
+        r_l2_after = db.get_by_id(l2)
+        assert r_l2_after is not None and r_l2_after.status == "active"
+        assert (min(w2, l2), max(w2, l2)) in db.list_ignored_dupe_pairs()
+
+    # Future scan-dupes finds Group 1 (undo mode) but SKIPS Group 2 (remembered!)
+    rescan_after = scan_library_for_dupes(app_config, threshold=4, window_seconds=300, dry_run=True)
+    assert rescan_after.groups_found == 1
+    assert rescan_after.ignored_pairs_skipped == 1
+

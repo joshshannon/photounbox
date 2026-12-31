@@ -29,6 +29,20 @@
           </v-btn>
           <v-btn
             variant="tonal"
+            color="success"
+            prepend-icon="mdi-backup-restore"
+            :disabled="purgeBulkTargetCount === 0 || purging"
+            data-testid="restore-all-btn"
+            @click="openRestoreAllDialog"
+          >
+            {{
+              hasActiveFilters
+                ? `Restore Filtered (${purgeBulkTargetCount.toLocaleString()})`
+                : `Restore All (${purgeBulkTargetCount.toLocaleString()})`
+            }}
+          </v-btn>
+          <v-btn
+            variant="tonal"
             color="error"
             prepend-icon="mdi-delete-variant"
             :disabled="loadedQuarantinedCount === 0 || purging"
@@ -56,8 +70,8 @@
 
       <v-alert type="info" variant="tonal" rounded="xl" class="mb-5">
         Pick which photo(s) to <strong>Keep</strong> in each group, then apply. Kept quarantined
-        photos move to <code class="mono-code">/photos/</code> (and co-kept pairs are remembered so
-        future scans skip them). Purged files are deleted while keeping their
+        photos move to <code class="mono-code">/photos/</code> (and photos you keep together are
+        remembered so future scans skip them). Purged files are deleted while keeping their
         <code class="mono-code">raw_sha256</code> in <code class="mono-code">/data/sync.db</code>
         so future Takeout exports skip them automatically.
       </v-alert>
@@ -1227,7 +1241,7 @@
         <v-col cols="12" sm="6" class="d-flex flex-column justify-center">
           <v-checkbox
             v-model="scanRespectIgnored"
-            label="Skip pairs previously kept together"
+            label="Skip photos previously kept together"
             density="compact"
             hide-details
             data-testid="scan-respect-ignored-checkbox"
@@ -1305,7 +1319,7 @@
             variant="tonal"
             color="success"
           >
-            {{ scanPreview.ignored_pairs_skipped }} kept pair(s) skipped
+            {{ scanPreview.ignored_pairs_skipped }} previously kept match(es) skipped
           </v-chip>
           <v-chip
             v-if="scanPreview.missing_phash_count > 0 && !scanRecomputeMissing"
@@ -1371,6 +1385,95 @@
           @click="runLibraryScan(false)"
         >
           Move {{ scanPreview.photos_quarantined.toLocaleString() }} to Dupes Review
+        </v-btn>
+      </template>
+    </AppDialog>
+
+    <!-- Confirm Restore All / Filtered Dialog -->
+    <AppDialog
+      v-model="restoreAllDialogOpen"
+      :title="
+        hasActiveFilters
+          ? `Restore ${purgeBulkTargetCount.toLocaleString()} filtered quarantined ${purgeBulkTargetCount === 1 ? 'photo' : 'photos'} to /photos/?`
+          : `Restore all ${purgeBulkTargetCount.toLocaleString()} quarantined ${purgeBulkTargetCount === 1 ? 'photo' : 'photos'} to /photos/?`
+      "
+      :max-width="540"
+      close-label="Cancel"
+      close-aria-label="Close restore all dialog"
+      test-id="restore-all-dialog"
+      close-icon-test-id="close-restore-all-icon-btn"
+      body-class="text-body-2 text-medium-emphasis"
+    >
+      <div v-if="hasActiveFilters">
+        Move the <strong>{{ purgeBulkTargetCount.toLocaleString() }}</strong> quarantined
+        {{ purgeBulkTargetCount === 1 ? 'photo' : 'photos' }} across groups matching
+        <strong>{{ activeFilterSummary }}</strong> out of
+        <code class="mono-code">/dupes_review/</code> back into their chronological
+        <code class="mono-code">/photos/YYYY/MM/</code> folders and mark them
+        <strong>active</strong>. Existing winners in <code class="mono-code">/photos/</code> and
+        other quarantined groups will not be touched.
+      </div>
+      <div v-else>
+        Move all <strong>{{ purgeBulkTargetCount.toLocaleString() }}</strong> quarantined
+        {{ purgeBulkTargetCount === 1 ? 'photo' : 'photos' }} out of
+        <code class="mono-code">/dupes_review/</code> back into their chronological
+        <code class="mono-code">/photos/YYYY/MM/</code> folders and mark them
+        <strong>active</strong>. Existing winners in <code class="mono-code">/photos/</code> are
+        never overwritten.
+      </div>
+
+      <v-alert
+        type="info"
+        variant="tonal"
+        density="compact"
+        rounded="lg"
+        class="mt-4 text-caption"
+      >
+        Future regular <strong>Google Takeout syncs</strong> automatically skip these restored
+        photos because their <code class="mono-code">raw_sha256</code> hashes remain saved as
+        active in <code class="mono-code">/data/sync.db</code>.
+      </v-alert>
+
+      <v-sheet
+        variant="outlined"
+        rounded="lg"
+        class="pa-3 mt-4"
+        style="border-color: rgba(var(--v-border-color), var(--v-border-opacity))"
+      >
+        <v-checkbox
+          v-model="restoreRememberIgnored"
+          color="primary"
+          density="compact"
+          hide-details
+          label="Also remember these kept photos for future Library Scans"
+          data-testid="restore-remember-ignored-checkbox"
+        />
+        <div
+          class="text-caption text-medium-emphasis mt-1 ml-8"
+          data-testid="restore-remember-ignored-hint"
+        >
+          <template v-if="restoreRememberIgnored">
+            <strong>Checked (Keep permanently):</strong> remembers which photos you kept together
+            in each group so future <strong>Scan Library</strong> runs skip them.
+          </template>
+          <template v-else>
+            <strong>Unchecked (Undo mode):</strong> puts everything back in
+            <code class="mono-code">/photos/</code> without adding ignore rules, so you can re-run
+            <strong>Scan Library</strong> with tighter thresholds later.
+          </template>
+        </div>
+      </v-sheet>
+
+      <template #actions>
+        <v-btn
+          variant="flat"
+          color="success"
+          prepend-icon="mdi-backup-restore"
+          :loading="purging"
+          data-testid="confirm-restore-all-btn"
+          @click="confirmRestoreAll"
+        >
+          {{ hasActiveFilters ? 'Restore Filtered to /photos/' : 'Restore All to /photos/' }}
         </v-btn>
       </template>
     </AppDialog>
@@ -1658,6 +1761,8 @@ const canGoNextGroup = computed(
 // Dialogs & busy state
 const resolveDialogOpen = ref(false)
 const pendingResolveGroup = ref<DupeGroupItem | null>(null)
+const restoreAllDialogOpen = ref(false)
+const restoreRememberIgnored = ref(false)
 const purgeLoadedDialogOpen = ref(false)
 const purgeAllDialogOpen = ref(false)
 const purging = ref(false)
@@ -1765,6 +1870,7 @@ const anyConfirmDialogOpen = computed(
   () =>
     resolveDialogOpen.value ||
     scanDialogOpen.value ||
+    restoreAllDialogOpen.value ||
     purgeLoadedDialogOpen.value ||
     purgeAllDialogOpen.value,
 )
@@ -2212,6 +2318,39 @@ async function confirmResolveGroup(): Promise<void> {
   if (!group) return
   resolveDialogOpen.value = false
   await executeResolveGroup(group)
+}
+
+function openRestoreAllDialog(): void {
+  restoreRememberIgnored.value = false
+  restoreAllDialogOpen.value = true
+}
+
+async function confirmRestoreAll(): Promise<void> {
+  restoreAllDialogOpen.value = false
+  purging.value = true
+  try {
+    const res = await api.restoreAllDupes({
+      account: hasActiveFilters.value ? dupesAccountFilter.value : null,
+      max_distance: hasActiveFilters.value ? dupesMaxDistance.value : null,
+      match_reason: hasActiveFilters.value ? dupesMatchReason.value : null,
+      include_group_siblings: true,
+      remember_ignored_pairs: restoreRememberIgnored.value,
+    })
+    const label = hasActiveFilters.value ? 'filtered quarantined' : 'quarantined'
+    const pairNote =
+      res.remember_ignored_pairs && res.ignored_pairs_added > 0
+        ? ' (remembered for future library scans)'
+        : ''
+    notify(
+      `Restored ${res.restored_count.toLocaleString()} ${label} photo(s) to /photos/${pairNote}`,
+      'success',
+    )
+    await refreshDupes()
+  } catch (err) {
+    notify(err instanceof Error ? err.message : 'Failed to restore duplicates', 'error')
+  } finally {
+    purging.value = false
+  }
 }
 
 async function confirmPurgeLoaded(): Promise<void> {
