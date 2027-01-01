@@ -352,3 +352,43 @@ def test_package_version_matches_metadata() -> None:
     if pyproject.is_file():
         declared = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
         assert photounbox.__version__ == declared
+
+
+def test_docker_entrypoint_handles_all_cli_subcommands() -> None:
+    """Every CLI subcommand registered in cli.py must be dispatched by docker/entrypoint.sh."""
+    import argparse
+    import re
+    import subprocess
+
+    from photounbox.cli import build_parser
+
+    candidates = [
+        Path(__file__).resolve().parents[1] / "docker" / "entrypoint.sh",
+        Path("/usr/local/bin/docker-entrypoint.sh"),
+    ]
+    entrypoint = next((p for p in candidates if p.is_file()), None)
+    assert entrypoint is not None, "docker/entrypoint.sh not found in workspace or container"
+
+    parser = build_parser()
+    subcommands: set[str] = set()
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            subcommands.update(action.choices.keys())
+    assert "scan-dupes" in subcommands
+
+    script = entrypoint.read_text(encoding="utf-8")
+    match = re.search(r"case\s+\"\$1\"\s+in\s+([^\n)]+)\)", script)
+    assert match is not None, "Could not find subcommand case pattern in docker/entrypoint.sh"
+    handled = set(match.group(1).strip().split("|"))
+    missing = subcommands - handled
+    assert not missing, f"CLI subcommands missing from docker/entrypoint.sh: {sorted(missing)}"
+
+    # Verify invoking scan-dupes directly through the entrypoint routes to `photounbox scan-dupes`
+    res = subprocess.run(
+        ["/bin/sh", str(entrypoint), "scan-dupes", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    assert "scan-dupes" in res.stdout
