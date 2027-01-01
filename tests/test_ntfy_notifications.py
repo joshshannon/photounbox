@@ -42,18 +42,34 @@ class _FakeHTTPResponse:
 def test_ntfy_url_config_validation_and_public_section() -> None:
     cfg_default = load_app_config(_env())
     assert cfg_default.ntfy_url == ""
+    assert cfg_default.ntfy_token == ""
     assert cfg_default.ntfy_enabled is False
 
-    cfg_valid = load_app_config(_env(NTFY_URL="http://ntfy/photounbox/"))
+    cfg_valid = load_app_config(
+        _env(NTFY_URL="http://ntfy/photounbox/", NTFY_TOKEN="tk_secret_ntfy_token_123")
+    )
     assert cfg_valid.ntfy_url == "http://ntfy/photounbox"
+    assert cfg_valid.ntfy_token == "tk_secret_ntfy_token_123"
     assert cfg_valid.ntfy_enabled is True
+
+    # Leading "Bearer " prefix is normalized cleanly
+    cfg_bearer = load_app_config(
+        _env(NTFY_URL="https://ntfy.example.com/photounbox", NTFY_TOKEN="Bearer tk_prefixed_456")
+    )
+    assert cfg_bearer.ntfy_token == "tk_prefixed_456"
 
     sections = {s["id"]: s for s in cfg_valid.to_public_config_sections()}
     assert "notifications" in sections
-    ntfy_item = sections["notifications"]["items"][0]
-    assert ntfy_item["env"] == "NTFY_URL"
+    items_by_env = {item["env"]: item for item in sections["notifications"]["items"]}
+    ntfy_item = items_by_env["NTFY_URL"]
     assert ntfy_item["value"] == "http://ntfy/photounbox"
     assert ntfy_item["is_custom"] is True
+
+    token_item = items_by_env["NTFY_TOKEN"]
+    assert token_item["value"] == "Configured"
+    assert token_item["value_type"] == "secret"
+    assert token_item["is_custom"] is True
+    assert "tk_secret_ntfy_token_123" not in str(sections)
 
     with pytest.raises(ConfigError, match="http:// or https://"):
         load_app_config(_env(NTFY_URL="ntfy/photounbox"))
@@ -63,6 +79,25 @@ def test_ntfy_url_config_validation_and_public_section() -> None:
 
     with pytest.raises(ConfigError, match="topic path"):
         load_app_config(_env(NTFY_URL="https://ntfy.example.com/"))
+
+    # Embedded credentials and query strings are rejected without echoing the secret
+    with pytest.raises(ConfigError, match="embedded credentials") as exc_userinfo:
+        load_app_config(_env(NTFY_URL="https://alice:supersecretpass@ntfy.example.com/photounbox"))
+    assert "supersecretpass" not in str(exc_userinfo.value)
+
+    with pytest.raises(ConfigError, match="embedded credentials") as exc_user_only:
+        load_app_config(_env(NTFY_URL="https://tk_embedded_secret@ntfy.example.com/photounbox"))
+    assert "tk_embedded_secret" not in str(exc_user_only.value)
+
+    with pytest.raises(ConfigError, match="query parameters") as exc_query:
+        load_app_config(_env(NTFY_URL="https://ntfy.example.com/photounbox?auth=tk_query_secret"))
+    assert "tk_query_secret" not in str(exc_query.value)
+
+    # Control characters / empty Bearer token rejected
+    with pytest.raises(ConfigError, match="single-line"):
+        load_app_config(_env(NTFY_TOKEN="tk_bad\nX-Injected: 1"))
+    with pytest.raises(ConfigError, match="cannot be empty"):
+        load_app_config(_env(NTFY_TOKEN="Bearer   "))
 
 
 def test_should_notify_sync_finished_rules() -> None:
@@ -131,6 +166,7 @@ def test_ntfy_notifier_sends_headers_actions_and_handles_outages() -> None:
     assert headers["priority"] == "default"
     assert headers["tags"] == "white_check_mark"
     assert headers["click"] == "https://photos.example.com/runs"
+    assert "authorization" not in headers
     assert "Review Dupes (7)" in headers["actions"]
     assert "https://photos.example.com/dupes" in headers["actions"]
     body = req.data.decode("utf-8")
@@ -143,6 +179,44 @@ def test_ntfy_notifier_sends_headers_actions_and_handles_outages() -> None:
         assert notifier.send(title="Hi", message="Test") is False
         with pytest.raises(NotificationError, match="Could not reach Ntfy"):
             notifier.send_test()
+
+
+def test_ntfy_notifier_sends_bearer_token_and_redacts_errors() -> None:
+    captured: list[Any] = []
+
+    def _fake_urlopen(req: Any, timeout: float = 10.0) -> _FakeHTTPResponse:
+        captured.append((req, timeout))
+        return _FakeHTTPResponse(200)
+
+    cfg = load_app_config(
+        _env(
+            NTFY_URL="https://ntfy.example.com/photounbox",
+            NTFY_TOKEN="tk_live_secret_token_789",
+            BASE_URL="https://photos.example.com",
+        )
+    )
+    notifier = NtfyNotifier.from_config(cfg)
+    with patch("photounbox.notifier.urlopen", side_effect=_fake_urlopen):
+        notifier.send_test()
+
+    assert len(captured) == 1
+    req, _ = captured[0]
+    headers = {k.lower(): v for k, v in req.header_items()}
+    assert headers["authorization"] == "Bearer tk_live_secret_token_789"
+
+    # Network errors must never leak NTFY_TOKEN or any accidental URL credentials
+    direct_notifier = NtfyNotifier(
+        "https://alice:directpass@ntfy.example.com/photounbox?auth=directquery",
+        ntfy_token="tk_live_secret_token_789",
+    )
+    with patch("photounbox.notifier.urlopen", side_effect=URLError("timeout")):
+        with pytest.raises(NotificationError) as exc_info:
+            direct_notifier.send_test()
+    err_text = str(exc_info.value)
+    assert "tk_live_secret_token_789" not in err_text
+    assert "directpass" not in err_text
+    assert "directquery" not in err_text
+    assert "https://ntfy.example.com/photounbox" in err_text
 
 
 def test_coordinator_cron_vs_manual_and_start_notifications(

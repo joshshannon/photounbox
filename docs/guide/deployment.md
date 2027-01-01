@@ -64,8 +64,9 @@ services:
       DELETE_FROM_DRIVE: "false"
       # Optional: protect Web UI with built-in Sign in with Google
       # AUTH_ALLOWED_EMAILS: "alice@example.com,bob@example.com"
-      # Optional: Ntfy push notifications
+      # Optional: Ntfy push notifications (set NTFY_TOKEN for authenticated Ntfy servers)
       # NTFY_URL: "http://ntfy/photounbox"
+      # NTFY_TOKEN: "${NTFY_TOKEN}"
     volumes:
       - ./data:/data
       - ./staging:/staging

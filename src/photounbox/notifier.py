@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Optional
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
 from .config import AppConfig
@@ -49,6 +50,21 @@ def _ascii_header(value: str) -> str:
     return single_line.encode("ascii", errors="ignore").decode("ascii")
 
 
+def _redact_url_credentials(url: str) -> str:
+    """Strip any accidental URL userinfo or query string before logging or surfacing errors."""
+    if not url:
+        return ""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url
+    host = parts.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = f"{host}:{parts.port}" if parts.port is not None else host
+    return urlunsplit((parts.scheme, netloc or parts.netloc, parts.path, "", ""))
+
+
 def should_notify_sync_finished(
     *,
     trigger: str,
@@ -85,10 +101,17 @@ class NtfyNotifier:
         self,
         ntfy_url: str = "",
         *,
+        ntfy_token: str = "",
         base_url: str = "",
         timeout_seconds: float = 10.0,
     ) -> None:
         self.ntfy_url = (ntfy_url or "").strip().rstrip("/")
+        raw_token = (ntfy_token or "").strip()
+        if raw_token.lower() == "bearer":
+            raw_token = ""
+        elif raw_token.lower().startswith("bearer "):
+            raw_token = raw_token[7:].strip()
+        self.ntfy_token = raw_token
         self.base_url = (base_url or "").strip().rstrip("/")
         self.timeout_seconds = timeout_seconds
 
@@ -96,6 +119,7 @@ class NtfyNotifier:
     def from_config(cls, config: AppConfig) -> "NtfyNotifier":
         return cls(
             ntfy_url=config.ntfy_url,
+            ntfy_token=config.ntfy_token,
             base_url=config.base_url,
         )
 
@@ -135,6 +159,8 @@ class NtfyNotifier:
             "Title": _ascii_header(title),
             "Priority": _ascii_header(priority),
         }
+        if self.ntfy_token:
+            headers["Authorization"] = f"Bearer {_ascii_header(self.ntfy_token)}"
         if tags:
             headers["Tags"] = _ascii_header(",".join(tags))
         if click_path:
@@ -179,7 +205,7 @@ class NtfyNotifier:
             logger.warning("Failed to send Ntfy notification (%s): %s", title, err_msg)
             return False
         except (URLError, OSError, TimeoutError) as exc:
-            err_msg = f"Could not reach Ntfy at {self.ntfy_url}: {exc}"
+            err_msg = f"Could not reach Ntfy at {_redact_url_credentials(self.ntfy_url)}: {exc}"
             if raise_on_error:
                 raise NotificationError(err_msg) from exc
             logger.warning("Failed to send Ntfy notification (%s): %s", title, err_msg)

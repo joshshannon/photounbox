@@ -27,6 +27,17 @@ docker exec -it photounbox photounbox backup-db
 
 Set `NTFY_URL` to a combined Ntfy server URL and topic (for example, `http://ntfy/photounbox` or `https://ntfy.sh/my-private-topic`) to receive push notifications with direct links back to your PhotoUnbox Web UI (`BASE_URL`).
 
+For authenticated self-hosted Ntfy servers or protected `ntfy.sh` topics, also set `NTFY_TOKEN` to an Ntfy access token (`tk_...`). PhotoUnbox sends it as an `Authorization: Bearer <token>` header and masks it in **System Config** and API responses:
+
+```dotenv
+NTFY_URL=https://ntfy.example.com/photounbox
+NTFY_TOKEN=tk_your_access_token
+```
+
+::: warning Keep credentials out of `NTFY_URL`
+PhotoUnbox rejects `NTFY_URL` values containing embedded credentials (`user:pass@host`) or query strings (`?auth=...`) so secrets are never exposed in **System Config** or container logs. Always configure Ntfy authentication via `NTFY_TOKEN`.
+:::
+
 PhotoUnbox sends alerts for:
 - **Sync completion & errors:** Manual and CLI runs always notify; scheduled cron runs notify whenever at least one Takeout batch is processed or an error occurs (quiet no-op cron runs are suppressed to avoid noise).
 - **OAuth re-auth needed:** Alerts immediately if a Google account's refresh token is revoked or unreadable.

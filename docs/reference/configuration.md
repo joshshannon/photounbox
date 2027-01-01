@@ -49,7 +49,8 @@ All PhotoUnbox settings are configured via environment variables and can be insp
 
 | Variable | Default | Description |
 |---|---|---|
-| `NTFY_URL` | *(empty)* | Optional combined Ntfy server URL and topic (e.g. `http://ntfy/photounbox`) for sync, OAuth re-auth, renewal, backup failure, and restart alerts. |
+| `NTFY_URL` | *(empty)* | Optional combined Ntfy server URL and topic (e.g. `http://ntfy/photounbox`) for sync, OAuth re-auth, renewal, backup failure, and restart alerts. Embedded credentials (`user:pass@`) and query strings are rejected. |
+| `NTFY_TOKEN` | *(empty)* | Optional Ntfy Bearer access token (`tk_...`) sent via `Authorization: Bearer` for authenticated Ntfy servers (masked in **System Config** and never exposed via API). |
 | `STALE_EXPORT_ALERT_DAYS` | `40` | Flag enabled accounts with a **Takeout Stale** badge in the UI and send a per-account Ntfy renewal reminder after N days without a processed Takeout export (`0` disables). |
 
 ## Runtime, Paths & Logging

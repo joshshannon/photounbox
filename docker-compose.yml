@@ -29,6 +29,8 @@ services:
 
       # Optional Ntfy push notifications (combined server URL + topic; leave empty to disable)
       # NTFY_URL: "${NTFY_URL:-http://ntfy/photounbox}"
+      # Optional Bearer access token (tk_...) for authenticated Ntfy servers (do not embed credentials in NTFY_URL)
+      # NTFY_TOKEN: "${NTFY_TOKEN:-}"
       STALE_EXPORT_ALERT_DAYS: "${STALE_EXPORT_ALERT_DAYS:-40}"
 
       # Sync schedule & safety guardrails

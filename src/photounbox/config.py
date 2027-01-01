@@ -88,12 +88,41 @@ def _parse_ntfy_url(value: Optional[str]) -> str:
     parsed = urlparse(cleaned)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise ConfigError(
-            f"Invalid NTFY_URL {value!r}: must start with http:// or https:// and include a host and topic (e.g. http://ntfy/photounbox)"
+            "Invalid NTFY_URL: must start with http:// or https:// and include a host and topic "
+            "(e.g. http://ntfy/photounbox)"
+        )
+    if parsed.username is not None or parsed.password is not None:
+        raise ConfigError(
+            "Invalid NTFY_URL: embedded credentials (user:pass@host) are not allowed. "
+            "Configure Ntfy authentication via the NTFY_TOKEN environment variable instead."
+        )
+    if parsed.query or parsed.fragment:
+        raise ConfigError(
+            "Invalid NTFY_URL: query parameters and URL fragments are not allowed. "
+            "Provide only the server URL and topic (e.g. https://ntfy.example.com/photounbox) "
+            "and configure authentication via NTFY_TOKEN."
         )
     if not parsed.path or parsed.path == "/":
         raise ConfigError(
             f"Invalid NTFY_URL {value!r}: must include a topic path (e.g. http://ntfy/photounbox)"
         )
+    return cleaned
+
+
+def _parse_ntfy_token(value: Optional[str]) -> str:
+    if value is None or value.strip() == "":
+        return ""
+    cleaned = value.strip()
+    if "\r" in cleaned or "\n" in cleaned or "\x00" in cleaned:
+        raise ConfigError(
+            "Invalid NTFY_TOKEN: must be a single-line token without control characters."
+        )
+    if cleaned.lower() == "bearer":
+        raise ConfigError("Invalid NTFY_TOKEN: token value cannot be empty.")
+    if cleaned.lower().startswith("bearer "):
+        cleaned = cleaned[7:].strip()
+    if not cleaned:
+        raise ConfigError("Invalid NTFY_TOKEN: token value cannot be empty.")
     return cleaned
 
 
@@ -132,6 +161,7 @@ class AppConfig:
 
     # Notifications (Ntfy) & stale Takeout renewal alerts
     ntfy_url: str = ""
+    ntfy_token: str = ""
     stale_export_alert_days: int = 40
 
     # Schedule & pipeline behavior
@@ -602,6 +632,13 @@ class AppConfig:
                         "Combined Ntfy server URL and topic (e.g. http://ntfy/photounbox) for sync, auth, backup, renewal, and restart alerts",
                         value_type="code" if self.ntfy_url else "text",
                     ),
+                    _secret_item(
+                        "NTFY_TOKEN",
+                        "Ntfy Access Token",
+                        bool(self.ntfy_token),
+                        "Not set",
+                        "Optional Bearer access token (tk_...) for authenticated Ntfy servers (never exposed via API)",
+                    ),
                     _val_item(
                         "STALE_EXPORT_ALERT_DAYS",
                         "Stale Takeout Alert Threshold",
@@ -675,6 +712,7 @@ def load_app_config(env: Optional[Mapping[str, str]] = None) -> AppConfig:
         auth_session_secret=source.get("AUTH_SESSION_SECRET", "").strip(),
         auth_session_ttl_hours=_parse_int(source.get("AUTH_SESSION_TTL_HOURS"), 168, minimum=1),
         ntfy_url=_parse_ntfy_url(source.get("NTFY_URL")),
+        ntfy_token=_parse_ntfy_token(source.get("NTFY_TOKEN")),
         stale_export_alert_days=_parse_int(
             source.get("STALE_EXPORT_ALERT_DAYS"), 40, minimum=0
         ),

@@ -1385,6 +1385,7 @@ def test_web_ui_public_config_endpoint_masks_secrets_and_marks_custom(app_config
     app_config.google_client_id = "demo-id.apps.googleusercontent.com"
     app_config.google_client_secret = "super-secret-oauth-value"
     app_config.auth_session_secret = "super-secret-session-value"
+    app_config.ntfy_token = "tk_super_secret_ntfy_token"
     app_config.tz = "America/New_York"
     app_config.phash_threshold = 6
     app_config.keep_staging_zips = True
@@ -1402,6 +1403,7 @@ def test_web_ui_public_config_endpoint_masks_secrets_and_marks_custom(app_config
     raw_body = resp.text
     assert "super-secret-oauth-value" not in raw_body
     assert "super-secret-session-value" not in raw_body
+    assert "tk_super_secret_ntfy_token" not in raw_body
     assert app_config.token_encryption_key not in raw_body
 
     data = resp.json()
