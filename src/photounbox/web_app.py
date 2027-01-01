@@ -11,6 +11,7 @@ import math
 import mimetypes
 import os
 from pathlib import Path
+import secrets
 import shutil
 import tempfile
 import threading
@@ -40,7 +41,12 @@ from .drive_fetcher import (
 )
 from .exif_writer import ExifToolError, ExifToolWrapper
 from .extractor import VIDEO_EXTENSIONS
-from .google_oauth import GoogleOAuthManager, OAuthFlowError
+from .google_oauth import (
+    GoogleOAuthManager,
+    OAUTH_STATE_TTL_SECONDS,
+    OIDC_BIND_COOKIE_NAME,
+    OAuthFlowError,
+)
 from .logging_utils import get_recent_logs, prune_old_run_logs, read_run_log, run_log_path
 from .notifier import NotificationError
 from .organizer import (
@@ -286,6 +292,32 @@ _API_DOCS_CSP = (
     "base-uri 'self'; "
     "frame-ancestors 'none'"
 )
+
+
+_OAUTH_ERROR_MESSAGES: dict[str, str] = {
+    "access_denied": "Access was cancelled or denied in Google.",
+    "invalid_request": "Google rejected the OAuth request as invalid.",
+    "unauthorized_client": "This OAuth client is not authorized for this request.",
+    "unsupported_response_type": "Unsupported OAuth response type.",
+    "invalid_scope": "Requested Google OAuth scope is invalid.",
+    "server_error": "Google encountered a temporary authentication error.",
+    "temporarily_unavailable": "Google authentication is temporarily unavailable. Please try again.",
+    "interaction_required": "Additional interaction is required in your Google account.",
+    "login_required": "Please sign in to your Google account and try again.",
+    "consent_required": "Google account consent is required to continue.",
+}
+
+
+def _format_oauth_error(error_code: str, *, is_oidc: bool) -> str:
+    """Map Google OAuth error query codes to fixed safe messages without reflecting arbitrary input."""
+    cleaned = (error_code or "").strip().lower()
+    mapped = _OAUTH_ERROR_MESSAGES.get(cleaned)
+    if mapped:
+        return mapped
+    logger.warning("Received unrecognized OAuth error code from callback: %r", error_code[:120])
+    if is_oidc:
+        return "Google sign-in was cancelled or failed."
+    return "Google OAuth authorization was cancelled or failed."
 
 
 def _normalize_origin(raw: Optional[str]) -> Optional[str]:
@@ -636,15 +668,29 @@ def create_web_app(
             return RedirectResponse(url=clean_next, status_code=302)
         if _get_authenticated_user(request) is not None:
             return RedirectResponse(url=clean_next, status_code=302)
+        bind_token = secrets.token_urlsafe(32)
         try:
-            auth_url, _state = oauth.start_oidc_login(next_path=clean_next)
+            auth_url, _state = oauth.start_oidc_login(
+                next_path=clean_next,
+                bind_token=bind_token,
+            )
         except OAuthFlowError as exc:
             logger.error("Failed to start Google OIDC sign-in: %s", exc)
             return RedirectResponse(
-                url=f"/?auth_error={quote(str(exc))}",
+                url=f"/?auth_error={quote('Could not start Google sign-in. Check Google OAuth configuration.')}",
                 status_code=302,
             )
-        return RedirectResponse(url=auth_url, status_code=302)
+        resp = RedirectResponse(url=auth_url, status_code=302)
+        resp.set_cookie(
+            key=OIDC_BIND_COOKIE_NAME,
+            value=bind_token,
+            max_age=OAUTH_STATE_TTL_SECONDS,
+            httponly=True,
+            samesite="lax",
+            secure=cookie_secure,
+            path="/oauth/callback",
+        )
+        return resp
 
     @app.post("/auth/logout")
     def auth_logout_post() -> JSONResponse:
@@ -953,16 +999,29 @@ def create_web_app(
         return {"status": result}
 
     @app.post("/api/accounts/oauth/start")
-    def oauth_start(payload: OAuthStartRequest) -> dict[str, Any]:
+    def oauth_start(request: Request, payload: OAuthStartRequest) -> dict[str, Any]:
+        current_user = getattr(request.state, "user", None)
+        initiated_by_sub = current_user.sub if isinstance(current_user, SessionUser) else None
         try:
             auth_url, _state = oauth.start_flow(
                 account_name=payload.name,
                 drive_folder=payload.drive_folder,
                 reconnect_account_id=payload.reconnect_account_id,
+                initiated_by_sub=initiated_by_sub,
             )
         except OAuthFlowError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"auth_url": auth_url}
+
+    def _clear_oidc_bind_cookie(resp: RedirectResponse) -> RedirectResponse:
+        resp.delete_cookie(
+            key=OIDC_BIND_COOKIE_NAME,
+            path="/oauth/callback",
+            httponly=True,
+            samesite="lax",
+            secure=cookie_secure,
+        )
+        return resp
 
     @app.get("/oauth/callback")
     def oauth_callback(
@@ -974,21 +1033,25 @@ def create_web_app(
         is_oidc = bool(state and oauth.is_oidc_state(state))
 
         if error:
-            if is_oidc and state:
-                try:
-                    oauth.consume_oidc_state(state)
-                except OAuthFlowError:
-                    pass
-                return RedirectResponse(
-                    url=f"/?auth_error={quote(f'Google sign-in cancelled or failed: {error}')}",
-                    status_code=302,
+            oauth.discard_state(state)
+            safe_error_msg = _format_oauth_error(error, is_oidc=is_oidc)
+            if is_oidc:
+                return _clear_oidc_bind_cookie(
+                    RedirectResponse(
+                        url=f"/?auth_error={quote(safe_error_msg)}",
+                        status_code=302,
+                    )
                 )
             return RedirectResponse(
-                url=f"/?error={quote(f'Google OAuth cancelled or failed: {error}')}",
+                url=f"/?error={quote(safe_error_msg)}",
                 status_code=302,
             )
         if not code or not state:
-            err_param = "auth_error" if (config.auth_enabled and _get_authenticated_user(request) is None) else "error"
+            err_param = (
+                "auth_error"
+                if (config.auth_enabled and _get_authenticated_user(request) is None)
+                else "error"
+            )
             return RedirectResponse(
                 url=f"/?{err_param}={quote('Missing OAuth code or state parameter.')}",
                 status_code=302,
@@ -996,7 +1059,8 @@ def create_web_app(
 
         if is_oidc:
             try:
-                pending_oidc = oauth.consume_oidc_state(state)
+                bind_cookie = request.cookies.get(OIDC_BIND_COOKIE_NAME)
+                pending_oidc = oauth.consume_oidc_state(state, bind_token=bind_cookie)
                 claims = oauth.exchange_oidc_code(
                     code=code,
                     code_verifier=pending_oidc.code_verifier,
@@ -1004,18 +1068,24 @@ def create_web_app(
                 )
                 if not claims.email_verified:
                     logger.warning("Rejected OIDC sign-in for unverified email %s", claims.email)
-                    return RedirectResponse(
-                        url=f"/?auth_error={quote('Your Google account email is not verified.')}",
-                        status_code=302,
+                    return _clear_oidc_bind_cookie(
+                        RedirectResponse(
+                            url=f"/?auth_error={quote('Your Google account email is not verified.')}",
+                            status_code=302,
+                        )
                     )
                 if not config.is_email_allowed(claims.email):
                     logger.warning("Rejected OIDC sign-in for unauthorized email %s", claims.email)
-                    return RedirectResponse(
-                        url=f"/?auth_error={quote(f'Access denied: {claims.email} is not authorized to access PhotoUnbox.')}",
-                        status_code=302,
+                    return _clear_oidc_bind_cookie(
+                        RedirectResponse(
+                            url=f"/?auth_error={quote(f'Access denied: {claims.email} is not authorized to access PhotoUnbox.')}",
+                            status_code=302,
+                        )
                     )
                 if sessions is None:
-                    return RedirectResponse(url=pending_oidc.next_path, status_code=302)
+                    return _clear_oidc_bind_cookie(
+                        RedirectResponse(url=pending_oidc.next_path, status_code=302)
+                    )
 
                 session_user = SessionUser(
                     sub=claims.sub,
@@ -1025,6 +1095,7 @@ def create_web_app(
                 )
                 token = sessions.create_token(session_user)
                 resp = RedirectResponse(url=pending_oidc.next_path, status_code=302)
+                _clear_oidc_bind_cookie(resp)
                 resp.set_cookie(
                     key=SESSION_COOKIE_NAME,
                     value=token,
@@ -1038,22 +1109,32 @@ def create_web_app(
                 return resp
             except OAuthFlowError as exc:
                 logger.error("OIDC callback error: %s", exc)
-                return RedirectResponse(url=f"/?auth_error={quote(str(exc))}", status_code=302)
+                return _clear_oidc_bind_cookie(
+                    RedirectResponse(url=f"/?auth_error={quote(str(exc))}", status_code=302)
+                )
             except Exception as exc:
                 logger.exception("Unexpected error in OIDC callback: %s", exc)
+                return _clear_oidc_bind_cookie(
+                    RedirectResponse(
+                        url=f"/?auth_error={quote('Unexpected sign-in error. Check PhotoUnbox server logs for details.')}",
+                        status_code=302,
+                    )
+                )
+
+        current_user: Optional[SessionUser] = None
+        if config.auth_enabled:
+            current_user = _get_authenticated_user(request)
+            if current_user is None:
                 return RedirectResponse(
-                    url=f"/?auth_error={quote(f'Unexpected sign-in error: {exc}')}",
+                    url=f"/?auth_error={quote('Please sign in before connecting a Google Drive account.')}",
                     status_code=302,
                 )
 
-        if config.auth_enabled and _get_authenticated_user(request) is None:
-            return RedirectResponse(
-                url=f"/?auth_error={quote('Please sign in before connecting a Google Drive account.')}",
-                status_code=302,
-            )
-
         try:
-            pending = oauth.consume_state(state)
+            pending = oauth.consume_state(
+                state,
+                expected_sub=current_user.sub if current_user is not None else None,
+            )
             bundle = oauth.exchange_code(code=code, code_verifier=pending.code_verifier)
             with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
                 acc = db.upsert_account(
@@ -1079,7 +1160,7 @@ def create_web_app(
         except Exception as exc:
             logger.exception("Unexpected error in OAuth callback: %s", exc)
             return RedirectResponse(
-                url=f"/?error={quote(f'Unexpected OAuth error: {exc}')}",
+                url=f"/?error={quote('Unexpected OAuth error. Check PhotoUnbox server logs for details.')}",
                 status_code=302,
             )
 
@@ -1229,12 +1310,17 @@ def create_web_app(
     @app.delete("/api/accounts/{account_id}")
     def delete_account(account_id: int) -> dict[str, Any]:
         with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
+            existing = db.get_account_by_id(account_id)
+            if existing is None:
+                raise HTTPException(status_code=404, detail="Account not found")
+            refresh_token = existing.refresh_token
             deleted = db.delete_account(account_id)
         if not deleted:
             raise HTTPException(status_code=404, detail="Account not found")
         with drive_status_lock:
             drive_status_cache.pop(account_id, None)
-        return {"deleted": True}
+        token_revoked = oauth.revoke_token(refresh_token) if refresh_token else False
+        return {"deleted": True, "token_revoked": token_revoked}
 
     # ------------------------------------------------------------------
     # Manual Sync Triggers & Run History

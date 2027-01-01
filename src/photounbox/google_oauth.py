@@ -11,6 +11,9 @@ import secrets
 import threading
 import time
 from typing import Optional
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request as UrlRequest, urlopen
 
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token as google_id_token
@@ -26,6 +29,11 @@ logger = logging.getLogger(__name__)
 os.environ.setdefault("OAUTHLIB_RELAX_TOKEN_SCOPE", "1")
 
 OAUTH_STATE_TTL_SECONDS = 900  # 15 minutes
+MAX_PENDING_OAUTH_STATES = 64
+MAX_PENDING_OIDC_STATES = 128
+GOOGLE_TOKEN_REVOKE_URI = "https://oauth2.googleapis.com/revoke"
+OAUTH_REVOKE_TIMEOUT_SECONDS = 5.0
+OIDC_BIND_COOKIE_NAME = "photounbox_oidc_bind"
 OIDC_LOGIN_SCOPES = ["openid", "email", "profile"]
 
 
@@ -39,17 +47,19 @@ class PendingOAuthState:
     reconnect_account_id: Optional[int]
     code_verifier: Optional[str]
     created_monotonic: float
+    initiated_by_sub: Optional[str] = None
 
 
 @dataclass
 class PendingOidcState:
-    """In-memory CSRF + PKCE + nonce state for an in-flight Google OIDC Web UI sign-in."""
+    """In-memory CSRF + PKCE + nonce + browser-binding state for an in-flight Google OIDC sign-in."""
 
     state: str
     nonce: str
     next_path: str
     code_verifier: Optional[str]
     created_monotonic: float
+    bind_token: str = ""
 
 
 @dataclass(frozen=True)
@@ -96,8 +106,16 @@ def _build_client_config(config: AppConfig) -> dict:
 class GoogleOAuthManager:
     """Manages CSRF/PKCE state and token exchange for connecting Google accounts via Web UI."""
 
-    def __init__(self, config: AppConfig) -> None:
+    def __init__(
+        self,
+        config: AppConfig,
+        *,
+        max_pending_oauth: int = MAX_PENDING_OAUTH_STATES,
+        max_pending_oidc: int = MAX_PENDING_OIDC_STATES,
+    ) -> None:
         self.config = config
+        self._max_pending_oauth = max(1, int(max_pending_oauth))
+        self._max_pending_oidc = max(1, int(max_pending_oidc))
         self._lock = threading.Lock()
         self._pending: dict[str, PendingOAuthState] = {}
         self._pending_oidc: dict[str, PendingOidcState] = {}
@@ -126,7 +144,21 @@ class GoogleOAuthManager:
             self._prune_expired()
             return state in self._pending_oidc
 
-    def start_oidc_login(self, *, next_path: str = "/") -> tuple[str, str]:
+    def discard_state(self, state: Optional[str]) -> None:
+        """Discard any pending OAuth or OIDC state entry (e.g. on provider error callbacks)."""
+        if not state:
+            return
+        with self._lock:
+            self._prune_expired()
+            self._pending.pop(state, None)
+            self._pending_oidc.pop(state, None)
+
+    def start_oidc_login(
+        self,
+        *,
+        next_path: str = "/",
+        bind_token: Optional[str] = None,
+    ) -> tuple[str, str]:
         """Generate a Google OIDC sign-in URL reusing the configured OAuth web client."""
         client_config = _build_client_config(self.config)
         state = secrets.token_urlsafe(32)
@@ -148,23 +180,37 @@ class GoogleOAuthManager:
 
         with self._lock:
             self._prune_expired()
+            while len(self._pending_oidc) >= self._max_pending_oidc:
+                oldest_key = next(iter(self._pending_oidc))
+                self._pending_oidc.pop(oldest_key, None)
             self._pending_oidc[state] = PendingOidcState(
                 state=state,
                 nonce=nonce,
                 next_path=clean_next,
                 code_verifier=code_verifier,
                 created_monotonic=time.monotonic(),
+                bind_token=(bind_token or ""),
             )
 
         return auth_url, state
 
-    def consume_oidc_state(self, state: str) -> PendingOidcState:
-        """Pop and validate an in-flight OIDC login state token."""
+    def consume_oidc_state(
+        self,
+        state: str,
+        *,
+        bind_token: Optional[str] = None,
+    ) -> PendingOidcState:
+        """Pop and validate an in-flight OIDC login state token and browser binding."""
         with self._lock:
             self._prune_expired()
             pending = self._pending_oidc.pop(state, None)
         if pending is None:
             raise OAuthFlowError("Invalid or expired sign-in state. Please try signing in again.")
+        if pending.bind_token:
+            if not bind_token or not hmac.compare_digest(pending.bind_token, bind_token):
+                raise OAuthFlowError(
+                    "Sign-in browser verification failed. Please try signing in again."
+                )
         return pending
 
     def exchange_oidc_code(
@@ -187,7 +233,10 @@ class GoogleOAuthManager:
         try:
             token_response = flow.fetch_token(code=code)
         except Exception as exc:
-            raise OAuthFlowError(f"Failed to exchange Google sign-in code: {exc}") from exc
+            logger.warning("Failed to exchange Google sign-in code: %s", exc)
+            raise OAuthFlowError(
+                "Failed to exchange Google sign-in code. Check PhotoUnbox server logs for details."
+            ) from exc
 
         raw_id_token: Optional[str] = None
         if isinstance(token_response, dict):
@@ -205,7 +254,10 @@ class GoogleOAuthManager:
                 clock_skew_in_seconds=10,
             )
         except Exception as exc:
-            raise OAuthFlowError(f"Invalid Google ID token: {exc}") from exc
+            logger.warning("Invalid Google ID token: %s", exc)
+            raise OAuthFlowError(
+                "Google ID token verification failed. Please try signing in again."
+            ) from exc
 
         token_nonce = claims.get("nonce")
         if not isinstance(token_nonce, str) or not hmac.compare_digest(token_nonce, expected_nonce):
@@ -243,6 +295,7 @@ class GoogleOAuthManager:
         account_name: str,
         drive_folder: str = "Takeout",
         reconnect_account_id: Optional[int] = None,
+        initiated_by_sub: Optional[str] = None,
     ) -> tuple[str, str]:
         """Generate a Google OAuth 2.0 consent URL and store CSRF/PKCE state.
 
@@ -272,6 +325,9 @@ class GoogleOAuthManager:
 
         with self._lock:
             self._prune_expired()
+            while len(self._pending) >= self._max_pending_oauth:
+                oldest_key = next(iter(self._pending))
+                self._pending.pop(oldest_key, None)
             self._pending[state] = PendingOAuthState(
                 state=state,
                 account_name=clean_name,
@@ -279,12 +335,18 @@ class GoogleOAuthManager:
                 reconnect_account_id=reconnect_account_id,
                 code_verifier=code_verifier,
                 created_monotonic=time.monotonic(),
+                initiated_by_sub=initiated_by_sub,
             )
 
         return auth_url, state
 
-    def consume_state(self, state: str) -> PendingOAuthState:
-        """Pop and validate an in-flight OAuth state token."""
+    def consume_state(
+        self,
+        state: str,
+        *,
+        expected_sub: Optional[str] = None,
+    ) -> PendingOAuthState:
+        """Pop and validate an in-flight OAuth state token and optional initiating user."""
         with self._lock:
             self._prune_expired()
             pending = self._pending.pop(state, None)
@@ -292,6 +354,11 @@ class GoogleOAuthManager:
             raise OAuthFlowError(
                 "Invalid or expired OAuth state. Please start connecting the account again."
             )
+        if pending.initiated_by_sub:
+            if not expected_sub or not hmac.compare_digest(pending.initiated_by_sub, expected_sub):
+                raise OAuthFlowError(
+                    "OAuth session mismatch. Please start connecting the account again from your signed-in session."
+                )
         return pending
 
     def exchange_code(self, *, code: str, code_verifier: Optional[str]) -> OAuthTokenBundle:
@@ -308,7 +375,10 @@ class GoogleOAuthManager:
         try:
             flow.fetch_token(code=code)
         except Exception as exc:
-            raise OAuthFlowError(f"Failed to exchange OAuth code with Google: {exc}") from exc
+            logger.warning("Failed to exchange OAuth code with Google: %s", exc)
+            raise OAuthFlowError(
+                "Failed to exchange OAuth code with Google. Check PhotoUnbox server logs for details."
+            ) from exc
 
         creds = flow.credentials
         if not creds.refresh_token:
@@ -332,3 +402,43 @@ class GoogleOAuthManager:
             scopes=scopes,
             email=email,
         )
+
+    def revoke_token(
+        self,
+        token: str,
+        *,
+        timeout: float = OAUTH_REVOKE_TIMEOUT_SECONDS,
+    ) -> bool:
+        """Best-effort revocation of a Google OAuth refresh token via Google's revocation endpoint.
+
+        Returns True when Google confirms revocation (HTTP 200) or reports the token is already
+        invalid/revoked (HTTP 400). Never raises or logs the token value.
+        """
+        cleaned = (token or "").strip()
+        if not cleaned:
+            return False
+        body = urlencode({"token": cleaned}).encode("ascii")
+        req = UrlRequest(
+            GOOGLE_TOKEN_REVOKE_URI,
+            data=body,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            method="POST",
+        )
+        try:
+            with urlopen(req, timeout=timeout) as resp:
+                return int(getattr(resp, "status", 200)) == 200
+        except HTTPError as exc:
+            if exc.code == 400:
+                logger.info("Google OAuth token was already expired or revoked (HTTP 400)")
+                return True
+            logger.warning(
+                "Google OAuth token revocation returned HTTP %s; local account still removed",
+                exc.code,
+            )
+            return False
+        except (URLError, OSError, TimeoutError) as exc:
+            logger.warning(
+                "Could not reach Google token revocation endpoint (%s); local account still removed",
+                type(exc).__name__,
+            )
+            return False

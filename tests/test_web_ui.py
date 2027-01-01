@@ -22,7 +22,11 @@ from conftest import make_takeout_json, save_image, write_zip
 
 
 class _StubOAuthManager(GoogleOAuthManager):
-    """Stubs only the outbound Google token exchange while keeping real CSRF/PKCE state logic."""
+    """Stubs outbound Google token exchange & revocation while keeping real CSRF/PKCE state logic."""
+
+    def __init__(self, config: AppConfig, **kwargs) -> None:
+        super().__init__(config, **kwargs)
+        self.revoked_tokens: list[str] = []
 
     def exchange_code(self, *, code: str, code_verifier: Optional[str]) -> OAuthTokenBundle:
         assert code == "valid-auth-code"
@@ -32,6 +36,10 @@ class _StubOAuthManager(GoogleOAuthManager):
             scopes=[self.config.google_drive_scope],
             email="alice@example.com",
         )
+
+    def revoke_token(self, token: str, *, timeout: float = 5.0) -> bool:
+        self.revoked_tokens.append(token)
+        return True
 
 
 def test_web_ui_oauth_connect_reconnect_and_account_crud(app_config: AppConfig) -> None:
@@ -94,9 +102,11 @@ def test_web_ui_oauth_connect_reconnect_and_account_crud(app_config: AppConfig) 
     assert patched.json()["account"]["drive_folder"] == "Takeout/MyPhotos"
     assert patched.json()["account"]["enabled"] is False
 
-    # 6. Delete account
+    # 6. Delete account (revokes refresh token best-effort)
     deleted = client.delete(f"/api/accounts/{acc['id']}")
     assert deleted.status_code == 200
+    assert deleted.json() == {"deleted": True, "token_revoked": True}
+    assert oauth.revoked_tokens == ["refresh-token-abc"]
     assert client.get("/api/accounts").json()["accounts"] == []
 
 
@@ -2227,3 +2237,213 @@ def test_security_response_headers_across_spa_media_docs_and_hsts(app_config: Ap
     assert http_resp.status_code == 200
     assert "strict-transport-security" not in http_resp.headers
     assert http_resp.headers["x-content-type-options"] == "nosniff"
+
+
+def test_oauth_token_revocation_on_account_delete(app_config: AppConfig, caplog) -> None:
+    """Verify GoogleOAuthManager.revoke_token handles 200, 400, and outages without leaking tokens,
+    and DELETE /api/accounts/{id} deletes locally even if revocation cannot reach Google."""
+    from unittest.mock import patch
+    from urllib.error import HTTPError, URLError
+
+    mgr = GoogleOAuthManager(app_config)
+    secret_token = "1//0g_super_secret_refresh_token_xyz"
+    captured_reqs: list[object] = []
+
+    class _FakeResp:
+        def __init__(self, status: int = 200) -> None:
+            self.status = status
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+    def _ok_urlopen(req, timeout=5.0):
+        captured_reqs.append((req, timeout))
+        return _FakeResp(200)
+
+    with patch("photounbox.google_oauth.urlopen", side_effect=_ok_urlopen):
+        assert mgr.revoke_token(secret_token) is True
+    assert len(captured_reqs) == 1
+    req, _ = captured_reqs[0]
+    assert req.full_url == "https://oauth2.googleapis.com/revoke"
+    assert req.get_method() == "POST"
+    assert f"token={secret_token}".encode("ascii") in req.data or "token=1%2F%2F0g_super_secret" in req.data.decode("ascii")
+
+    # HTTP 400 (already revoked/expired) is treated as cleanly revoked
+    err_400 = HTTPError("https://oauth2.googleapis.com/revoke", 400, "Bad Request", {}, None)
+    with patch("photounbox.google_oauth.urlopen", side_effect=err_400):
+        assert mgr.revoke_token(secret_token) is True
+
+    # Network error returns False, never raises, and never logs the token
+    with caplog.at_level("WARNING"):
+        with patch("photounbox.google_oauth.urlopen", side_effect=URLError("offline")):
+            assert mgr.revoke_token(secret_token) is False
+    assert secret_token not in caplog.text
+
+    # DELETE /api/accounts/{id} still removes account locally when revocation fails
+    with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as db:
+        acc = db.upsert_account(
+            name="alice",
+            email="alice@example.com",
+            drive_folder="Takeout",
+            refresh_token=secret_token,
+        )
+    assert acc.id is not None
+
+    coordinator = SyncCoordinator(app_config)
+    app = create_web_app(app_config, coordinator, oauth_manager=mgr)
+    client = TestClient(app)
+    with patch("photounbox.google_oauth.urlopen", side_effect=URLError("offline")):
+        del_resp = client.delete(f"/api/accounts/{acc.id}")
+    assert del_resp.status_code == 200
+    assert del_resp.json() == {"deleted": True, "token_revoked": False}
+    assert client.get("/api/accounts").json()["accounts"] == []
+
+
+def test_oidc_login_csrf_cookie_binding_and_drive_state_user_binding(app_config: AppConfig) -> None:
+    """Verify OIDC login requires matching HttpOnly bind cookie and Drive OAuth binds to initiating user."""
+    from photounbox.google_oauth import OIDC_BIND_COOKIE_NAME
+
+    app_config.auth_allowed_emails = ("alice@example.com", "bob@example.com")
+
+    class _MultiUserOidcManager(_StubOAuthManager):
+        def exchange_oidc_code(
+            self,
+            *,
+            code: str,
+            code_verifier: Optional[str],
+            expected_nonce: str,
+        ) -> OidcUserClaims:
+            if code == "bob-code":
+                return OidcUserClaims(
+                    sub="sub-bob",
+                    email="bob@example.com",
+                    email_verified=True,
+                    name="Bob Example",
+                )
+            return OidcUserClaims(
+                sub="sub-alice",
+                email="alice@example.com",
+                email_verified=True,
+                name="Alice Example",
+            )
+
+    coordinator = SyncCoordinator(app_config)
+    oauth = _MultiUserOidcManager(app_config)
+    app = create_web_app(app_config, coordinator, oauth_manager=oauth)
+
+    # 1. Login CSRF: victim browser without the bind cookie cannot complete attacker's OIDC state
+    attacker_client = TestClient(app, base_url="https://photounbox.example.com")
+    victim_client = TestClient(app, base_url="https://photounbox.example.com")
+
+    login_resp = attacker_client.get("/auth/login?next=/dupes", follow_redirects=False)
+    assert login_resp.status_code == 302
+    assert OIDC_BIND_COOKIE_NAME in attacker_client.cookies
+    attacker_state = parse_qs(urlparse(login_resp.headers["location"]).query)["state"][0]
+
+    forged_cb = victim_client.get(
+        f"/oauth/callback?code=alice-code&state={attacker_state}",
+        follow_redirects=False,
+    )
+    assert forged_cb.status_code == 302
+    assert "auth_error=" in forged_cb.headers["location"]
+    assert SESSION_COOKIE_NAME not in victim_client.cookies
+
+    # 2. Legitimate browser with matching bind cookie signs in cleanly and clears the bind cookie
+    alice_client = TestClient(app, base_url="https://photounbox.example.com")
+    login_alice = alice_client.get("/auth/login?next=/accounts", follow_redirects=False)
+    alice_state = parse_qs(urlparse(login_alice.headers["location"]).query)["state"][0]
+    ok_alice = alice_client.get(
+        f"/oauth/callback?code=alice-code&state={alice_state}",
+        follow_redirects=False,
+    )
+    assert ok_alice.status_code == 302
+    assert ok_alice.headers["location"] == "/accounts"
+    assert SESSION_COOKIE_NAME in alice_client.cookies
+
+    # Sign Bob in on a separate browser session
+    bob_client = TestClient(app, base_url="https://photounbox.example.com")
+    login_bob = bob_client.get("/auth/login", follow_redirects=False)
+    bob_state = parse_qs(urlparse(login_bob.headers["location"]).query)["state"][0]
+    assert bob_client.get(
+        f"/oauth/callback?code=bob-code&state={bob_state}",
+        follow_redirects=False,
+    ).status_code == 302
+
+    # 3. Drive OAuth state initiated by Alice cannot be completed by Bob's session
+    drive_start = alice_client.post(
+        "/api/accounts/oauth/start",
+        json={"name": "alice-drive", "drive_folder": "Takeout"},
+    )
+    assert drive_start.status_code == 200
+    drive_state = parse_qs(urlparse(drive_start.json()["auth_url"]).query)["state"][0]
+
+    cross_user_cb = bob_client.get(
+        f"/oauth/callback?code=valid-auth-code&state={drive_state}",
+        follow_redirects=False,
+    )
+    assert cross_user_cb.status_code == 302
+    assert "error=" in cross_user_cb.headers["location"]
+    assert "mismatch" in cross_user_cb.headers["location"].lower()
+    assert alice_client.get("/api/accounts").json()["accounts"] == []
+
+
+def test_oauth_pending_state_maps_bounded_and_errors_sanitized(app_config: AppConfig) -> None:
+    """Verify pending OAuth/OIDC maps evict oldest entries at cap and callback errors never reflect raw strings."""
+    # 1. Bounded state maps
+    bounded = GoogleOAuthManager(app_config, max_pending_oauth=3, max_pending_oidc=3)
+    oauth_states = [bounded.start_flow(account_name=f"acc{i}")[1] for i in range(5)]
+    assert len(bounded._pending) == 3
+    assert oauth_states[0] not in bounded._pending
+    assert oauth_states[1] not in bounded._pending
+    assert oauth_states[-1] in bounded._pending
+
+    oidc_states = [bounded.start_oidc_login()[1] for _ in range(5)]
+    assert len(bounded._pending_oidc) == 3
+    assert oidc_states[0] not in bounded._pending_oidc
+    assert oidc_states[-1] in bounded._pending_oidc
+
+    # 2. Reflected error sanitization & state cleanup on error callback + unexpected exception
+    class _ExplodingOAuthManager(_StubOAuthManager):
+        def exchange_code(self, *, code: str, code_verifier: Optional[str]) -> OAuthTokenBundle:
+            raise RuntimeError("INTERNAL_SQLITE_PATH=/secret/internal/traceback")
+
+    coordinator = SyncCoordinator(app_config)
+    oauth = _ExplodingOAuthManager(app_config)
+    app = create_web_app(app_config, coordinator, oauth_manager=oauth)
+    client = TestClient(app, base_url="https://photounbox.example.com")
+
+    # Start a Drive flow, then hit callback with crafted phishing error -> state discarded & text NOT reflected
+    start1 = client.post(
+        "/api/accounts/oauth/start",
+        json={"name": "alice", "drive_folder": "Takeout"},
+    )
+    state1 = parse_qs(urlparse(start1.json()["auth_url"]).query)["state"][0]
+    phish_cb = client.get(
+        f"/oauth/callback?error=Visit+evil.example.org+now&state={state1}",
+        follow_redirects=False,
+    )
+    assert phish_cb.status_code == 302
+    assert "evil.example.org" not in phish_cb.headers["location"]
+    assert state1 not in oauth._pending
+
+    # Known Google error code maps cleanly
+    denied_cb = client.get("/oauth/callback?error=access_denied", follow_redirects=False)
+    assert denied_cb.status_code == 302
+    assert "cancelled%20or%20denied" in denied_cb.headers["location"]
+
+    # Unexpected exception during exchange_code does not leak internal error text into redirect URL
+    start2 = client.post(
+        "/api/accounts/oauth/start",
+        json={"name": "alice", "drive_folder": "Takeout"},
+    )
+    state2 = parse_qs(urlparse(start2.json()["auth_url"]).query)["state"][0]
+    boom_cb = client.get(
+        f"/oauth/callback?code=valid-auth-code&state={state2}",
+        follow_redirects=False,
+    )
+    assert boom_cb.status_code == 302
+    assert "INTERNAL_SQLITE_PATH" not in boom_cb.headers["location"]
+    assert "Unexpected%20OAuth%20error" in boom_cb.headers["location"]

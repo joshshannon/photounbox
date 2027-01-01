@@ -7,6 +7,7 @@ PhotoUnbox is hardened for self-hosted deployments with non-root execution, encr
 Every connected Google account's OAuth 2.0 refresh token is encrypted at rest in `/data/sync.db` (and therefore also in `/backups/*.db`) using **AES-256-GCM** with per-account Associated Data, keyed by `TOKEN_ENCRYPTION_KEY`.
 
 - Short-lived OAuth access tokens are kept **strictly in memory** and never written to disk.
+- Removing a connected Google account automatically deletes the local record and issues a best-effort revocation request to Google (`https://oauth2.googleapis.com/revoke`).
 - PhotoUnbox refuses to start if `TOKEN_ENCRYPTION_KEY` is missing or invalid (must be a base64-encoded 32-byte / 256-bit key, e.g. from `openssl rand -base64 32`).
 - Store `TOKEN_ENCRYPTION_KEY` in your secret manager, `.env`, or Kubernetes Secret—**never** inside `/backups`.
 
@@ -27,7 +28,7 @@ AUTH_SESSION_TTL_HOURS=168
 ```
 
 - Reuses your existing `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `<BASE_URL>/oauth/callback` redirect URI—**no extra Google Cloud Console configuration needed**.
-- Issues signed `HttpOnly` session cookies (`AUTH_SESSION_TTL_HOURS` defaults to `168` hours / 7 days).
+- Issues signed `HttpOnly` session cookies (`AUTH_SESSION_TTL_HOURS` defaults to `168` hours / 7 days), binds OIDC sign-in callbacks to a short-lived `HttpOnly` browser cookie to prevent login CSRF, and ties Drive account-connect callbacks to the signed-in user session.
 - Uses `AUTH_SESSION_SECRET` for HMAC signing; if left unset, a cryptographically random secret is automatically generated and persisted at `/data/.session_secret`.
 - Displays the signed-in user's Google profile avatar, name, and Sign Out menu in the Web UI top bar.
 - Leave `AUTH_ALLOWED_EMAILS` empty to allow open access on a trusted private LAN or behind your own reverse-proxy authentication.
