@@ -546,7 +546,7 @@ jobs:
           labels: |
             org.opencontainers.image.title=PhotoUnbox
             org.opencontainers.image.description=Unbox, merge, deduplicate, and browse Google Photos Takeout archives
-            org.opencontainers.image.documentation=https://github.com/${{ github.repository }}#readme
+            org.opencontainers.image.documentation=https://joshshannon.github.io/photounbox/
             org.opencontainers.image.licenses=MIT
             org.opencontainers.image.version=${{ matrix.target.version }}
             org.opencontainers.image.revision=${{ matrix.target.sha }}
