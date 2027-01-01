@@ -180,6 +180,14 @@
                   data-testid="sign-out-btn"
                   @click="onSignOut"
                 />
+                <v-list-item
+                  prepend-icon="mdi-logout-variant"
+                  title="Sign out everywhere"
+                  base-color="error"
+                  rounded="pill"
+                  data-testid="sign-out-all-btn"
+                  @click="onSignOutAll"
+                />
               </v-list>
             </v-card>
           </v-menu>
@@ -325,6 +333,7 @@ const {
   setAuthError,
   checkAuth,
   signOut,
+  signOutAll,
 } = useAuth()
 const { status, accounts, refreshAll, startPolling, stopPolling } = useAppState()
 
@@ -357,6 +366,11 @@ watch(
 async function onSignOut(): Promise<void> {
   stopPolling()
   await signOut()
+}
+
+async function onSignOutAll(): Promise<void> {
+  stopPolling()
+  await signOutAll()
 }
 
 const runBadgeLabel = computed(() => {

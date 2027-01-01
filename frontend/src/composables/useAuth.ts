@@ -66,6 +66,16 @@ export function useAuth() {
     }
   }
 
+  async function signOutAll(): Promise<void> {
+    try {
+      await api.logoutAll()
+    } finally {
+      authenticated.value = false
+      authUser.value = null
+      authError.value = null
+    }
+  }
+
   return {
     authLoading,
     authEnabled,
@@ -76,5 +86,6 @@ export function useAuth() {
     setAuthError,
     checkAuth,
     signOut,
+    signOutAll,
   }
 }

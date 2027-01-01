@@ -48,6 +48,8 @@ AUTH_SESSION_TTL_HOURS=168
 
 - Reuses your existing `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `<BASE_URL>/oauth/callback` redirect URI—**no extra Google Cloud Console configuration needed**.
 - Issues signed `HttpOnly` session cookies (`AUTH_SESSION_TTL_HOURS` defaults to `168` hours / 7 days), binds OIDC sign-in callbacks to a short-lived `HttpOnly` browser cookie to prevent login CSRF, and ties Drive account-connect callbacks to the signed-in user session.
+- Supports instant per-user server-side session revocation via **Sign out everywhere** (`POST /auth/logout-all`), which increments that user's revocation counter in `/data/.session_epochs.json` (`0600`) and immediately invalidates all of their previously issued session cookies across browsers and devices without signing out other users.
+- Emits structured `AUDIT` log entries (recording `actor=<email>` or `anonymous`, `action`, and target details) in container logs for destructive Web UI actions including account deletion, batch resets, backup deletion, run deletion, library/dupe purges, and global sign-out.
 - Uses `AUTH_SESSION_SECRET` for HMAC signing; if left unset, a cryptographically random secret is automatically generated and persisted at `/data/.session_secret`.
 - Displays the signed-in user's Google profile avatar, name, and Sign Out menu in the Web UI top bar.
 - Leave `AUTH_ALLOWED_EMAILS` empty to allow open access on a trusted private LAN or behind your own reverse-proxy authentication.
@@ -69,5 +71,5 @@ When using built-in OIDC login behind a reverse proxy (Traefik, Caddy, Nginx, Cl
 - Built on **Chainguard Wolfi** with a pip-free Python runtime (no `pip`, `setuptools`, `ffmpeg`, or extra package managers in the production image).
 - Runs as non-root `1000:1000` by default (overridable via Docker `user: "<uid>:<gid>"`) and supports `read_only: true`, `tmpfs: /tmp:noexec,nosuid`, `cap_drop: [ALL]`, and `security_opt: [no-new-privileges:true]`.
 - Supports `*_FILE` secret loading (`TOKEN_ENCRYPTION_KEY_FILE`, `GOOGLE_CLIENT_SECRET_FILE`, `AUTH_SESSION_SECRET_FILE`, `NTFY_TOKEN_FILE`) for Docker Secrets and Kubernetes mounted Secret volumes.
-- Sets `0600` permissions (best-effort on POSIX filesystems) on `/data/sync.db`, WAL/SHM sidecars, `.session_secret`, and `/backups/*.db`.
+- Sets `0600` permissions (best-effort on POSIX filesystems) on `/data/sync.db`, WAL/SHM sidecars, `.session_secret`, `.session_epochs.json`, and `/backups/*.db`.
 - Weekly automated base-image rebuilds refresh Wolfi security updates for `:latest`, pinned latest minor/patch tags, and `:edge`, with CI gating on fixable HIGH/CRITICAL Trivy CVEs and publishing SPDX SBOM + SLSA build provenance attestations (`gh attestation verify oci://ghcr.io/joshshannon/photounbox:latest --owner joshshannon`).

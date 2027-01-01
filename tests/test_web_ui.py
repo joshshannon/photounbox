@@ -2447,3 +2447,135 @@ def test_oauth_pending_state_maps_bounded_and_errors_sanitized(app_config: AppCo
     assert boom_cb.status_code == 302
     assert "INTERNAL_SQLITE_PATH" not in boom_cb.headers["location"]
     assert "Unexpected%20OAuth%20error" in boom_cb.headers["location"]
+
+
+def test_session_revocation_logout_all_and_structured_audit_logging(
+    app_config: AppConfig, caplog
+) -> None:
+    """POST /auth/logout-all bumps per-user revocation epoch in /data/.session_epochs.json (0600)
+    to invalidate only that user's active cookies while leaving other users signed in,
+    and destructive actions emit structured AUDIT logs with the acting user's email."""
+    import logging
+    import os
+    import stat
+    from photounbox.auth_session import (
+        SESSION_COOKIE_NAME,
+        SESSION_EPOCHS_FILENAME,
+        SessionManager,
+        SessionRevocationStore,
+        SessionUser,
+    )
+    from photounbox.backup_db import create_db_backup
+    from photounbox.google_oauth import GoogleOAuthManager, OidcUserClaims
+
+    app_config.auth_allowed_emails = ("alice@example.com", "bob@example.com")
+    app_config.auth_session_secret = "audit-and-revocation-test-secret"
+    app_config.base_url = "https://photounbox.example.com"
+
+    class _FakeOidcOAuth(GoogleOAuthManager):
+        def exchange_oidc_code(
+            self, *, code: str, expected_nonce: str, code_verifier: Optional[str]
+        ) -> OidcUserClaims:
+            return OidcUserClaims(
+                sub="sub-alice",
+                email="alice@example.com",
+                email_verified=True,
+                name="Alice Example",
+            )
+
+        def revoke_token(self, token: str) -> bool:
+            return True
+
+    coordinator = SyncCoordinator(app_config)
+    app = create_web_app(app_config, coordinator, oauth_manager=_FakeOidcOAuth(app_config))
+
+    with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as db:
+        acc = db.upsert_account(
+            name="alice",
+            email="alice@example.com",
+            drive_folder="Takeout",
+            refresh_token="1//audit-refresh",
+        )
+    backup_res = create_db_backup(app_config.db_path, app_config.backup_dir)
+
+    # Unauthenticated POST /auth/logout-all is rejected with 401
+    unauth_client = TestClient(app)
+    assert unauth_client.post("/auth/logout-all").status_code == 401
+
+    # Simulate two Alice browsers (A and B) plus Bob's browser signed in at epoch 0
+    sessions = SessionManager.from_config(app_config)
+    alice_user = SessionUser(sub="sub-alice", email="alice@example.com", name="Alice Example")
+    bob_user = SessionUser(sub="sub-bob", email="bob@example.com", name="Bob Example")
+    tok_a = sessions.create_token(alice_user, epoch=0)
+    tok_b = sessions.create_token(alice_user, epoch=0)
+    tok_bob = sessions.create_token(bob_user, epoch=0)
+
+    client_a = TestClient(app)
+    client_b = TestClient(app)
+    client_bob = TestClient(app)
+    client_a.cookies.set(SESSION_COOKIE_NAME, tok_a)
+    client_b.cookies.set(SESSION_COOKIE_NAME, tok_b)
+    client_bob.cookies.set(SESSION_COOKIE_NAME, tok_bob)
+
+    assert client_a.get("/api/accounts").status_code == 200
+    assert client_b.get("/api/accounts").status_code == 200
+    assert client_bob.get("/api/accounts").status_code == 200
+
+    # Perform destructive actions as Alice and verify AUDIT logs capture actor email
+    with caplog.at_level(logging.INFO, logger="photounbox.web_app"):
+        del_backup_resp = client_a.delete(f"/api/backups/{backup_res.backup.filename}")
+        assert del_backup_resp.status_code == 200
+
+        del_acc_resp = client_a.delete(f"/api/accounts/{acc.id}")
+        assert del_acc_resp.status_code == 200
+
+        # Alice triggers "Sign out everywhere" -> invalidates Alice A & B, leaves Bob signed in
+        logout_all_resp = client_a.post("/auth/logout-all")
+        assert logout_all_resp.status_code == 200
+        body = logout_all_resp.json()
+        assert body["signed_out"] is True
+        assert body["revoked_all"] is True
+        assert body["session_epoch"] == 1
+
+    # Alice's second browser is immediately rejected, while Bob remains authenticated
+    assert client_b.get("/api/accounts").status_code == 401
+    assert client_b.get("/api/auth/me").json()["authenticated"] is False
+    assert client_bob.get("/api/accounts").status_code == 200
+    assert client_bob.get("/api/auth/me").json()["authenticated"] is True
+
+    # Epoch persists in /data/.session_epochs.json with 0600 permissions across store reloads
+    epochs_file = app_config.data_dir / SESSION_EPOCHS_FILENAME
+    assert epochs_file.is_file()
+    assert stat.S_IMODE(os.stat(epochs_file).st_mode) == 0o600
+    reloaded_store = SessionRevocationStore.from_config(app_config)
+    assert reloaded_store.get_user_epoch("sub-alice") == 1
+    assert reloaded_store.get_user_epoch("sub-bob") == 0
+
+    # Fresh OIDC login for Alice gets epoch=1 and succeeds
+    fresh_client = TestClient(app, base_url="https://photounbox.example.com")
+    login_resp = fresh_client.get("/auth/login", follow_redirects=False)
+    state = parse_qs(urlparse(login_resp.headers["location"]).query)["state"][0]
+    cb_resp = fresh_client.get(f"/oauth/callback?code=ok&state={state}", follow_redirects=False)
+    assert cb_resp.status_code == 302
+    assert fresh_client.get("/api/accounts").status_code == 200
+
+    # Verify structured AUDIT log lines
+    audit_lines = [rec.getMessage() for rec in caplog.records if rec.getMessage().startswith("AUDIT ")]
+    assert any(
+        "actor=alice@example.com" in line
+        and "action=backup.delete" in line
+        and f"filename={backup_res.backup.filename}" in line
+        for line in audit_lines
+    )
+    assert any(
+        "actor=alice@example.com" in line
+        and "action=account.delete" in line
+        and "account=alice" in line
+        for line in audit_lines
+    )
+    assert any(
+        "actor=alice@example.com" in line
+        and "action=auth.logout_all" in line
+        and "session_epoch=1" in line
+        for line in audit_lines
+    )

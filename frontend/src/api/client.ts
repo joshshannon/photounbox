@@ -694,6 +694,15 @@ export const api = {
     })
   },
 
+  logoutAll(): Promise<{ signed_out: boolean; revoked_all: boolean; session_epoch: number }> {
+    return request<{ signed_out: boolean; revoked_all: boolean; session_epoch: number }>(
+      '/auth/logout-all',
+      {
+        method: 'POST',
+      },
+    )
+  },
+
   getStatus(logLines = 150): Promise<StatusResponse> {
     return request<StatusResponse>(`/api/status?log_lines=${logLines}`)
   },

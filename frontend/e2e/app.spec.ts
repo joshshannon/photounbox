@@ -1764,6 +1764,7 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await expect(page.getByTestId('user-menu-name')).toContainText('Alice Example')
     await expect(page.getByTestId('user-menu-email')).toContainText('alice@example.com')
     await expect(page.getByTestId('sign-out-btn')).toBeVisible()
+    await expect(page.getByTestId('sign-out-all-btn')).toBeVisible()
     await page.waitForTimeout(250)
     await page.screenshot({
       path: path.join(SCREENSHOT_DIR, 'vuetify-10-user-menu-dark.png'),

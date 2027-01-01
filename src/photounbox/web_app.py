@@ -28,7 +28,13 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from . import __version__
-from .auth_session import SESSION_COOKIE_NAME, SessionManager, SessionUser, sanitize_next_path
+from .auth_session import (
+    SESSION_COOKIE_NAME,
+    SessionManager,
+    SessionRevocationStore,
+    SessionUser,
+    sanitize_next_path,
+)
 from .backup_db import (
     BACKUP_PREFIX,
     BackupIntegrityError,
@@ -509,19 +515,36 @@ def create_web_app(
     app = FastAPI(title="PhotoUnbox", version=__version__, lifespan=_lifespan)
     oauth = oauth_manager or GoogleOAuthManager(config)
     sessions = SessionManager.from_config(config) if config.auth_enabled else None
+    session_revocations = SessionRevocationStore.from_config(config) if config.auth_enabled else None
     cookie_secure = config.base_url.lower().startswith("https://")
     configured_origin = _normalize_origin(config.base_url)
     frontend_dist = _resolve_frontend_dist()
     default_spa_csp = _SPA_CSP if frontend_dist is not None else _LEGACY_SPA_CSP
 
     def _get_authenticated_user(request: Request) -> Optional[SessionUser]:
-        if sessions is None:
+        if sessions is None or session_revocations is None:
             return None
         token = request.cookies.get(SESSION_COOKIE_NAME)
-        user = sessions.verify_token(token)
+        if not token:
+            return None
+        user = sessions.verify_token(
+            token,
+            min_epoch_for_sub=session_revocations.get_user_epoch,
+        )
         if user is None or not config.is_email_allowed(user.email):
             return None
         return user
+
+    def _audit_log(request: Request, action: str, **details: Any) -> None:
+        actor = getattr(request.state, "user", None)
+        if actor is None and config.auth_enabled:
+            actor = _get_authenticated_user(request)
+        actor_label = actor.email if isinstance(actor, SessionUser) else "anonymous"
+        parts = [f"actor={actor_label}", f"action={action}"]
+        for key, val in details.items():
+            if val is not None:
+                parts.append(f"{key}={val}")
+        logger.info("AUDIT %s", " ".join(parts))
 
     _PROTECTED_DOC_PREFIXES = ("/docs", "/redoc", "/openapi.json")
 
@@ -701,8 +724,39 @@ def create_web_app(
         return resp
 
     @app.post("/auth/logout")
-    def auth_logout_post() -> JSONResponse:
+    def auth_logout_post(request: Request) -> JSONResponse:
+        _audit_log(request, "auth.logout")
         resp = JSONResponse({"signed_out": True})
+        resp.delete_cookie(
+            key=SESSION_COOKIE_NAME,
+            path="/",
+            httponly=True,
+            samesite="lax",
+            secure=cookie_secure,
+        )
+        return resp
+
+    @app.post("/auth/logout-all")
+    def auth_logout_all_post(request: Request) -> JSONResponse:
+        new_epoch = 0
+        if config.auth_enabled:
+            user = _get_authenticated_user(request)
+            if user is None:
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Authentication required"},
+                )
+            request.state.user = user
+            if session_revocations is not None:
+                new_epoch = session_revocations.bump_user_epoch(user.sub)
+        _audit_log(request, "auth.logout_all", session_epoch=new_epoch)
+        resp = JSONResponse(
+            {
+                "signed_out": True,
+                "revoked_all": True,
+                "session_epoch": new_epoch,
+            }
+        )
         resp.delete_cookie(
             key=SESSION_COOKIE_NAME,
             path="/",
@@ -895,7 +949,7 @@ def create_web_app(
         )
 
     @app.delete("/api/backups/{filename}")
-    def api_delete_stored_backup(filename: str) -> dict[str, Any]:
+    def api_delete_stored_backup(filename: str, request: Request) -> dict[str, Any]:
         try:
             delete_db_backup(config.backup_dir, filename)
         except ValueError as exc:
@@ -904,6 +958,7 @@ def create_web_app(
             raise HTTPException(status_code=404, detail="Backup file not found") from exc
         except OSError as exc:
             raise HTTPException(status_code=500, detail=f"Could not delete backup: {exc}") from exc
+        _audit_log(request, "backup.delete", filename=filename)
         backups = [b.to_dict() for b in list_db_backups(config.backup_dir)]
         return {
             "deleted": filename,
@@ -1112,7 +1167,15 @@ def create_web_app(
                     name=claims.name,
                     picture=claims.picture,
                 )
-                token = sessions.create_token(session_user)
+                user_epoch = (
+                    session_revocations.get_user_epoch(session_user.sub)
+                    if session_revocations is not None
+                    else 0
+                )
+                token = sessions.create_token(
+                    session_user,
+                    epoch=user_epoch,
+                )
                 resp = RedirectResponse(url=pending_oidc.next_path, status_code=302)
                 _clear_oidc_bind_cookie(resp)
                 resp.set_cookie(
@@ -1278,6 +1341,7 @@ def create_web_app(
     @app.delete("/api/accounts/{account_id}/batches")
     def reset_account_batches(
         account_id: int,
+        request: Request,
         batch_id: Optional[str] = Query(default=None),
     ) -> dict[str, Any]:
         """Clear processed_batches completed flag(s) for an account without starting a sync."""
@@ -1300,6 +1364,14 @@ def create_web_app(
             cleared,
             acc.name,
             clean_batch_id or "all",
+        )
+        _audit_log(
+            request,
+            "account.reset_batches",
+            account_id=account_id,
+            account=acc.name,
+            batch_id=clean_batch_id or "all",
+            cleared=cleared,
         )
 
         updated_drive_status: Optional[dict[str, Any]] = None
@@ -1327,7 +1399,7 @@ def create_web_app(
         }
 
     @app.delete("/api/accounts/{account_id}")
-    def delete_account(account_id: int) -> dict[str, Any]:
+    def delete_account(account_id: int, request: Request) -> dict[str, Any]:
         with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             existing = db.get_account_by_id(account_id)
             if existing is None:
@@ -1339,6 +1411,13 @@ def create_web_app(
         with drive_status_lock:
             drive_status_cache.pop(account_id, None)
         token_revoked = oauth.revoke_token(refresh_token) if refresh_token else False
+        _audit_log(
+            request,
+            "account.delete",
+            account_id=account_id,
+            account=existing.name,
+            token_revoked=token_revoked,
+        )
         return {"deleted": True, "token_revoked": token_revoked}
 
     # ------------------------------------------------------------------
@@ -1493,7 +1572,7 @@ def create_web_app(
         }
 
     @app.delete("/api/runs/{run_id}")
-    def delete_run(run_id: int) -> dict[str, Any]:
+    def delete_run(run_id: int, request: Request) -> dict[str, Any]:
         if run_id < 1:
             raise HTTPException(status_code=400, detail="Invalid run ID")
         active = coordinator.active_run
@@ -1521,6 +1600,7 @@ def create_web_app(
                 log_file.unlink(missing_ok=True)
             except OSError as exc:
                 logger.warning("Could not delete log file for run #%d: %s", run_id, exc)
+        _audit_log(request, "run.delete", run_id=run_id)
         return {"deleted": True, "id": run_id}
 
     # ------------------------------------------------------------------
@@ -1738,7 +1818,7 @@ def create_web_app(
         }
 
     @app.post("/api/dupes/groups/resolve")
-    def resolve_dupe_group(payload: ResolveDupeGroupRequest) -> dict[str, Any]:
+    def resolve_dupe_group(payload: ResolveDupeGroupRequest, request: Request) -> dict[str, Any]:
         """Atomically keep selected photo IDs in /photos/ and permanently purge unselected IDs.
 
         When 2+ photos are kept together, their pairwise IDs are stored in ignored_dupe_pairs
@@ -1876,6 +1956,13 @@ def create_web_app(
             len(promoted_dests),
             len(purge_ids),
             ignored_added,
+        )
+        _audit_log(
+            request,
+            "dupes.resolve_group",
+            kept=len(keep_ids),
+            promoted=len(promoted_dests),
+            purged=len(purge_ids),
         )
         return {
             "resolved": True,
@@ -2299,7 +2386,7 @@ def create_web_app(
         }
 
     @app.post("/api/library/purge")
-    def api_library_purge(payload: LibraryPurgeRequest) -> dict[str, Any]:
+    def api_library_purge(payload: LibraryPurgeRequest, request: Request) -> dict[str, Any]:
         """Permanently delete active /photos items (plus paired Live Photo videos) and mark purged."""
         unique_ids = list(dict.fromkeys(int(i) for i in payload.ids))
         if not unique_ids:
@@ -2374,6 +2461,12 @@ def create_web_app(
             len(purged_ids),
             len(purged_live_ids),
         )
+        _audit_log(
+            request,
+            "library.purge",
+            purged_count=len(purged_ids),
+            live_videos=len(purged_live_ids),
+        )
         return {
             "purged_count": len(purged_ids),
             "purged_ids": purged_ids,
@@ -2399,7 +2492,7 @@ def create_web_app(
         return True
 
     @app.post("/api/dupes/purge-batch")
-    def purge_batch_dupes(payload: PurgeBatchRequest) -> dict[str, Any]:
+    def purge_batch_dupes(payload: PurgeBatchRequest, request: Request) -> dict[str, Any]:
         unique_ids = list(dict.fromkeys(payload.ids))
         if not unique_ids:
             return {"purged_count": 0}
@@ -2426,10 +2519,12 @@ def create_web_app(
             if purged_ids:
                 db.mark_purged_many(purged_ids)
         _evict_thumb_cache(purged_ids)
+        _audit_log(request, "dupes.purge_batch", purged_count=len(purged_ids))
         return {"purged_count": len(purged_ids)}
 
     @app.post("/api/dupes/purge-all")
     def purge_all_dupes(
+        request: Request,
         payload: Optional[PurgeAllRequest] = Body(default=None),
     ) -> dict[str, Any]:
         clean_account = (
@@ -2480,15 +2575,24 @@ def create_web_app(
             if purged_ids:
                 db.mark_purged_many(purged_ids)
         _evict_thumb_cache(purged_ids)
+        filtered = bool(
+            clean_account is not None or max_distance is not None or clean_reason is not None
+        )
+        _audit_log(
+            request,
+            "dupes.purge_all",
+            purged_count=len(purged_ids),
+            filtered=filtered,
+            account=clean_account,
+        )
         return {
             "purged_count": len(purged_ids),
-            "filtered": bool(
-                clean_account is not None or max_distance is not None or clean_reason is not None
-            ),
+            "filtered": filtered,
         }
 
     @app.post("/api/dupes/restore-all")
     def restore_all_dupes(
+        request: Request,
         payload: Optional[RestoreAllDupesRequest] = Body(default=None),
     ) -> dict[str, Any]:
         """Restore all (or filtered) quarantined duplicates back to /photos/YYYY/MM/ as active.
@@ -2577,6 +2681,13 @@ def create_web_app(
             remember_ignored,
             ignored_pairs_added,
         )
+        _audit_log(
+            request,
+            "dupes.restore_all",
+            restored_count=len(restored_ids),
+            filtered=has_filters,
+            remember_ignored=remember_ignored,
+        )
         return {
             "restored_count": len(restored_ids),
             "missing_count": missing_count,
@@ -2597,15 +2708,16 @@ def create_web_app(
         return summary.to_dict()
 
     @app.post("/api/dupes/{record_id}/purge")
-    def purge_dupe(record_id: int) -> dict[str, Any]:
+    def purge_dupe(record_id: int, request: Request) -> dict[str, Any]:
         with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             purged = _purge_single_record(db, record_id)
         if not purged:
             raise HTTPException(status_code=404, detail="Quarantined duplicate not found")
+        _audit_log(request, "dupes.purge", record_id=record_id)
         return {"purged": True, "id": record_id}
 
     @app.post("/api/dupes/{record_id}/purge-both")
-    def purge_both_dupes(record_id: int) -> dict[str, Any]:
+    def purge_both_dupes(record_id: int, request: Request) -> dict[str, Any]:
         """Permanently delete both the quarantined copy and its kept winner, keeping both hashes."""
         with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             loser = db.get_by_id(record_id)
@@ -2653,10 +2765,11 @@ def create_web_app(
             winner.id,
             winner_path.name,
         )
+        _audit_log(request, "dupes.purge_both", loser_id=record_id, winner_id=winner.id)
         return {"purged_both": True, "loser_id": record_id, "winner_id": winner.id}
 
     @app.post("/api/dupes/{record_id}/keep-both")
-    def keep_both_dupe(record_id: int) -> dict[str, Any]:
+    def keep_both_dupe(record_id: int, request: Request) -> dict[str, Any]:
         """Restore a quarantined duplicate into /photos/YYYY/MM/ and mark it active."""
         with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             rec = db.get_by_id(record_id)
@@ -2690,10 +2803,11 @@ def create_web_app(
 
         _evict_thumb_cache([record_id])
         logger.info("Restored quarantined duplicate %d to %s (Keep Both)", record_id, dest_path)
+        _audit_log(request, "dupes.keep_both", record_id=record_id)
         return {"restored": True, "id": record_id, "dest_path": str(dest_path)}
 
     @app.post("/api/dupes/{record_id}/swap")
-    def swap_dupe_winner(record_id: int) -> dict[str, Any]:
+    def swap_dupe_winner(record_id: int, request: Request) -> dict[str, Any]:
         """Promote a quarantined duplicate to /photos/ and permanently purge the replaced winner."""
         with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
             loser = db.get_by_id(record_id)
@@ -2785,6 +2899,7 @@ def create_web_app(
             loser_dest,
             winner.id,
         )
+        _audit_log(request, "dupes.swap", promoted_id=record_id, purged_winner_id=winner.id)
         return {
             "swapped": True,
             "purged_old_winner": True,
