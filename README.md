@@ -18,7 +18,7 @@
 
 ---
 
-A self-hosted, multi-account, viewer-agnostic Docker container that automatically fetches **Google Photos** Google Takeout `.zip` exports directly from multiple Google Drive accounts via the native Google Drive API, merges Google's `.json` sidecar metadata back into standard embedded EXIF/XMP/QuickTime tags via `exiftool`, deduplicates across all accounts (exact SHA-256 + perceptual image hashing), and outputs a single clean chronological `YYYY/MM/` media library.
+A self-hosted, multi-account, viewer-agnostic Docker container that automatically fetches **Google Photos** Google Takeout `.zip`, `.tgz`, and `.tar.gz` exports directly from multiple Google Drive accounts via the native Google Drive API, merges Google's `.json` sidecar metadata back into standard embedded EXIF/XMP/QuickTime tags via `exiftool`, deduplicates across all accounts (exact SHA-256 + perceptual image hashing), and outputs a single clean chronological `YYYY/MM/` media library.
 
 - **Viewer-agnostic & lightweight** — Pure Python + `exiftool`, with no coupling to Immich, Plex, `rclone`, or `ffmpeg`.
 - **Clean `YYYY/MM/` library** — Plain chronological folder tree with no album clutter or leftover `.json` sidecars.
@@ -26,7 +26,7 @@ A self-hosted, multi-account, viewer-agnostic Docker container that automaticall
 - **Built-in Web UI (port `8080`)** — Connect Google accounts via OAuth 2.0, browse your library with EXIF/video playback, review duplicates side-by-side, inspect logs, and monitor storage.
 - **Smart deduplication** — Exact SHA-256 matching, Google Photos edit/Portrait reconciliation, and perceptual hashing (`pHash`) with quarantine review.
 - **Automated backups & self-healing** — Nightly SQLite snapshots preserve accounts and purge decisions so `/photos` can be rebuilt from Takeout archives.
-- **Ntfy alerts & renewal reminders** — Optional push notifications for sync status, OAuth re-auth issues, stale Takeout schedules, and backup errors.
+- **Alerts, webhooks & renewal reminders** — Optional Ntfy and generic JSON webhook notifications for sync status, OAuth re-auth issues, stale Takeout schedules, disk/Drive quota warnings, and backup errors.
 - **Single-container deployment** — Hardened, non-root multi-arch image (`amd64`/`arm64`) built on Chainguard Wolfi, ready for Docker or Kubernetes.
 
 ---

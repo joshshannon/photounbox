@@ -122,7 +122,27 @@ Instead of passing secrets as plain environment variables, you can mount secret 
 - `WEBHOOK_URL_FILE`
 - `WEBHOOK_TOKEN_FILE`
 
-Set either `<NAME>` or `<NAME>_FILE`, not both.
+Set either `<NAME>` or `<NAME>_FILE`, not both (trailing newlines are stripped automatically, and mounted secret files must be readable by the container's UID/GID):
+
+```yaml
+services:
+  photounbox:
+    image: ghcr.io/joshshannon/photounbox:latest
+    environment:
+      TOKEN_ENCRYPTION_KEY_FILE: /run/secrets/token_encryption_key
+      GOOGLE_CLIENT_SECRET_FILE: /run/secrets/google_client_secret
+      GOOGLE_CLIENT_ID: your-client-id.apps.googleusercontent.com
+      BASE_URL: https://photounbox.example.com
+    secrets:
+      - token_encryption_key
+      - google_client_secret
+
+secrets:
+  token_encryption_key:
+    file: ./secrets/token_encryption_key.txt
+  google_client_secret:
+    file: ./secrets/google_client_secret.txt
+```
 
 ### Health & Readiness Probes (`/healthz`, `/readyz`)
 

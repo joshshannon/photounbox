@@ -25,7 +25,7 @@ features:
     details: Pure Python + exiftool with no coupling to Immich, Plex, rclone, or ffmpeg. Outputs a plain chronological YYYY/MM/ folder tree with zero leftover .json sidecars.
   - icon: 👥
     title: Multi-Account & Idempotent
-    details: Automatically fetches Google Takeout .zip exports from multiple Google Drive accounts via native OAuth 2.0 and safely handles annual full re-exports.
+    details: Automatically fetches Google Takeout .zip and .tgz exports from multiple Google Drive accounts via native OAuth 2.0 and safely handles annual full re-exports.
   - icon: 🧬
     title: Smart Two-Stage Deduplication
     details: Combines exact SHA-256 matching, Google Photos edit & Pixel Portrait reconciliation, and 64-bit perceptual hashing (pHash) with non-destructive quarantine review.
@@ -37,7 +37,7 @@ features:
     details: Connect Google accounts, browse your library with EXIF inspection and video playback, cull burst duplicates in a keyboard-driven filmstrip lightbox, and inspect logs.
   - icon: 🛡️
     title: Encrypted, Backed Up & Alerted
-    details: AES-256-GCM encrypted OAuth refresh tokens, optional Google OIDC login, nightly online SQLite backups, and optional Ntfy push alerts & Takeout renewal reminders.
+    details: AES-256-GCM encrypted OAuth refresh tokens, optional Google OIDC login, nightly online SQLite backups, and optional Ntfy/webhook alerts, quota warnings, and Takeout renewal reminders.
 ---
 
 <div class="vp-doc" style="max-width: 1152px; margin: 32px auto 0; padding: 0 24px;">

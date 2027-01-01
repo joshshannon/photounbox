@@ -2,7 +2,7 @@
 
 All PhotoUnbox settings are configured via environment variables and can be inspected (with secrets masked) in the Web UI under **System Config**.
 
-Secret variables (`TOKEN_ENCRYPTION_KEY`, `GOOGLE_CLIENT_SECRET`, `AUTH_SESSION_SECRET`, and `NTFY_TOKEN`) also accept a `*_FILE` variant (for example, `TOKEN_ENCRYPTION_KEY_FILE=/run/secrets/token_encryption_key`) to read the secret from a mounted file instead of a plain environment variable. Setting both `<NAME>` and `<NAME>_FILE` raises a startup configuration error.
+Secret variables (`TOKEN_ENCRYPTION_KEY`, `GOOGLE_CLIENT_SECRET`, `AUTH_SESSION_SECRET`, `NTFY_TOKEN`, `WEBHOOK_URL`, and `WEBHOOK_TOKEN`) also accept a `*_FILE` variant (for example, `TOKEN_ENCRYPTION_KEY_FILE=/run/secrets/token_encryption_key`) to read the secret from a mounted file instead of a plain environment variable. Setting both `<NAME>` and `<NAME>_FILE` raises a startup configuration error.
 
 ## Google OAuth, Encryption & Access Control
 
@@ -51,7 +51,7 @@ Secret variables (`TOKEN_ENCRYPTION_KEY`, `GOOGLE_CLIENT_SECRET`, `AUTH_SESSION_
 
 | Variable | Default | Description |
 |---|---|---|
-| `NTFY_URL` | *(empty)* | Optional combined Ntfy server URL and topic (e.g. `http://ntfy/photounbox`) for sync, OAuth re-auth, renewal, backup failure, and restart alerts. Embedded credentials (`user:pass@`) and query strings are rejected. |
+| `NTFY_URL` | *(empty)* | Optional combined Ntfy server URL and topic (e.g. `http://ntfy/photounbox`) for sync, OAuth re-auth, renewal, disk/Drive quota, backup failure, and restart alerts. Embedded credentials (`user:pass@`) and query strings are rejected. |
 | `NTFY_TOKEN` | *(empty)* | Optional Ntfy Bearer access token (`tk_...`) sent via `Authorization: Bearer` for authenticated Ntfy servers (masked in **System Config** and never exposed via API; supports `NTFY_TOKEN_FILE`). |
 | `WEBHOOK_URL` | *(empty)* | Optional generic HTTP(S) webhook URL receiving structured JSON alert payloads (Discord, Slack, Gotify, Apprise, Home Assistant, etc.; masked in **System Config**; supports `WEBHOOK_URL_FILE`). |
 | `WEBHOOK_TOKEN` | *(empty)* | Optional Bearer token sent via `Authorization: Bearer` on `WEBHOOK_URL` requests (masked in **System Config**; supports `WEBHOOK_TOKEN_FILE`). |
@@ -67,7 +67,7 @@ Secret variables (`TOKEN_ENCRYPTION_KEY`, `GOOGLE_CLIENT_SECRET`, `AUTH_SESSION_
 | `LOG_LEVEL` | `INFO` | Logging verbosity: `DEBUG`, `INFO`, `WARNING`, or `ERROR`. |
 | `RUN_LOG_RETENTION_DAYS` | `90` | Days to retain per-run log files in `/data/logs/run-<id>.log` (`0` keeps forever). |
 | `DATA_DIR` | `/data` | Override internal path for SQLite state (`sync.db`) and run logs. |
-| `STAGING_DIR` | `/staging` | Override internal path for downloaded/local zips and extraction. |
+| `STAGING_DIR` | `/staging` | Override internal path for downloaded/local archives and extraction. |
 | `PHOTOS_DIR` | `/photos` | Override internal path for the organized `YYYY/MM/` media library. |
 | `DUPES_REVIEW_DIR` | `/dupes_review` | Override internal path for quarantined perceptual duplicates. |
 | `BACKUP_DIR` | `/backups` | Override internal path for nightly SQLite backups. |
