@@ -375,12 +375,21 @@ def create_web_app(
             return None
         return user
 
+    _PROTECTED_DOC_PREFIXES = ("/docs", "/redoc", "/openapi.json")
+
+    def _is_oidc_protected_path(path: str) -> bool:
+        if (path == "/api" or path.startswith("/api/")) and path != "/api/auth/me":
+            return True
+        for prefix in _PROTECTED_DOC_PREFIXES:
+            if path == prefix or path.startswith(f"{prefix}/"):
+                return True
+        return False
+
     @app.middleware("http")
     async def enforce_oidc_auth(request: Request, call_next):
         if not config.auth_enabled:
             return await call_next(request)
-        path = request.url.path
-        if (path == "/api" or path.startswith("/api/")) and path != "/api/auth/me":
+        if _is_oidc_protected_path(request.url.path):
             user = _get_authenticated_user(request)
             if user is None:
                 return JSONResponse(

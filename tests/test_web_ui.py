@@ -897,7 +897,7 @@ def test_google_oidc_login_flow_and_api_enforcement(app_config: AppConfig) -> No
     app = create_web_app(app_config, coordinator, oauth_manager=oauth)
     client = TestClient(app, base_url="https://photounbox.example.com")
 
-    # Healthcheck and /api/auth/me stay accessible while API endpoints require auth
+    # Healthcheck and /api/auth/me stay accessible while API & OpenAPI doc endpoints require auth
     assert client.get("/healthz").status_code == 200
     me = client.get("/api/auth/me").json()
     assert me == {"auth_enabled": True, "authenticated": False, "user": None}
@@ -905,6 +905,10 @@ def test_google_oidc_login_flow_and_api_enforcement(app_config: AppConfig) -> No
     assert client.get("/api/accounts").status_code == 401
     assert client.get("/api/runs").status_code == 401
     assert client.get("/api/dupes").status_code == 401
+    assert client.get("/docs").status_code == 401
+    assert client.get("/docs/oauth2-redirect").status_code == 401
+    assert client.get("/redoc").status_code == 401
+    assert client.get("/openapi.json").status_code == 401
 
     # Start OIDC login -> redirects to Google with openid email profile & existing /oauth/callback
     login_resp = client.get("/auth/login?next=/dupes", follow_redirects=False)
@@ -959,6 +963,11 @@ def test_google_oidc_login_flow_and_api_enforcement(app_config: AppConfig) -> No
     assert me_authed["user"]["picture"] == "https://example.com/alice.png"
     assert client.get("/api/status").status_code == 200
     assert client.get("/api/accounts").status_code == 200
+    assert client.get("/docs").status_code == 200
+    assert client.get("/redoc").status_code == 200
+    openapi_resp = client.get("/openapi.json")
+    assert openapi_resp.status_code == 200
+    assert openapi_resp.json()["info"]["title"] == "PhotoUnbox"
 
     # Drive OAuth connect flow works normally while signed in
     drive_start = client.post(
@@ -977,13 +986,31 @@ def test_google_oidc_login_flow_and_api_enforcement(app_config: AppConfig) -> No
     # Removing email from allowlist immediately invalidates active session
     app_config.auth_allowed_emails = ("bob@example.com",)
     assert client.get("/api/status").status_code == 401
+    assert client.get("/docs").status_code == 401
+    assert client.get("/openapi.json").status_code == 401
     app_config.auth_allowed_emails = ("alice@example.com",)
     assert client.get("/api/status").status_code == 200
+    assert client.get("/docs").status_code == 200
 
     # Sign out clears cookie and revokes access
     logout_resp = client.post("/auth/logout")
     assert logout_resp.status_code == 200
     assert client.get("/api/status").status_code == 401
+    assert client.get("/docs").status_code == 401
+    assert client.get("/redoc").status_code == 401
+    assert client.get("/openapi.json").status_code == 401
+
+
+def test_api_docs_accessible_when_oidc_disabled(app_config: AppConfig) -> None:
+    """Verify FastAPI interactive docs remain enabled when AUTH_ALLOWED_EMAILS is unset."""
+    app_config.auth_allowed_emails = ()
+    coordinator = SyncCoordinator(app_config)
+    app = create_web_app(app_config, coordinator, oauth_manager=_StubOAuthManager(app_config))
+    client = TestClient(app)
+
+    assert client.get("/docs").status_code == 200
+    assert client.get("/redoc").status_code == 200
+    assert client.get("/openapi.json").status_code == 200
 
 
 def test_per_run_log_capture_api_and_retention_pruning(app_config: AppConfig) -> None:
