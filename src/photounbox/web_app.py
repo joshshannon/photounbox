@@ -33,6 +33,8 @@ from .backup_db import (
     BACKUP_PREFIX,
     BackupIntegrityError,
     create_hot_sqlite_copy,
+    delete_db_backup,
+    is_valid_backup_filename,
     list_db_backups,
 )
 from .config import AppConfig, scope_allows_drive_delete
@@ -881,12 +883,7 @@ def create_web_app(
 
     @app.get("/api/backups/{filename}")
     def api_download_stored_backup(filename: str) -> FileResponse:
-        if (
-            "/" in filename
-            or "\\" in filename
-            or not filename.startswith(BACKUP_PREFIX)
-            or not filename.endswith(".db")
-        ):
+        if not is_valid_backup_filename(filename):
             raise HTTPException(status_code=400, detail="Invalid backup filename")
         target = (config.backup_dir / filename).resolve()
         if not _is_within(target, config.backup_dir) or not target.is_file():
@@ -896,6 +893,22 @@ def create_web_app(
             media_type="application/x-sqlite3",
             filename=filename,
         )
+
+    @app.delete("/api/backups/{filename}")
+    def api_delete_stored_backup(filename: str) -> dict[str, Any]:
+        try:
+            delete_db_backup(config.backup_dir, filename)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="Backup file not found") from exc
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"Could not delete backup: {exc}") from exc
+        backups = [b.to_dict() for b in list_db_backups(config.backup_dir)]
+        return {
+            "deleted": filename,
+            "backups": backups,
+        }
 
     # ------------------------------------------------------------------
     # Accounts, Google OAuth 2.0 & On-Demand Drive Quota / Pending Batches

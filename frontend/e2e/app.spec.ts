@@ -1419,6 +1419,21 @@ test.describe('PhotoUnbox Vuetify 4 MD3 SPA', () => {
     await page.screenshot({
       path: path.join(SCREENSHOT_DIR, 'vuetify-24-config-mobile-dark.png'),
     })
+
+    // Verify deleting a persisted backup via confirmation dialog removes it from /backups
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const deleteBackupBtn = page.locator('[data-testid^="delete-backup-"]').first()
+    await expect(deleteBackupBtn).toBeVisible()
+    await deleteBackupBtn.click()
+    await expect(page.getByTestId('delete-backup-dialog')).toBeVisible()
+    await page.getByTestId('close-delete-backup-icon-btn').click()
+    await expect(page.getByTestId('delete-backup-dialog')).toBeHidden()
+    await deleteBackupBtn.click()
+    await expect(page.getByTestId('delete-backup-dialog')).toBeVisible()
+    await page.getByTestId('confirm-delete-backup-btn').click()
+    await expect(page.getByTestId('delete-backup-dialog')).toBeHidden()
+    await expect(page.getByTestId('app-snackbar')).toContainText('Deleted backup photounbox-sync-')
+    await expect(page.getByTestId('backups-list')).toContainText('No backups stored in')
   })
 
   test('browses Photo Library with timeline scrubber, video cards, lightbox, and multi-select Live Photo purge', async ({

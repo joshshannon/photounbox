@@ -180,6 +180,11 @@ export interface BackupCreateResponse {
   backups: BackupFileItem[]
 }
 
+export interface BackupDeleteResponse {
+  deleted: string
+  backups: BackupFileItem[]
+}
+
 export interface StatusResponse {
   version: string
   running: boolean
@@ -704,6 +709,12 @@ export const api = {
   createDbBackup(): Promise<BackupCreateResponse> {
     return request<BackupCreateResponse>('/api/backup/db', {
       method: 'POST',
+    })
+  },
+
+  deleteDbBackup(filename: string): Promise<BackupDeleteResponse> {
+    return request<BackupDeleteResponse>(`/api/backups/${encodeURIComponent(filename)}`, {
+      method: 'DELETE',
     })
   },
 

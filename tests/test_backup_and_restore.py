@@ -180,6 +180,30 @@ def test_backup_web_api_endpoints_and_security(app_config: AppConfig) -> None:
     missing_resp = client.get("/api/backups/photounbox-sync-19990101-000000.db")
     assert missing_resp.status_code == 404
 
+    # DELETE /api/backups/{filename} rejects invalid names, symlinks, and missing files
+    assert client.delete("/api/backups/not-a-backup.txt").status_code == 400
+    assert client.delete("/api/backups/photounbox-sync-..bad.db").status_code == 400
+    assert client.delete("/api/backups/photounbox-sync-19990101-000000.db").status_code == 404
+
+    outside_target = app_config.data_dir / "outside.db"
+    outside_target.write_bytes(b"keep-me")
+    symlink_backup = app_config.backup_dir / "photounbox-sync-20990101-000000.db"
+    symlink_backup.symlink_to(outside_target)
+    assert client.delete(f"/api/backups/{symlink_backup.name}").status_code == 400
+    assert outside_target.exists()
+    symlink_backup.unlink()
+
+    # Valid DELETE removes the persisted backup file from BACKUP_DIR and updates the listing
+    backup_file_path = app_config.backup_dir / filename
+    assert backup_file_path.is_file()
+    del_resp = client.delete(f"/api/backups/{filename}")
+    assert del_resp.status_code == 200
+    del_body = del_resp.json()
+    assert del_body["deleted"] == filename
+    assert del_body["backups"] == []
+    assert not backup_file_path.exists()
+    assert client.get(f"/api/backups/{filename}").status_code == 404
+
 
 def test_disaster_recovery_option_b_restores_missing_and_preserves_decisions(
     app_config: AppConfig, tmp_path: Path

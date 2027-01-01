@@ -158,16 +158,28 @@
                 {{ formatDateTime(item.created_at) }} · {{ formatBytes(item.size_bytes) }}
               </div>
             </div>
-            <v-btn
-              variant="tonal"
-              color="primary"
-              size="x-small"
-              prepend-icon="mdi-download-outline"
-              :href="`/api/backups/${encodeURIComponent(item.filename)}`"
-              :data-testid="`download-backup-${item.filename}`"
-            >
-              Download
-            </v-btn>
+            <div class="d-flex align-center ga-2 flex-shrink-0">
+              <v-btn
+                variant="tonal"
+                color="primary"
+                size="x-small"
+                prepend-icon="mdi-download-outline"
+                :href="`/api/backups/${encodeURIComponent(item.filename)}`"
+                :data-testid="`download-backup-${item.filename}`"
+              >
+                Download
+              </v-btn>
+              <v-btn
+                variant="tonal"
+                color="error"
+                size="x-small"
+                prepend-icon="mdi-delete-outline"
+                :data-testid="`delete-backup-${item.filename}`"
+                @click="openDeleteBackupDialog(item)"
+              >
+                Delete
+              </v-btn>
+            </div>
           </div>
         </div>
 
@@ -181,10 +193,12 @@
         </div>
 
         <div class="text-caption text-medium-emphasis">
-          <strong>Restore tip:</strong> Replace <code class="mono-code">/data/sync.db</code> with
-          a backup file before starting PhotoUnbox. Running a sync against Takeout archives
-          automatically restores missing library photos while keeping all previously purged or
-          superseded duplicates skipped.
+          <strong>Restore tip:</strong> Stop PhotoUnbox and run
+          <code class="mono-code">photounbox restore-db --latest</code> (or replace
+          <code class="mono-code">/data/sync.db</code> with a snapshot and clear
+          <code class="mono-code">-wal</code>/<code class="mono-code">-shm</code>). Running a sync
+          against Takeout archives automatically restores missing library photos while keeping all
+          previously purged or superseded duplicates skipped.
         </div>
       </div>
     </v-card>
@@ -351,6 +365,56 @@
         Show All Settings
       </v-btn>
     </v-card>
+
+    <!-- Delete Stored Backup Confirmation Dialog -->
+    <v-dialog v-model="deleteBackupDialogOpen" max-width="460">
+      <v-card v-if="pendingDeleteBackup" class="md3-card" data-testid="delete-backup-dialog">
+        <v-card-item class="py-4 px-5">
+          <template #prepend>
+            <v-avatar color="error" variant="tonal" size="36" rounded="lg">
+              <v-icon icon="mdi-delete-alert-outline" size="20" />
+            </v-avatar>
+          </template>
+          <v-card-title class="text-subtitle-1 font-weight-bold">Delete Backup</v-card-title>
+          <template #append>
+            <v-btn
+              icon="mdi-close"
+              variant="text"
+              size="small"
+              aria-label="Close delete backup dialog"
+              :disabled="deletingBackup"
+              data-testid="close-delete-backup-icon-btn"
+              @click="closeDeleteBackupDialog"
+            />
+          </template>
+        </v-card-item>
+        <v-divider />
+        <v-card-text class="px-5 py-4 text-body-2">
+          Permanently delete
+          <code class="mono-code font-weight-medium">{{ pendingDeleteBackup.filename }}</code>
+          ({{ formatBytes(pendingDeleteBackup.size_bytes) }}) from
+          <code class="mono-code">{{ backupsData?.backup_dir ?? '/backups' }}</code>?
+          This cannot be undone.
+        </v-card-text>
+        <v-divider />
+        <v-card-actions class="px-5 py-3">
+          <v-spacer />
+          <v-btn variant="text" :disabled="deletingBackup" @click="closeDeleteBackupDialog">
+            Cancel
+          </v-btn>
+          <v-btn
+            variant="flat"
+            color="error"
+            prepend-icon="mdi-delete-outline"
+            :loading="deletingBackup"
+            data-testid="confirm-delete-backup-btn"
+            @click="confirmDeleteBackup"
+          >
+            Delete Backup
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
   </div>
 </template>
 
@@ -360,6 +424,7 @@ import {
   api,
   formatBytes,
   formatDateTime,
+  type BackupFileItem,
   type BackupsListResponse,
   type ConfigSection,
   type PublicConfigResponse,
@@ -373,6 +438,9 @@ const backupsData = ref<BackupsListResponse | null>(null)
 const loading = ref(false)
 const backupsLoading = ref(false)
 const creatingBackup = ref(false)
+const deletingBackup = ref(false)
+const deleteBackupDialogOpen = ref(false)
+const pendingDeleteBackup = ref<BackupFileItem | null>(null)
 const sendingTestNotification = ref(false)
 const scopeFilter = ref<'all' | 'custom'>('all')
 const searchQuery = ref('')
@@ -459,6 +527,41 @@ async function triggerBackup(): Promise<void> {
     notify(err instanceof Error ? err.message : 'Database backup failed', 'error')
   } finally {
     creatingBackup.value = false
+  }
+}
+
+function openDeleteBackupDialog(item: BackupFileItem): void {
+  pendingDeleteBackup.value = item
+  deleteBackupDialogOpen.value = true
+}
+
+function closeDeleteBackupDialog(): void {
+  if (deletingBackup.value) return
+  deleteBackupDialogOpen.value = false
+  pendingDeleteBackup.value = null
+}
+
+async function confirmDeleteBackup(): Promise<void> {
+  const target = pendingDeleteBackup.value
+  if (!target) return
+  deletingBackup.value = true
+  try {
+    const res = await api.deleteDbBackup(target.filename)
+    if (backupsData.value) {
+      backupsData.value = {
+        ...backupsData.value,
+        backups: res.backups,
+      }
+    } else {
+      await loadBackups()
+    }
+    deleteBackupDialogOpen.value = false
+    pendingDeleteBackup.value = null
+    notify(`Deleted backup ${res.deleted}`, 'success')
+  } catch (err) {
+    notify(err instanceof Error ? err.message : 'Failed to delete backup', 'error')
+  } finally {
+    deletingBackup.value = false
   }
 }
 

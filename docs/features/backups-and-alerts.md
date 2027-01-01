@@ -9,7 +9,7 @@ PhotoUnbox protects your sync state automatically with online SQLite snapshots a
 - **Nightly hot backups:** Runs on `BACKUP_CRON` (default `0 2 * * *` in container `TZ`, set `off` to disable) using SQLite's native online backup API—safe to run live while WAL mode is active.
 - **Automatic integrity verification:** Every snapshot is verified with `PRAGMA integrity_check` before it is moved into `/backups`. If verification fails, the temporary file is discarded and PhotoUnbox fires a backup-failure notification immediately.
 - **Retention pruning:** Keeps the newest `BACKUP_RETENTION_COUNT` snapshots (default `7`; set `0` to keep all) in `/backups` as `photounbox-sync-*.db`.
-- **On-demand backups & downloads:** Trigger or download snapshots directly from **Config & Backups** in the Web UI, or run:
+- **On-demand backups, downloads & deletion:** Trigger, download, or delete stored snapshots directly from **Config & Backups** in the Web UI (deleting a snapshot permanently removes its `.db` file from `/backups`), or run:
 
 ```bash
 docker exec -it photounbox photounbox backup-db

@@ -252,6 +252,37 @@ def create_db_backup(
     return BackupResult(backup=info, pruned_count=pruned)
 
 
+def is_valid_backup_filename(filename: str) -> bool:
+    """Return True if `filename` is a strict PhotoUnbox backup basename (`photounbox-sync-*.db`)."""
+    if not filename or "/" in filename or "\\" in filename or "\x00" in filename or ".." in filename:
+        return False
+    return (
+        filename.startswith(BACKUP_PREFIX)
+        and filename.endswith(".db")
+        and len(filename) > len(BACKUP_PREFIX) + 3
+    )
+
+
+def delete_db_backup(backup_dir: Path, filename: str) -> Path:
+    """Delete a stored PhotoUnbox SQLite backup file from `backup_dir`."""
+    if not is_valid_backup_filename(filename):
+        raise ValueError("Invalid backup filename")
+    candidate = backup_dir / filename
+    if candidate.is_symlink():
+        raise ValueError("Refusing to delete symlink backup path")
+    resolved_dir = backup_dir.resolve()
+    resolved_target = candidate.resolve()
+    try:
+        resolved_target.relative_to(resolved_dir)
+    except ValueError as exc:
+        raise ValueError("Backup path escapes backup directory") from exc
+    if not resolved_target.is_file():
+        raise FileNotFoundError(f"Backup file not found: {filename}")
+    resolved_target.unlink()
+    logger.info("Deleted SQLite database backup %s", resolved_target)
+    return resolved_target
+
+
 def resolve_backup_source(
     backup_arg: Optional[str],
     backup_dir: Path,
