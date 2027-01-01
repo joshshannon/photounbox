@@ -100,7 +100,7 @@ Multi-arch (`linux/amd64`, `linux/arm64`) images are published to `ghcr.io/joshs
 | Tag | Tracks | Notes |
 |---|---|---|
 | `:latest` | Latest stable `vX.Y.Z` release | Recommended for most deployments; automatically rebuilt weekly with fresh Chainguard Wolfi security updates. |
-| `:0.4` / `:0.4.0` | Specific minor or patch release | Pin to a minor (`:0.4`) or exact (`:0.4.0`) release (`:1` is also published once `>=1.0.0`). Latest stable tags also receive weekly Wolfi base-image rebuilds. |
+| `:1` / `:1.0` / `:1.0.0` | Specific major, minor, or patch release | Pin to a major (`:1`), minor (`:1.0`), or exact (`:1.0.0`) release. Latest stable tags also receive weekly Wolfi base-image rebuilds. |
 | `:edge` | `main` branch | Unreleased development builds (`:sha-<commit>` also available), automatically rebuilt weekly with fresh Wolfi packages. |
 
 ### Verifying Image Provenance & SBOM

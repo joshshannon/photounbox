@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    # Tags: :latest (latest stable release), :0.4 or :0.4.0 (pinned release), :edge (main branch)
+    # Tags: :latest (latest stable release), :1, :1.0, or :1.0.0 (pinned release), :edge (main branch)
     image: ghcr.io/joshshannon/photounbox:latest
     container_name: photounbox
     restart: unless-stopped

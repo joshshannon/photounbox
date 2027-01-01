@@ -61,7 +61,7 @@ cp .env.example .env
 docker compose up -d
 ```
 
-Multi-arch (`linux/amd64`, `linux/arm64`) images are published to `ghcr.io/joshshannon/photounbox` (`:latest`, `:0.4` / `:0.4.0`, and `:edge`).
+Multi-arch (`linux/amd64`, `linux/arm64`) images are published to `ghcr.io/joshshannon/photounbox` (`:latest`, `:1` / `:1.0` / `:1.0.0`, and `:edge`).
 
 ---
 
