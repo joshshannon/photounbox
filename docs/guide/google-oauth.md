@@ -28,15 +28,19 @@ In Google Cloud's default **Testing** mode, OAuth 2.0 refresh tokens **expire au
      *(Replace `https://photounbox.example.com` with the exact `BASE_URL` you will configure for PhotoUnbox.)*
 5. Copy the generated **Client ID** (`GOOGLE_CLIENT_ID`) and **Client Secret** (`GOOGLE_CLIENT_SECRET`).
 
-## OAuth Scope Choice
+## OAuth Scope Choice (Automatic Least Privilege)
 
-By default, PhotoUnbox requests `https://www.googleapis.com/auth/drive` so it can optionally delete processed Takeout archives from Drive when you enable `DELETE_FROM_DRIVE=true`.
+When `GOOGLE_DRIVE_SCOPE` is left unset, PhotoUnbox automatically selects the least-privilege Google Drive OAuth scope based on `DELETE_FROM_DRIVE`:
 
-If you prefer strictly read-only Google Drive access and plan to delete Takeout archives manually, set:
+- **`DELETE_FROM_DRIVE=false` *(default)*:** Requests `https://www.googleapis.com/auth/drive.readonly` (strictly read-only Drive access).
+- **`DELETE_FROM_DRIVE=true`:** Requests `https://www.googleapis.com/auth/drive` so processed Takeout archives can be deleted from Drive after a zero-error sync.
+
+If you start with `DELETE_FROM_DRIVE=false` for dry-run testing and enable `DELETE_FROM_DRIVE=true` later, PhotoUnbox flags any read-only accounts in **Google Accounts** so you can click **Reconnect** once to upgrade their scope—or set `GOOGLE_DRIVE_SCOPE=https://www.googleapis.com/auth/drive` upfront before connecting accounts:
 
 ```dotenv
-GOOGLE_DRIVE_SCOPE=https://www.googleapis.com/auth/drive.readonly
-DELETE_FROM_DRIVE=false
+GOOGLE_DRIVE_SCOPE=https://www.googleapis.com/auth/drive
 ```
+
+PhotoUnbox refuses to start if `DELETE_FROM_DRIVE=true` is explicitly combined with `GOOGLE_DRIVE_SCOPE=https://www.googleapis.com/auth/drive.readonly`.
 
 Next: [Deploy the Container](/guide/deployment)

@@ -207,6 +207,7 @@ export interface AccountItem {
   stale_export?: boolean
   completed_batches_count?: number
   scopes: string[]
+  needs_scope_upgrade?: boolean
   created_at: string | null
   updated_at: string | null
 }

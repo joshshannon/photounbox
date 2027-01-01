@@ -11,11 +11,14 @@ import pytest
 from photounbox.config import (
     AppConfig,
     ConfigError,
+    DRIVE_SCOPE_FULL,
+    DRIVE_SCOPE_READONLY,
     load_app_config,
 )
 from photounbox.dedupe_db import AccountRecord, DedupeDB
 from photounbox.drive_fetcher import (
     DriveAuthError,
+    DriveFetchError,
     ExportBatch,
     GoogleDriveFetcher,
     RemoteZipFile,
@@ -120,6 +123,97 @@ def test_load_app_config_env_parsing() -> None:
         load_app_config({})
     with pytest.raises(ConfigError, match="Invalid TOKEN_ENCRYPTION_KEY"):
         load_app_config({"TOKEN_ENCRYPTION_KEY": "not-a-valid-key"})
+
+
+def test_google_drive_scope_auto_defaults_from_delete_from_drive() -> None:
+    """GOOGLE_DRIVE_SCOPE auto-defaults to least privilege based on DELETE_FROM_DRIVE."""
+    # Default DELETE_FROM_DRIVE=false -> drive.readonly (not marked custom)
+    cfg_ro = load_app_config(_env())
+    assert cfg_ro.delete_from_drive is False
+    assert cfg_ro.google_drive_scope == DRIVE_SCOPE_READONLY
+    items_ro = {
+        item["env"]: item
+        for section in cfg_ro.to_public_config_sections()
+        for item in section["items"]
+    }
+    assert items_ro["GOOGLE_DRIVE_SCOPE"]["value"] == DRIVE_SCOPE_READONLY
+    assert items_ro["GOOGLE_DRIVE_SCOPE"]["default_value"] == DRIVE_SCOPE_READONLY
+    assert items_ro["GOOGLE_DRIVE_SCOPE"]["is_custom"] is False
+
+    # DELETE_FROM_DRIVE=true with unset/empty GOOGLE_DRIVE_SCOPE -> full drive (not marked custom)
+    cfg_rw = load_app_config(_env(DELETE_FROM_DRIVE="true", GOOGLE_DRIVE_SCOPE=""))
+    assert cfg_rw.delete_from_drive is True
+    assert cfg_rw.google_drive_scope == DRIVE_SCOPE_FULL
+    items_rw = {
+        item["env"]: item
+        for section in cfg_rw.to_public_config_sections()
+        for item in section["items"]
+    }
+    assert items_rw["GOOGLE_DRIVE_SCOPE"]["value"] == DRIVE_SCOPE_FULL
+    assert items_rw["GOOGLE_DRIVE_SCOPE"]["default_value"] == DRIVE_SCOPE_FULL
+    assert items_rw["GOOGLE_DRIVE_SCOPE"]["is_custom"] is False
+
+    # Explicit override with DELETE_FROM_DRIVE=false honors manual full scope and marks custom
+    cfg_override = load_app_config(
+        _env(DELETE_FROM_DRIVE="false", GOOGLE_DRIVE_SCOPE=DRIVE_SCOPE_FULL)
+    )
+    assert cfg_override.google_drive_scope == DRIVE_SCOPE_FULL
+    items_ov = {
+        item["env"]: item
+        for section in cfg_override.to_public_config_sections()
+        for item in section["items"]
+    }
+    assert items_ov["GOOGLE_DRIVE_SCOPE"]["default_value"] == DRIVE_SCOPE_READONLY
+    assert items_ov["GOOGLE_DRIVE_SCOPE"]["is_custom"] is True
+
+    # Explicit contradiction: DELETE_FROM_DRIVE=true + drive.readonly fails fast at startup
+    with pytest.raises(ConfigError, match="DELETE_FROM_DRIVE=true is incompatible"):
+        load_app_config(
+            _env(DELETE_FROM_DRIVE="true", GOOGLE_DRIVE_SCOPE=DRIVE_SCOPE_READONLY)
+        )
+
+
+def test_delete_remote_batch_rejects_readonly_scope_account(app_config: AppConfig) -> None:
+    """Deleting from Drive raises an actionable error before API calls when account is read-only."""
+    deleted_ids: list[str] = []
+
+    class _FakeFiles:
+        def delete(self, *, fileId: str):
+            deleted_ids.append(fileId)
+            return type("Req", (), {"execute": lambda _self: {}})()
+
+    fake_service = type("Svc", (), {"files": lambda _self: _FakeFiles()})()
+    fetcher = GoogleDriveFetcher(app_config, service_factory=lambda _creds: fake_service)
+
+    ro_account = AccountRecord(
+        id=1,
+        name="alice",
+        email="alice@example.com",
+        drive_folder="Takeout",
+        access_token="valid-token",
+        refresh_token="refresh-tok",
+        token_expiry="2099-01-01T00:00:00+00:00",
+        scopes=[DRIVE_SCOPE_READONLY],
+    )
+    batch = ExportBatch(
+        account="alice",
+        batch_id="takeout-20260901T100000Z",
+        source="drive",
+        remote_account=ro_account,
+        remote_files=[
+            RemoteZipFile(
+                file_id="z1",
+                name="takeout-20260901T100000Z-001.zip",
+                size=100,
+                mod_time=None,
+                part_num=1,
+            )
+        ],
+    )
+
+    with pytest.raises(DriveFetchError, match="Reconnect"):
+        fetcher.delete_remote_batch(batch)
+    assert deleted_ids == []
 
 
 def test_load_app_config_oidc_auth_settings() -> None:

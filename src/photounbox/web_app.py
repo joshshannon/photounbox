@@ -28,7 +28,7 @@ from starlette.background import BackgroundTask
 from . import __version__
 from .auth_session import SESSION_COOKIE_NAME, SessionManager, SessionUser, sanitize_next_path
 from .backup_db import BACKUP_PREFIX, create_hot_sqlite_copy, list_db_backups
-from .config import AppConfig
+from .config import AppConfig, scope_allows_drive_delete
 from .coordinator import SyncAlreadyRunningError, SyncCoordinator
 from .dedupe_db import DedupeDB, MediaRecord
 from .drive_fetcher import (
@@ -400,10 +400,20 @@ def create_web_app(
             request.state.user = user
         return await call_next(request)
 
-    # Ensure DB exists, reconcile orphaned runs, and prune expired per-run log files
+    # Ensure DB exists, warn about read-only scopes if Drive deletion is enabled,
+    # reconcile orphaned runs, and prune expired per-run log files
     config.data_dir.mkdir(parents=True, exist_ok=True)
-    with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key):
-        pass
+    with DedupeDB(config.db_path, token_encryption_key=config.token_encryption_key) as db:
+        if config.delete_from_drive:
+            for acc in db.list_accounts(enabled_only=True):
+                if acc.scopes and not scope_allows_drive_delete(acc.scopes):
+                    logger.warning(
+                        "Account %r is authorized with read-only Drive scope (%s) while "
+                        "DELETE_FROM_DRIVE=true — click Reconnect in the Web UI to grant "
+                        "Drive delete permissions.",
+                        acc.name,
+                        ", ".join(acc.scopes),
+                    )
     coordinator.reconcile_stale_runs()
     prune_old_run_logs(config.run_logs_dir, config.run_log_retention_days)
 
@@ -726,6 +736,7 @@ def create_web_app(
                     last_export_at=latest_exports.get(a.name),
                     stale_threshold_days=config.stale_export_alert_days,
                     completed_batches_count=completed_counts.get(a.name, 0),
+                    delete_from_drive=config.delete_from_drive,
                 )
                 for a in db.list_accounts()
             ]
@@ -919,6 +930,7 @@ def create_web_app(
                 last_export_at=latest_exports.get(updated.name),
                 stale_threshold_days=config.stale_export_alert_days,
                 completed_batches_count=completed_counts.get(updated.name, 0),
+                delete_from_drive=config.delete_from_drive,
             )
         }
 
@@ -1036,6 +1048,7 @@ def create_web_app(
                 last_export_at=latest_exports.get(acc.name),
                 stale_threshold_days=config.stale_export_alert_days,
                 completed_batches_count=completed_counts.get(acc.name, 0),
+                delete_from_drive=config.delete_from_drive,
             ),
             "drive_status": updated_drive_status,
         }

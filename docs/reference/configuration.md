@@ -10,7 +10,7 @@ All PhotoUnbox settings are configured via environment variables and can be insp
 | `GOOGLE_CLIENT_ID` | *(empty)* | Google Cloud OAuth 2.0 Web Application Client ID. |
 | `GOOGLE_CLIENT_SECRET` | *(empty)* | Google Cloud OAuth 2.0 Web Application Client Secret. |
 | `BASE_URL` | `http://localhost:8080` | Public HTTPS URL of PhotoUnbox (builds `<BASE_URL>/oauth/callback` and Ntfy click links). |
-| `GOOGLE_DRIVE_SCOPE` | `https://www.googleapis.com/auth/drive` | OAuth scope (`drive` for optional Drive cleanup, or `drive.readonly` for strictly read-only access). |
+| `GOOGLE_DRIVE_SCOPE` | *(auto)* | Optional OAuth scope override. Automatically defaults to `https://www.googleapis.com/auth/drive.readonly` when `DELETE_FROM_DRIVE=false`, or `https://www.googleapis.com/auth/drive` when `DELETE_FROM_DRIVE=true`. Startup fails if `DELETE_FROM_DRIVE=true` is explicitly paired with `drive.readonly`. |
 | `AUTH_ALLOWED_EMAILS` | *(empty)* | Comma-separated Google emails allowed to sign in to the Web UI via Google OIDC (reuses `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` and `/oauth/callback`). Empty disables built-in login. |
 | `AUTH_SESSION_TTL_HOURS` | `168` | Signed `HttpOnly` OIDC session cookie lifetime in hours (default 7 days). |
 | `AUTH_SESSION_SECRET` | *(auto-generated)* | Optional HMAC secret for signing session cookies. When unset, a random key is generated and persisted at `/data/.session_secret`. |

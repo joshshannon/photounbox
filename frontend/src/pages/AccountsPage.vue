@@ -36,6 +36,27 @@
       </div>
     </div>
 
+    <!-- Read-Only Scope Upgrade Alert Banner -->
+    <v-alert
+      v-if="scopeUpgradeAccounts.length > 0"
+      type="warning"
+      variant="tonal"
+      rounded="xl"
+      class="mb-5"
+      data-testid="scope-upgrade-banner"
+    >
+      <div class="font-weight-medium mb-1">
+        Reconnect required for Drive deletion on
+        {{ scopeUpgradeAccounts.map((a) => a.name).join(', ') }}
+      </div>
+      <div class="text-body-2">
+        <code class="mono-code">DELETE_FROM_DRIVE=true</code> is enabled, but these account(s) were
+        authorized with read-only Google Drive access (<code class="mono-code">drive.readonly</code>).
+        Click <strong>Reconnect</strong> on each flagged account to grant Drive delete permissions,
+        or set <code class="mono-code">DELETE_FROM_DRIVE=false</code>.
+      </div>
+    </v-alert>
+
     <!-- Stale Takeout Renewal Alert Banner -->
     <v-alert
       v-if="staleAccounts.length > 0"
@@ -231,7 +252,39 @@
                   {{ staleTooltip(acc) }}
                 </v-tooltip>
               </v-chip>
+
+              <v-chip
+                v-if="acc.needs_scope_upgrade"
+                size="small"
+                variant="tonal"
+                color="warning"
+                prepend-icon="mdi-lock-alert-outline"
+                :data-testid="`scope-upgrade-badge-${acc.name}`"
+              >
+                Read-only Scope
+                <v-tooltip activator="parent" location="top">
+                  Connected with drive.readonly while DELETE_FROM_DRIVE=true — click Reconnect to
+                  grant Drive delete permissions
+                </v-tooltip>
+              </v-chip>
             </div>
+
+            <!-- Read-Only Scope Upgrade Inline Notice -->
+            <v-alert
+              v-if="acc.needs_scope_upgrade"
+              type="warning"
+              variant="tonal"
+              density="compact"
+              rounded="lg"
+              class="mt-3 mb-0"
+              :data-testid="`account-scope-warning-${acc.name}`"
+            >
+              <div class="text-caption">
+                Connected with read-only Drive scope (<code class="mono-code">drive.readonly</code>).
+                Click <strong>Reconnect</strong> below to grant delete permissions for
+                <code class="mono-code">DELETE_FROM_DRIVE=true</code>.
+              </div>
+            </v-alert>
 
             <!-- Account Error / Re-auth Alert -->
             <v-alert
@@ -568,8 +621,8 @@
                 Dry-Run
               </v-btn>
               <v-btn
-                :variant="acc.status === 'needs_reauth' ? 'tonal' : 'text'"
-                :color="acc.status === 'needs_reauth' ? 'warning' : 'primary'"
+                :variant="acc.status === 'needs_reauth' || acc.needs_scope_upgrade ? 'tonal' : 'text'"
+                :color="acc.status === 'needs_reauth' || acc.needs_scope_upgrade ? 'warning' : 'primary'"
                 size="small"
                 prepend-icon="mdi-link-variant"
                 :disabled="!status?.config.oauth_configured"
@@ -804,6 +857,9 @@ const checkingAccountDrive = reactive<Record<number, boolean>>({})
 const enabledAccountsCount = computed(() => accounts.value.filter((a) => a.enabled).length)
 const staleThresholdDays = computed(() => status.value?.config.stale_export_alert_days ?? 40)
 const staleAccounts = computed(() => accounts.value.filter((a) => Boolean(a.stale_export)))
+const scopeUpgradeAccounts = computed(() =>
+  accounts.value.filter((a) => Boolean(a.needs_scope_upgrade)),
+)
 
 function openConnectDialog(): void {
   newName.value = ''

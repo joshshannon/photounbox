@@ -21,7 +21,7 @@ from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseDownload
 import requests
 
-from .config import AppConfig, SyncCancelledError
+from .config import AppConfig, SyncCancelledError, scope_allows_drive_delete
 from .dedupe_db import AccountRecord, DedupeDB
 from .logging_utils import RunProgressTracker
 
@@ -1099,12 +1099,28 @@ class GoogleDriveFetcher:
         """Permanently delete processed Takeout zip files for a completed batch from Google Drive."""
         if not batch.remote_account or not batch.remote_files:
             return
+        if batch.remote_account.scopes and not scope_allows_drive_delete(
+            batch.remote_account.scopes
+        ):
+            raise DriveFetchError(
+                f"Cannot delete processed Drive archives for account {batch.remote_account.name!r}: "
+                f"connected with read-only scope ({', '.join(batch.remote_account.scopes)}). "
+                "Click Reconnect on this account in the Web UI to grant Drive delete permissions, "
+                "or set DELETE_FROM_DRIVE=false."
+            )
         service = self._get_service(batch.remote_account, db=db)
         for rf in batch.remote_files:
             logger.info("Deleting processed archive from Drive: %s (id=%s)", rf.name, rf.file_id)
             try:
                 service.files().delete(fileId=rf.file_id).execute()
             except HttpError as exc:
+                status_code = getattr(getattr(exc, "resp", None), "status", None)
+                if status_code == 403 and "insufficient" in str(exc).lower():
+                    raise DriveFetchError(
+                        f"Insufficient Google Drive permissions to delete {rf.name} for account "
+                        f"{batch.remote_account.name!r} — click Reconnect in the Web UI to grant "
+                        "Drive delete permissions, or set DELETE_FROM_DRIVE=false."
+                    ) from exc
                 raise DriveFetchError(
                     f"Failed deleting Drive file {rf.name} (id={rf.file_id}): {exc}"
                 ) from exc

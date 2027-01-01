@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
-from typing import Mapping, Optional
+from typing import Iterable, Mapping, Optional
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -19,6 +19,22 @@ class SyncCancelledError(RuntimeError):
 
 
 VALID_EDIT_POLICIES: frozenset[str] = frozenset({"prefer_skip", "prefer_quarantine", "keep_both"})
+
+DRIVE_SCOPE_READONLY = "https://www.googleapis.com/auth/drive.readonly"
+DRIVE_SCOPE_FULL = "https://www.googleapis.com/auth/drive"
+
+
+def default_google_drive_scope(*, delete_from_drive: bool) -> str:
+    """Return the least-privilege default Google Drive OAuth scope for the configured delete policy."""
+    return DRIVE_SCOPE_FULL if delete_from_drive else DRIVE_SCOPE_READONLY
+
+
+def scope_allows_drive_delete(scopes: Optional[Iterable[str]]) -> bool:
+    """Return True if the granted OAuth scopes allow deleting files from Google Drive."""
+    if not scopes:
+        return False
+    normalized = {s.strip().rstrip("/") for s in scopes if isinstance(s, str) and s.strip()}
+    return DRIVE_SCOPE_FULL in normalized
 
 
 def _parse_edit_policy(value: Optional[str], default: str = "prefer_skip") -> str:
@@ -105,7 +121,7 @@ class AppConfig:
     google_client_secret: str = ""
     token_encryption_key: str = ""
     base_url: str = "http://localhost:8080"
-    google_drive_scope: str = "https://www.googleapis.com/auth/drive"
+    google_drive_scope: str = DRIVE_SCOPE_READONLY
 
     # Built-in Web UI bind settings & optional Google OIDC authentication
     web_host: str = "0.0.0.0"
@@ -428,9 +444,10 @@ class AppConfig:
                         "GOOGLE_DRIVE_SCOPE",
                         "Google Drive OAuth Scope",
                         self.google_drive_scope,
-                        defaults.google_drive_scope,
-                        self.google_drive_scope != defaults.google_drive_scope,
-                        "OAuth scope requested when connecting Google accounts",
+                        default_google_drive_scope(delete_from_drive=self.delete_from_drive),
+                        self.google_drive_scope
+                        != default_google_drive_scope(delete_from_drive=self.delete_from_drive),
+                        "OAuth scope requested when connecting Google accounts (auto-selects drive.readonly when DELETE_FROM_DRIVE=false, or drive when DELETE_FROM_DRIVE=true)",
                     ),
                     _val_item(
                         "GOOGLE_CLIENT_ID",
@@ -618,10 +635,18 @@ def load_app_config(env: Optional[Mapping[str, str]] = None) -> AppConfig:
         raise ConfigError("DISK_SPACE_MULTIPLIER must be >= 1.0")
 
     base_url = source.get("BASE_URL", "http://localhost:8080").strip().rstrip("/") or "http://localhost:8080"
-    drive_scope = (
-        source.get("GOOGLE_DRIVE_SCOPE", "https://www.googleapis.com/auth/drive").strip()
-        or "https://www.googleapis.com/auth/drive"
-    )
+    delete_from_drive = _parse_bool(source.get("DELETE_FROM_DRIVE"), False)
+    raw_drive_scope = source.get("GOOGLE_DRIVE_SCOPE", "").strip()
+    if raw_drive_scope:
+        if delete_from_drive and raw_drive_scope.rstrip("/") == DRIVE_SCOPE_READONLY:
+            raise ConfigError(
+                "DELETE_FROM_DRIVE=true is incompatible with "
+                f"GOOGLE_DRIVE_SCOPE={DRIVE_SCOPE_READONLY}. "
+                "Unset GOOGLE_DRIVE_SCOPE (to auto-select full drive scope) or set DELETE_FROM_DRIVE=false."
+            )
+        drive_scope = raw_drive_scope
+    else:
+        drive_scope = default_google_drive_scope(delete_from_drive=delete_from_drive)
     google_client_id = source.get("GOOGLE_CLIENT_ID", "").strip()
     google_client_secret = source.get("GOOGLE_CLIENT_SECRET", "").strip()
     from .token_crypto import validate_token_encryption_key
@@ -660,7 +685,7 @@ def load_app_config(env: Optional[Mapping[str, str]] = None) -> AppConfig:
         ),
         run_on_startup=_parse_bool(source.get("RUN_ON_STARTUP"), False),
         dry_run=_parse_bool(source.get("DRY_RUN"), False),
-        delete_from_drive=_parse_bool(source.get("DELETE_FROM_DRIVE"), False),
+        delete_from_drive=delete_from_drive,
         keep_staging_zips=_parse_bool(source.get("KEEP_STAGING_ZIPS"), False),
         skip_trashed=_parse_bool(source.get("SKIP_TRASHED"), True),
         purge_trashed_from_library=_parse_bool(source.get("PURGE_TRASHED_FROM_LIBRARY"), False),

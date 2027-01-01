@@ -11,7 +11,7 @@ import sqlite3
 from typing import Any, Callable, Optional
 from zoneinfo import ZoneInfo
 
-from .config import validate_account_name
+from .config import scope_allows_drive_delete, validate_account_name
 from .extractor import LIVE_PHOTO_STILL_EXTS, LIVE_PHOTO_VIDEO_EXTS, VIDEO_EXTENSIONS
 from .token_crypto import (
     ENCRYPTED_TOKEN_PREFIX,
@@ -212,6 +212,7 @@ class AccountRecord:
         stale_threshold_days: int = 40,
         now_utc: Optional[datetime] = None,
         completed_batches_count: int = 0,
+        delete_from_drive: bool = False,
     ) -> dict[str, Any]:
         """Serialize account metadata for the Web UI without leaking OAuth tokens."""
         freshness = evaluate_account_freshness(
@@ -230,6 +231,11 @@ class AccountRecord:
         else:
             effective_status = self.status
             effective_error = self.last_error
+        needs_scope_upgrade = bool(
+            delete_from_drive
+            and self.scopes
+            and not scope_allows_drive_delete(self.scopes)
+        )
         return {
             "id": self.id,
             "name": self.name,
@@ -244,6 +250,7 @@ class AccountRecord:
             "stale_export": freshness.stale_export,
             "completed_batches_count": int(completed_batches_count),
             "scopes": self.scopes or [],
+            "needs_scope_upgrade": needs_scope_upgrade,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }

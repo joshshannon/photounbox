@@ -20,7 +20,8 @@ services:
       GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-}"
       GOOGLE_CLIENT_SECRET: "${GOOGLE_CLIENT_SECRET:-}"
       BASE_URL: "${BASE_URL:-https://photounbox.example.com}"
-      GOOGLE_DRIVE_SCOPE: "${GOOGLE_DRIVE_SCOPE:-https://www.googleapis.com/auth/drive}"
+      # Optional override: auto-defaults to drive.readonly when DELETE_FROM_DRIVE=false, or drive when true
+      GOOGLE_DRIVE_SCOPE: "${GOOGLE_DRIVE_SCOPE:-}"
 
       # Optional built-in Google OIDC Web UI login (comma-separated allowed emails; empty disables login)
       # AUTH_ALLOWED_EMAILS: "${AUTH_ALLOWED_EMAILS:-}"

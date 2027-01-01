@@ -2047,3 +2047,66 @@ def test_web_ui_reset_account_batches_clears_completed_flag_without_starting_syn
 
     # Unknown account returns 404
     assert client.delete("/api/accounts/999999/batches").status_code == 404
+
+
+def test_accounts_api_flags_readonly_scope_when_delete_from_drive_enabled(
+    app_config: AppConfig,
+) -> None:
+    """Accounts authorized with drive.readonly are flagged needs_scope_upgrade under DELETE_FROM_DRIVE=true,
+    and reconnecting under full scope clears the flag."""
+    from photounbox.config import DRIVE_SCOPE_FULL, DRIVE_SCOPE_READONLY
+
+    with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as db:
+        ro_acc = db.upsert_account(
+            name="alice",
+            email="alice@example.com",
+            drive_folder="Takeout",
+            refresh_token="ref-alice",
+            scopes=[DRIVE_SCOPE_READONLY],
+        )
+        rw_acc = db.upsert_account(
+            name="bob",
+            email="bob@example.com",
+            drive_folder="Takeout",
+            refresh_token="ref-bob",
+            scopes=[DRIVE_SCOPE_FULL],
+        )
+    assert ro_acc.id is not None and rw_acc.id is not None
+
+    # With DELETE_FROM_DRIVE=false, neither account needs a scope upgrade
+    app_config.delete_from_drive = False
+    app_config.google_drive_scope = DRIVE_SCOPE_READONLY
+    coordinator = SyncCoordinator(app_config)
+    app_ro = create_web_app(app_config, coordinator, oauth_manager=_StubOAuthManager(app_config))
+    client_ro = TestClient(app_ro)
+    accs_ro = {a["name"]: a for a in client_ro.get("/api/accounts").json()["accounts"]}
+    assert accs_ro["alice"]["needs_scope_upgrade"] is False
+    assert accs_ro["bob"]["needs_scope_upgrade"] is False
+
+    # After enabling DELETE_FROM_DRIVE=true, alice is flagged while bob is not
+    app_config.delete_from_drive = True
+    app_config.google_drive_scope = DRIVE_SCOPE_FULL
+    oauth_rw = _StubOAuthManager(app_config)
+    app_rw = create_web_app(app_config, coordinator, oauth_manager=oauth_rw)
+    client_rw = TestClient(app_rw)
+    accs_rw = {a["name"]: a for a in client_rw.get("/api/accounts").json()["accounts"]}
+    assert accs_rw["alice"]["needs_scope_upgrade"] is True
+    assert accs_rw["bob"]["needs_scope_upgrade"] is False
+
+    # Reconnecting alice upgrades her stored scope to full drive and clears needs_scope_upgrade
+    start_resp = client_rw.post(
+        "/api/accounts/oauth/start",
+        json={"name": "alice", "drive_folder": "Takeout", "reconnect_account_id": ro_acc.id},
+    )
+    assert start_resp.status_code == 200
+    parsed = urlparse(start_resp.json()["auth_url"])
+    qs = parse_qs(parsed.query)
+    assert qs["scope"] == [DRIVE_SCOPE_FULL]
+    cb_resp = client_rw.get(
+        f"/oauth/callback?code=valid-auth-code&state={qs['state'][0]}",
+        follow_redirects=False,
+    )
+    assert cb_resp.status_code == 302
+    accs_after = {a["name"]: a for a in client_rw.get("/api/accounts").json()["accounts"]}
+    assert accs_after["alice"]["scopes"] == [DRIVE_SCOPE_FULL]
+    assert accs_after["alice"]["needs_scope_upgrade"] is False
