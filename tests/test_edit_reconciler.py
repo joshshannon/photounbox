@@ -378,3 +378,61 @@ def test_reconcile_existing_edits_prefer_quarantine_and_keep_both(app_config: Ap
         total, pairs = db.list_quarantined_pairs_paginated(match_reason="google_edit")
         assert total == 3
         assert all(loser.match_reason == "google_edit" for loser, _ in pairs)
+
+
+def test_evict_thumb_cache_clears_sharded_and_legacy_files(tmp_path: Path) -> None:
+    """Shared thumb_cache helper evicts both sharded and legacy flat thumbnails cleanly."""
+    from photounbox.thumb_cache import evict_thumb_cache, thumb_cache_root, thumb_shard_dir
+
+    data_dir = tmp_path / "data"
+    # Safe no-op when cache dir doesn't exist yet
+    assert evict_thumb_cache(data_dir, [1, None, 257]) == 0
+
+    # IDs 1 and 257 share shard 01; ID 2 lives in shard 02 and should be untouched
+    shard_01 = thumb_shard_dir(data_dir, 1)
+    shard_02 = thumb_shard_dir(data_dir, 2)
+    shard_01.mkdir(parents=True, exist_ok=True)
+    shard_02.mkdir(parents=True, exist_ok=True)
+    root = thumb_cache_root(data_dir)
+
+    t1_sharded = shard_01 / "1_480_100.jpg"
+    t1_legacy = root / "1_480_100.jpg"
+    t257_sharded = shard_01 / "257_960_200.jpg"
+    t2_sharded = shard_02 / "2_480_300.jpg"
+    for p in (t1_sharded, t1_legacy, t257_sharded, t2_sharded):
+        p.write_bytes(b"jpg")
+
+    removed = evict_thumb_cache(data_dir, [1, None, 1, 257])
+    assert removed == 3
+    assert not t1_sharded.exists()
+    assert not t1_legacy.exists()
+    assert not t257_sharded.exists()
+    assert t2_sharded.exists()
+
+
+def test_reconcile_existing_edits_evicts_sharded_thumbnails(app_config: AppConfig) -> None:
+    """Reconciling edits must evict sharded thumbnails for superseded/moved records."""
+    from photounbox.thumb_cache import thumb_shard_dir
+
+    _seed_reconcile_library(app_config)
+    with DedupeDB(app_config.db_path) as db:
+        c2_orig = db.get_by_raw_sha256("c2_orig")
+        c4_alice = db.get_by_raw_sha256("c4_alice")
+    assert c2_orig is not None and c2_orig.id is not None
+    assert c4_alice is not None and c4_alice.id is not None
+
+    orig_shard = thumb_shard_dir(app_config.data_dir, c2_orig.id)
+    orig_shard.mkdir(parents=True, exist_ok=True)
+    orig_thumb = orig_shard / f"{c2_orig.id}_480_1.jpg"
+    orig_thumb.write_bytes(b"superseded-thumb")
+
+    keep_shard = thumb_shard_dir(app_config.data_dir, c4_alice.id)
+    keep_shard.mkdir(parents=True, exist_ok=True)
+    keep_thumb = keep_shard / f"{c4_alice.id}_480_1.jpg"
+    keep_thumb.write_bytes(b"untouched-thumb")
+
+    app_config.edit_policy = "prefer_skip"
+    res = reconcile_existing_edits(app_config, dry_run=False)
+    assert res.errors == 0
+    assert not orig_thumb.exists()
+    assert keep_thumb.exists()

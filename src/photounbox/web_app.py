@@ -50,6 +50,7 @@ from .organizer import (
     resolve_quarantine_path,
 )
 from .phash_matcher import ensure_heif_registered
+from .thumb_cache import evict_thumb_cache, thumb_cache_root, thumb_shard_dir
 
 logger = logging.getLogger(__name__)
 
@@ -1235,7 +1236,7 @@ def create_web_app(
     # /dupes_review/ Visual Side-by-Side Viewer & Purge
     # ------------------------------------------------------------------
 
-    thumb_cache_dir = config.data_dir / ".thumb_cache"
+    thumb_cache_dir = thumb_cache_root(config.data_dir)
     media_path_cache: OrderedDict[int, Path] = OrderedDict()
     media_path_cache_lock = threading.Lock()
     MAX_PATH_CACHE_ENTRIES = 4096
@@ -1276,7 +1277,7 @@ def create_web_app(
         return path
 
     def _thumb_shard_dir(record_id: int) -> Path:
-        return thumb_cache_dir / f"{record_id % 256:02x}"
+        return thumb_shard_dir(config.data_dir, record_id)
 
     def _evict_thumb_cache(record_ids: Iterable[int]) -> None:
         ids = list(record_ids)
@@ -1284,21 +1285,7 @@ def create_web_app(
         with media_metadata_cache_lock:
             for rec_id in ids:
                 media_metadata_cache.pop(rec_id, None)
-        if not thumb_cache_dir.is_dir():
-            return
-        for rec_id in ids:
-            shard_dir = _thumb_shard_dir(rec_id)
-            if shard_dir.is_dir():
-                for cached in shard_dir.glob(f"{rec_id}_*.jpg"):
-                    try:
-                        cached.unlink(missing_ok=True)
-                    except OSError:
-                        pass
-            for cached in thumb_cache_dir.glob(f"{rec_id}_*.jpg"):
-                try:
-                    cached.unlink(missing_ok=True)
-                except OSError:
-                    pass
+        evict_thumb_cache(config.data_dir, ids)
 
     @app.get("/api/dupes")
     def list_dupes(

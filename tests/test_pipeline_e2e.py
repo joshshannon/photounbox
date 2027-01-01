@@ -417,6 +417,32 @@ def test_purge_trashed_from_library_removes_same_account_and_protects_other_acco
     assert dry_summary.accounts["account_a"].trashed_removed == 1
     assert len(list(app_config.photos_dir.rglob("*.jpg"))) == 2
 
+    # Seed sharded and legacy cached thumbnails for both records before live trashed purge
+    from photounbox.thumb_cache import thumb_cache_root, thumb_shard_dir
+
+    with DedupeDB(app_config.db_path) as db:
+        all_rows = [
+            db.get_by_id(i) for i in range(1, 10)
+        ]
+        records_by_name = {
+            r.original_filename: r for r in all_rows if r is not None
+        }
+    own_rec = next(r for name, r in records_by_name.items() if "IMG_SHARED" not in name)
+    shared_rec = next(r for name, r in records_by_name.items() if "IMG_SHARED" in name)
+    assert own_rec.id is not None and shared_rec.id is not None
+
+    own_shard = thumb_shard_dir(app_config.data_dir, own_rec.id)
+    own_shard.mkdir(parents=True, exist_ok=True)
+    own_sharded_thumb = own_shard / f"{own_rec.id}_480_1.jpg"
+    own_sharded_thumb.write_bytes(b"thumb-own-sharded")
+    own_legacy_thumb = thumb_cache_root(app_config.data_dir) / f"{own_rec.id}_480_1.jpg"
+    own_legacy_thumb.write_bytes(b"thumb-own-legacy")
+
+    shared_shard = thumb_shard_dir(app_config.data_dir, shared_rec.id)
+    shared_shard.mkdir(parents=True, exist_ok=True)
+    shared_sharded_thumb = shared_shard / f"{shared_rec.id}_480_1.jpg"
+    shared_sharded_thumb.write_bytes(b"thumb-shared-sharded")
+
     # Live run removes account_a's own photo, keeps account_b's shared photo intact!
     app_config.dry_run = False
     live_summary = SyncPipeline(app_config).run(local_only=True)
@@ -425,6 +451,9 @@ def test_purge_trashed_from_library_removes_same_account_and_protects_other_acco
     remaining = list(app_config.photos_dir.rglob("*.jpg"))
     assert len(remaining) == 1
     assert "IMG_SHARED" in remaining[0].name
+    assert not own_sharded_thumb.exists()
+    assert not own_legacy_thumb.exists()
+    assert shared_sharded_thumb.exists()
 
 
 def test_exiftool_write_warning_does_not_fail_batch_or_block_cleanup(

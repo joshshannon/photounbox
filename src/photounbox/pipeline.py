@@ -59,6 +59,7 @@ from .takeout_matcher import (
     parse_edit_lineage,
     parse_takeout_json,
 )
+from .thumb_cache import evict_thumb_cache
 
 logger = logging.getLogger(__name__)
 
@@ -1521,13 +1522,7 @@ class SyncPipeline:
                     reserved_photo_paths.discard(existing_file)
 
                 if existing_rec.id is not None:
-                    thumb_cache_dir = self.config.data_dir / ".thumb_cache"
-                    if thumb_cache_dir.is_dir():
-                        for cached in thumb_cache_dir.glob(f"{existing_rec.id}_*.jpg"):
-                            try:
-                                cached.unlink(missing_ok=True)
-                            except OSError:
-                                pass
+                    evict_thumb_cache(self.config.data_dir, [existing_rec.id])
 
                 if db is not None:
                     new_rec = MediaRecord(
@@ -1905,13 +1900,7 @@ class SyncPipeline:
             if existing.status == "active":
                 cleanup_empty_dirs(existing_path.parent, self.config.photos_dir)
 
-        thumb_cache_dir = self.config.data_dir / ".thumb_cache"
-        if thumb_cache_dir.is_dir():
-            for cached in thumb_cache_dir.glob(f"{existing.id}_*.jpg"):
-                try:
-                    cached.unlink(missing_ok=True)
-                except OSError:
-                    pass
+        evict_thumb_cache(self.config.data_dir, [existing.id])
 
         db.mark_purged_any(existing.id)
         batch_summary.trashed_removed += 1

@@ -22,6 +22,7 @@ from .organizer import (
 from .phash_matcher import hamming_distance
 from .pipeline import compute_sha256
 from .takeout_matcher import parse_edit_lineage
+from .thumb_cache import evict_thumb_cache
 
 logger = logging.getLogger(__name__)
 
@@ -101,19 +102,6 @@ def _record_local_datetime(rec: MediaRecord, tz: ZoneInfo) -> Optional[datetime]
     if rec.capture_epoch is not None:
         return datetime.fromtimestamp(rec.capture_epoch, tz=timezone.utc).astimezone(tz)
     return None
-
-
-def _evict_thumb_cache(data_dir: Path, record_id: Optional[int]) -> None:
-    if record_id is None:
-        return
-    thumb_cache_dir = data_dir / ".thumb_cache"
-    if not thumb_cache_dir.is_dir():
-        return
-    for cached in thumb_cache_dir.glob(f"{record_id}_*.jpg"):
-        try:
-            cached.unlink(missing_ok=True)
-        except OSError:
-            pass
 
 
 def _safe_hamming(rec_a: MediaRecord, rec_b: MediaRecord) -> Optional[int]:
@@ -392,7 +380,7 @@ def _reconcile_existing_edits_with_tool(
 
                     if not dry_run:
                         atomic_move_file(winner_file, new_winner_dest)
-                        _evict_thumb_cache(config.data_dir, winner.id)
+                        evict_thumb_cache(config.data_dir, [winner.id])
 
                     if active_orig is not None and active_orig.id is not None:
                         handled_loser_ids.add(active_orig.id)
@@ -410,7 +398,7 @@ def _reconcile_existing_edits_with_tool(
                                     old_parent = orig_path.parent
                                     orig_path.unlink()
                                     cleanup_empty_dirs(old_parent, config.photos_dir)
-                                _evict_thumb_cache(config.data_dir, active_orig.id)
+                                evict_thumb_cache(config.data_dir, [active_orig.id])
                                 db.promote_quarantined_and_supersede_winner(
                                     loser_id=winner.id,
                                     loser_new_dest=str(new_winner_dest),
@@ -443,7 +431,7 @@ def _reconcile_existing_edits_with_tool(
                                     old_parent = orig_path.parent
                                     atomic_move_file(orig_path, orig_q_path)
                                     cleanup_empty_dirs(old_parent, config.photos_dir)
-                                _evict_thumb_cache(config.data_dir, active_orig.id)
+                                evict_thumb_cache(config.data_dir, [active_orig.id])
                                 db.swap_quarantined_and_winner(
                                     loser_id=winner.id,
                                     loser_new_dest=str(new_winner_dest),
@@ -497,7 +485,7 @@ def _reconcile_existing_edits_with_tool(
                                     old_parent = loser_path.parent
                                     loser_path.unlink()
                                     cleanup_empty_dirs(old_parent, config.photos_dir)
-                                _evict_thumb_cache(config.data_dir, loser.id)
+                                evict_thumb_cache(config.data_dir, [loser.id])
                                 db.mark_superseded(
                                     loser.id,
                                     duplicate_of_id=winner.id,
@@ -530,7 +518,7 @@ def _reconcile_existing_edits_with_tool(
                                     old_parent = loser_path.parent
                                     atomic_move_file(loser_path, q_path)
                                     cleanup_empty_dirs(old_parent, config.photos_dir)
-                                _evict_thumb_cache(config.data_dir, loser.id)
+                                evict_thumb_cache(config.data_dir, [loser.id])
                                 db.mark_quarantined(
                                     loser.id,
                                     str(q_path),
@@ -557,7 +545,7 @@ def _reconcile_existing_edits_with_tool(
                                     and _is_within(loser_path, config.dupes_review_dir)
                                 ):
                                     loser_path.unlink()
-                                _evict_thumb_cache(config.data_dir, loser.id)
+                                evict_thumb_cache(config.data_dir, [loser.id])
                                 db.mark_superseded(
                                     loser.id,
                                     duplicate_of_id=winner.id,

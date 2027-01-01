@@ -14,6 +14,7 @@ from .extractor import is_phash_eligible_image
 from .organizer import atomic_move_file, cleanup_empty_dirs, resolve_quarantine_path
 from .phash_matcher import compute_image_metrics
 from .pipeline import compute_sha256
+from .thumb_cache import evict_thumb_cache
 
 logger = logging.getLogger(__name__)
 
@@ -58,26 +59,6 @@ def _is_within(path: Path, root: Path) -> bool:
         return True
     except ValueError:
         return False
-
-
-def _evict_thumb_cache(data_dir: Path, record_id: Optional[int]) -> None:
-    if record_id is None:
-        return
-    thumb_cache_dir = data_dir / ".thumb_cache"
-    if not thumb_cache_dir.is_dir():
-        return
-    shard_dir = thumb_cache_dir / f"{record_id % 256:02x}"
-    if shard_dir.is_dir():
-        for cached in shard_dir.glob(f"{record_id}_*.jpg"):
-            try:
-                cached.unlink(missing_ok=True)
-            except OSError:
-                pass
-    for cached in thumb_cache_dir.glob(f"{record_id}_*.jpg"):
-        try:
-            cached.unlink(missing_ok=True)
-        except OSError:
-            pass
 
 
 def _distance_bucket(dist: int) -> str:
@@ -407,7 +388,7 @@ def scan_library_for_dupes(
                                         has_gps=winner.has_gps,
                                         has_description=winner.has_description,
                                     )
-                                    _evict_thumb_cache(config.data_dir, winner.id)
+                                    evict_thumb_cache(config.data_dir, [winner.id])
                             except ExifToolError as exc:
                                 logger.warning(
                                     "Metadata rescue warning during dupe scan (%s -> %s): %s",
@@ -433,7 +414,7 @@ def scan_library_for_dupes(
                             hamming_distance=dist,
                             match_reason="phash",
                         )
-                        _evict_thumb_cache(config.data_dir, loser.id)
+                        evict_thumb_cache(config.data_dir, [loser.id])
                         summary.photos_quarantined += 1
                     except Exception as exc:
                         logger.exception(
