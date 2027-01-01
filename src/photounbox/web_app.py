@@ -666,9 +666,70 @@ def create_web_app(
     coordinator.reconcile_stale_runs()
     prune_old_run_logs(config.run_logs_dir, config.run_log_retention_days)
 
+    def _probe_sqlite() -> str:
+        if not config.db_path.is_file():
+            return "missing"
+        conn: Optional[sqlite3.Connection] = None
+        try:
+            conn = sqlite3.connect(f"file:{config.db_path}?mode=ro", uri=True, timeout=2.0)
+            conn.execute("SELECT 1 FROM accounts LIMIT 1;").fetchone()
+            return "ok"
+        except sqlite3.Error as exc:
+            logger.warning("Health probe SQLite check failed: %s", exc)
+            return "error"
+        finally:
+            if conn is not None:
+                conn.close()
+
+    def _probe_dir_writable(path: Path) -> str:
+        if path.exists():
+            if not path.is_dir():
+                logger.warning("Health probe volume path is not a directory: %s", path)
+                return "not_a_directory"
+            probe_dir = path
+        else:
+            probe_dir = path
+            while not probe_dir.exists() and probe_dir.parent != probe_dir:
+                probe_dir = probe_dir.parent
+            if not probe_dir.is_dir():
+                logger.warning("Health probe ancestor is not a directory for %s", path)
+                return "not_a_directory"
+        try:
+            fd, tmp_name = tempfile.mkstemp(prefix=".photounbox-health-", dir=str(probe_dir))
+            os.close(fd)
+            Path(tmp_name).unlink(missing_ok=True)
+            return "ok"
+        except OSError as exc:
+            logger.warning("Health probe write check failed for %s: %s", path, exc)
+            return "unwritable"
+
+    def _build_health_response() -> JSONResponse:
+        db_status = _probe_sqlite()
+        volume_checks = {
+            "data": _probe_dir_writable(config.data_dir),
+            "staging": _probe_dir_writable(config.staging_dir),
+            "photos": _probe_dir_writable(config.photos_dir),
+            "dupes_review": _probe_dir_writable(config.dupes_review_dir),
+            "backups": _probe_dir_writable(config.backup_dir),
+        }
+        all_ok = db_status == "ok" and all(v == "ok" for v in volume_checks.values())
+        payload = {
+            "ok": all_ok,
+            "version": __version__,
+            "checks": {
+                "database": db_status,
+                "volumes": volume_checks,
+            },
+        }
+        return JSONResponse(content=payload, status_code=200 if all_ok else 503)
+
     @app.get("/healthz")
-    def healthz() -> dict[str, Any]:
-        return {"ok": True, "version": __version__}
+    def healthz() -> JSONResponse:
+        return _build_health_response()
+
+    @app.get("/readyz")
+    def readyz() -> JSONResponse:
+        return _build_health_response()
 
     # ------------------------------------------------------------------
     # Optional Google OIDC Web UI Authentication

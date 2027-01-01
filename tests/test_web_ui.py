@@ -2579,3 +2579,63 @@ def test_session_revocation_logout_all_and_structured_audit_logging(
         and "session_epoch=1" in line
         for line in audit_lines
     )
+
+
+def test_healthz_and_readyz_verify_sqlite_and_volume_writability(
+    app_config: AppConfig, monkeypatch
+) -> None:
+    """/healthz and /readyz verify SQLite readability and volume writability, returning 503 when degraded."""
+    import errno
+    import tempfile
+
+    coordinator = SyncCoordinator(app_config)
+    app = create_web_app(app_config, coordinator)
+    client = TestClient(app)
+
+    # 1. Healthy state -> 200 OK with database + all 5 volumes ok
+    for endpoint in ("/healthz", "/readyz"):
+        resp = client.get(endpoint)
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["ok"] is True
+        assert body["checks"]["database"] == "ok"
+        assert body["checks"]["volumes"] == {
+            "data": "ok",
+            "staging": "ok",
+            "photos": "ok",
+            "dupes_review": "ok",
+            "backups": "ok",
+        }
+
+    # 2. Unwritable volume (simulated EROFS) -> 503 with safe status string (no raw host path leaked)
+    app_config.staging_dir.mkdir(parents=True, exist_ok=True)
+    real_mkstemp = tempfile.mkstemp
+
+    def _fail_staging_write(*args, **kwargs):
+        if kwargs.get("dir") == str(app_config.staging_dir):
+            raise OSError(errno.EROFS, "Read-only file system")
+        return real_mkstemp(*args, **kwargs)
+
+    monkeypatch.setattr(tempfile, "mkstemp", _fail_staging_write)
+    degraded_resp = client.get("/readyz")
+    assert degraded_resp.status_code == 503
+    degraded = degraded_resp.json()
+    assert degraded["ok"] is False
+    assert degraded["checks"]["database"] == "ok"
+    assert degraded["checks"]["volumes"]["staging"] == "unwritable"
+    assert str(app_config.staging_dir) not in degraded_resp.text
+    monkeypatch.undo()
+
+    # 3. Non-directory volume path -> 503 not_a_directory
+    app_config.backup_dir.write_text("not a dir", encoding="utf-8")
+    bad_dir_resp = client.get("/healthz")
+    assert bad_dir_resp.status_code == 503
+    assert bad_dir_resp.json()["checks"]["volumes"]["backups"] == "not_a_directory"
+    app_config.backup_dir.unlink()
+
+    # 4. Corrupt SQLite database -> 503 database=error
+    app_config.db_path.write_bytes(b"corrupted-not-sqlite")
+    bad_db_resp = client.get("/healthz")
+    assert bad_db_resp.status_code == 503
+    assert bad_db_resp.json()["ok"] is False
+    assert bad_db_resp.json()["checks"]["database"] == "error"

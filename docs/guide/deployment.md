@@ -122,6 +122,10 @@ Instead of passing secrets as plain environment variables, you can mount secret 
 
 Set either `<NAME>` or `<NAME>_FILE`, not both.
 
+### Health & Readiness Probes (`/healthz`, `/readyz`)
+
+PhotoUnbox exposes unauthenticated `GET /healthz` (used by the built-in Docker `HEALTHCHECK`) and `GET /readyz` (for Kubernetes `readinessProbe` / reverse-proxy health checks). Both endpoints verify SQLite readability (`/data/sync.db`) and write access across `/data`, `/staging`, `/photos`, `/dupes_review`, and `/backups`, returning `200 OK` when healthy or `503 Service Unavailable` with per-check status when the database or a mount is degraded.
+
 ::: tip Optional Built-In Google OIDC Login
 Want to lock down the Web UI and `/api/*` endpoints? Set `AUTH_ALLOWED_EMAILS=alice@example.com,bob@example.com` to enable native **Sign in with Google** using your existing OAuth credentials—no external forward-auth proxy required. See [Authentication & Security](/features/authentication).
 :::
