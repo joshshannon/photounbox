@@ -55,6 +55,10 @@ AUTH_SESSION_TTL_HOURS=168
 - Leave `AUTH_ALLOWED_EMAILS` empty to allow open access on a trusted private LAN or behind your own reverse-proxy authentication.
 - Interactive API docs (`/docs`, `/redoc`, `/openapi.json`) are automatically protected by the same OIDC session check whenever `AUTH_ALLOWED_EMAILS` is configured.
 
+::: info Why Google OIDC? (Generic OIDC Roadmap)
+Because fetching Takeout archives from Google Drive already requires a Google Cloud OAuth 2.0 client (`GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`), built-in login uses Google OIDC directly with zero additional identity-provider configuration. Generic OIDC discovery (for Authentik, Authelia, Pocket ID, or Keycloak) may be added in a future release; in the meantime, leave `AUTH_ALLOWED_EMAILS` empty if you prefer protecting PhotoUnbox with your own reverse-proxy authentication layer.
+:::
+
 ## CSRF Protection & Security Headers
 
 PhotoUnbox applies defense-in-depth HTTP hardening on all Web UI and API responses:
@@ -70,6 +74,6 @@ When using built-in OIDC login behind a reverse proxy (Traefik, Caddy, Nginx, Cl
 
 - Built on **Chainguard Wolfi** with a pip-free Python runtime (no `pip`, `setuptools`, `ffmpeg`, or extra package managers in the production image).
 - Runs as non-root `1000:1000` by default (overridable via Docker `user: "<uid>:<gid>"`) and supports `read_only: true`, `tmpfs: /tmp:noexec,nosuid`, `cap_drop: [ALL]`, and `security_opt: [no-new-privileges:true]`.
-- Supports `*_FILE` secret loading (`TOKEN_ENCRYPTION_KEY_FILE`, `GOOGLE_CLIENT_SECRET_FILE`, `AUTH_SESSION_SECRET_FILE`, `NTFY_TOKEN_FILE`) for Docker Secrets and Kubernetes mounted Secret volumes.
-- Sets `0600` permissions (best-effort on POSIX filesystems) on `/data/sync.db`, WAL/SHM sidecars, `.session_secret`, `.session_epochs.json`, and `/backups/*.db`.
+- Supports `*_FILE` secret loading (`TOKEN_ENCRYPTION_KEY_FILE`, `GOOGLE_CLIENT_SECRET_FILE`, `AUTH_SESSION_SECRET_FILE`, `NTFY_TOKEN_FILE`, `WEBHOOK_URL_FILE`, `WEBHOOK_TOKEN_FILE`) for Docker Secrets and Kubernetes mounted Secret volumes.
+- Sets `0600` permissions (best-effort on POSIX filesystems) on `/data/sync.db`, WAL/SHM sidecars, `.session_secret`, `.session_epochs.json`, `.alert_state.json`, and `/backups/*.db`.
 - Weekly automated base-image rebuilds refresh Wolfi security updates for `:latest`, pinned latest minor/patch tags, and `:edge`, with CI gating on fixable HIGH/CRITICAL Trivy CVEs and publishing SPDX SBOM + SLSA build provenance attestations (`gh attestation verify oci://ghcr.io/joshshannon/photounbox:latest --owner joshshannon`).
