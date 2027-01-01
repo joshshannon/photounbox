@@ -94,8 +94,8 @@ export default defineConfig({
     },
 
     footer: {
-      message: 'Released under the MIT License.',
-      copyright: 'PhotoUnbox — Viewer-agnostic Google Photos Takeout archival.',
+      message: 'PhotoUnbox · Released under the MIT License.',
+      copyright: 'Copyright © 2026 Joshua Shannon',
     },
 
     outline: {
