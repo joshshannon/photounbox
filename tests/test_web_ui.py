@@ -2112,3 +2112,118 @@ def test_accounts_api_flags_readonly_scope_when_delete_from_drive_enabled(
     accs_after = {a["name"]: a for a in client_rw.get("/api/accounts").json()["accounts"]}
     assert accs_after["alice"]["scopes"] == [DRIVE_SCOPE_FULL]
     assert accs_after["alice"]["needs_scope_upgrade"] is False
+
+
+def test_csrf_protection_post_only_logout_and_origin_enforcement(app_config: AppConfig) -> None:
+    """Verify GET /auth/logout is rejected without clearing cookies and cross-origin mutations return 403."""
+    app_config.base_url = "https://photounbox.example.com"
+    coordinator = SyncCoordinator(app_config)
+    app = create_web_app(app_config, coordinator, oauth_manager=_StubOAuthManager(app_config))
+    client = TestClient(app, base_url="https://photounbox.example.com")
+
+    # GET /auth/logout is disabled to prevent image/link logout CSRF
+    get_logout = client.get("/auth/logout", follow_redirects=False)
+    assert get_logout.status_code in (404, 405)
+    assert "set-cookie" not in {k.lower() for k in get_logout.headers}
+
+    # Cross-site and sibling-subdomain (same-site) Fetch Metadata requests are blocked
+    for bad_headers in (
+        {"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example.org"},
+        {"Sec-Fetch-Site": "same-site", "Origin": "https://other-app.example.com"},
+        {"Origin": "null"},
+        {"Sec-Fetch-Site": "same-origin", "Origin": "null"},
+        {"Origin": "https://evil.example.org"},
+        {"Referer": "https://evil.example.org/phish.html"},
+    ):
+        resp_logout = client.post("/auth/logout", headers=bad_headers)
+        assert resp_logout.status_code == 403, f"Expected 403 for {bad_headers}"
+        assert resp_logout.headers["x-content-type-options"] == "nosniff"
+        assert resp_logout.headers["x-frame-options"] == "DENY"
+
+        resp_api = client.post(
+            "/api/accounts/oauth/start",
+            json={"name": "alice", "drive_folder": "Takeout"},
+            headers=bad_headers,
+        )
+        assert resp_api.status_code == 403, f"Expected 403 for {bad_headers}"
+
+    # Legitimate same-origin browser requests (modern, dev-proxy, and legacy Origin/Referer) succeed
+    for good_headers in (
+        {"Sec-Fetch-Site": "same-origin", "Origin": "https://photounbox.example.com"},
+        {"Sec-Fetch-Site": "same-origin", "Origin": "http://frontend:5173"},
+        {"Origin": "https://photounbox.example.com"},
+        {"Referer": "https://photounbox.example.com/accounts"},
+        {},
+    ):
+        resp = client.post("/auth/logout", headers=good_headers)
+        assert resp.status_code == 200, f"Expected 200 for {good_headers}"
+        assert resp.json() == {"signed_out": True}
+
+
+def test_security_response_headers_across_spa_media_docs_and_hsts(app_config: AppConfig) -> None:
+    """Verify baseline security headers, conditional HSTS, and route-specific CSP policies."""
+    from conftest import save_image
+
+    img_path = app_config.photos_dir / "2024" / "06" / "2024-06-01_12-00-00_IMG_SEC.jpg"
+    save_image(img_path, width=320, height=240, seed=42)
+    with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as db:
+        rec_id = db.insert_media(
+            MediaRecord(
+                raw_sha256="sec_hdr_hash",
+                final_sha256="sec_hdr_final",
+                phash=None,
+                width=320,
+                height=240,
+                file_size=img_path.stat().st_size,
+                is_edited=False,
+                has_gps=False,
+                has_description=False,
+                original_filename="IMG_SEC.jpg",
+                dest_path=str(img_path),
+                capture_date="2024-06-01T12:00:00+00:00",
+                capture_epoch=1717243200,
+                source_account="alice",
+                export_batch_id="b1",
+                processed_at="2026-01-01T00:00:00+00:00",
+                status="active",
+            )
+        )
+
+    # 1. HTTPS BASE_URL -> HSTS enabled + strict headers on SPA, media, and docs
+    app_config.base_url = "https://photounbox.example.com"
+    coordinator = SyncCoordinator(app_config)
+    app_https = create_web_app(app_config, coordinator, oauth_manager=_StubOAuthManager(app_config))
+    client_https = TestClient(app_https, base_url="https://photounbox.example.com")
+
+    spa_resp = client_https.get("/")
+    assert spa_resp.status_code == 200
+    assert spa_resp.headers["x-content-type-options"] == "nosniff"
+    assert spa_resp.headers["x-frame-options"] == "DENY"
+    assert spa_resp.headers["referrer-policy"] == "same-origin"
+    assert "camera=()" in spa_resp.headers["permissions-policy"]
+    assert spa_resp.headers["strict-transport-security"] == "max-age=31536000"
+    assert "frame-ancestors 'none'" in spa_resp.headers["content-security-policy"]
+    assert "https://*.googleusercontent.com" in spa_resp.headers["content-security-policy"]
+
+    # Media endpoints get strict default-src 'none' CSP + nosniff
+    for media_url in (f"/api/media/file/{rec_id}", f"/api/media/thumb/{rec_id}"):
+        m_resp = client_https.get(media_url)
+        assert m_resp.status_code == 200
+        assert m_resp.headers["x-content-type-options"] == "nosniff"
+        assert "default-src 'none'" in m_resp.headers["content-security-policy"]
+        assert "frame-ancestors 'none'" in m_resp.headers["content-security-policy"]
+
+    # /docs keeps Swagger CDN assets allowed while preventing framing
+    docs_resp = client_https.get("/docs")
+    assert docs_resp.status_code == 200
+    assert "https://cdn.jsdelivr.net" in docs_resp.headers["content-security-policy"]
+    assert "frame-ancestors 'none'" in docs_resp.headers["content-security-policy"]
+
+    # 2. HTTP BASE_URL -> HSTS must NOT be emitted
+    app_config.base_url = "http://localhost:8080"
+    app_http = create_web_app(app_config, coordinator, oauth_manager=_StubOAuthManager(app_config))
+    client_http = TestClient(app_http, base_url="http://localhost:8080")
+    http_resp = client_http.get("/")
+    assert http_resp.status_code == 200
+    assert "strict-transport-security" not in http_resp.headers
+    assert http_resp.headers["x-content-type-options"] == "nosniff"

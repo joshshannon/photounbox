@@ -15,7 +15,7 @@ import shutil
 import tempfile
 import threading
 from typing import Any, Iterable, Optional
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
 
 from fastapi import Body, FastAPI, HTTPException, Query, Request
@@ -235,6 +235,110 @@ def _is_within(path: Path, root: Path) -> bool:
         return False
 
 
+_CSRF_PROTECTED_METHODS: frozenset[str] = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+_PERMISSIONS_POLICY = "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+
+_SPA_CSP = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob: https://*.googleusercontent.com; "
+    "media-src 'self' blob:; "
+    "font-src 'self' data:; "
+    "connect-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'; "
+    "frame-ancestors 'none'"
+)
+
+_LEGACY_SPA_CSP = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob: https://*.googleusercontent.com; "
+    "media-src 'self' blob:; "
+    "font-src 'self' data:; "
+    "connect-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'; "
+    "frame-ancestors 'none'"
+)
+
+_MEDIA_CSP = (
+    "default-src 'none'; "
+    "img-src 'self'; "
+    "media-src 'self'; "
+    "style-src 'unsafe-inline'; "
+    "frame-ancestors 'none'"
+)
+
+_API_DOCS_CSP = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; "
+    "img-src 'self' data: https://fastapi.tiangolo.com https://cdn.jsdelivr.net; "
+    "font-src 'self' data: https://fonts.gstatic.com; "
+    "worker-src 'self' blob:; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'none'"
+)
+
+
+def _normalize_origin(raw: Optional[str]) -> Optional[str]:
+    """Extract normalized 'scheme://host[:port]' origin from a URL or Origin header."""
+    if not raw:
+        return None
+    cleaned = raw.strip()
+    if not cleaned or cleaned.lower() == "null":
+        return None
+    try:
+        parsed = urlsplit(cleaned)
+    except ValueError:
+        return None
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"} or not parsed.hostname:
+        return None
+    host = parsed.hostname.lower()
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    default_port = 443 if scheme == "https" else 80
+    netloc = host if (port is None or port == default_port) else f"{host}:{port}"
+    return f"{scheme}://{netloc}"
+
+
+def _allowed_request_origins(
+    request: Request,
+    configured_origin: Optional[str],
+    *,
+    allow_https_host: bool,
+) -> set[str]:
+    """Build the set of legitimate same-origin values for a request."""
+    allowed: set[str] = set()
+    if configured_origin:
+        allowed.add(configured_origin)
+    host_header = (request.headers.get("host") or "").strip()
+    if host_header:
+        req_scheme = (request.url.scheme or "http").lower()
+        fwd_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+        candidate_schemes = {req_scheme}
+        if allow_https_host or fwd_proto == "https":
+            candidate_schemes.add("https")
+        for scheme in candidate_schemes:
+            if scheme in {"http", "https"}:
+                norm = _normalize_origin(f"{scheme}://{host_header}")
+                if norm:
+                    allowed.add(norm)
+    return allowed
+
+
 def _record_local_datetime(rec: MediaRecord, tz_name: str) -> Optional[datetime]:
     """Resolve a MediaRecord's capture timestamp into the configured local timezone."""
     try:
@@ -366,6 +470,9 @@ def create_web_app(
     oauth = oauth_manager or GoogleOAuthManager(config)
     sessions = SessionManager.from_config(config) if config.auth_enabled else None
     cookie_secure = config.base_url.lower().startswith("https://")
+    configured_origin = _normalize_origin(config.base_url)
+    frontend_dist = _resolve_frontend_dist()
+    default_spa_csp = _SPA_CSP if frontend_dist is not None else _LEGACY_SPA_CSP
 
     def _get_authenticated_user(request: Request) -> Optional[SessionUser]:
         if sessions is None:
@@ -378,13 +485,27 @@ def create_web_app(
 
     _PROTECTED_DOC_PREFIXES = ("/docs", "/redoc", "/openapi.json")
 
-    def _is_oidc_protected_path(path: str) -> bool:
-        if (path == "/api" or path.startswith("/api/")) and path != "/api/auth/me":
-            return True
+    def _is_doc_path(path: str) -> bool:
         for prefix in _PROTECTED_DOC_PREFIXES:
             if path == prefix or path.startswith(f"{prefix}/"):
                 return True
         return False
+
+    def _is_oidc_protected_path(path: str) -> bool:
+        if (path == "/api" or path.startswith("/api/")) and path != "/api/auth/me":
+            return True
+        return _is_doc_path(path)
+
+    def _is_csrf_protected_path(path: str) -> bool:
+        return (
+            path == "/api"
+            or path.startswith("/api/")
+            or path == "/auth"
+            or path.startswith("/auth/")
+        )
+
+    # Middleware order (Starlette executes last-registered outermost):
+    #   add_security_headers -> enforce_csrf_origin -> enforce_oidc_auth -> route handler
 
     @app.middleware("http")
     async def enforce_oidc_auth(request: Request, call_next):
@@ -399,6 +520,71 @@ def create_web_app(
                 )
             request.state.user = user
         return await call_next(request)
+
+    @app.middleware("http")
+    async def enforce_csrf_origin(request: Request, call_next):
+        if request.method.upper() in _CSRF_PROTECTED_METHODS and _is_csrf_protected_path(
+            request.url.path
+        ):
+            sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+            origin_header = request.headers.get("origin")
+            referer_header = request.headers.get("referer")
+
+            if sec_fetch_site and sec_fetch_site not in {"same-origin", "none"}:
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Cross-origin request blocked"},
+                )
+
+            if origin_header is not None:
+                parsed_origin = _normalize_origin(origin_header)
+                if parsed_origin is None:
+                    return JSONResponse(
+                        status_code=403,
+                        content={"detail": "Invalid or null Origin header"},
+                    )
+                if sec_fetch_site != "same-origin":
+                    allowed = _allowed_request_origins(
+                        request,
+                        configured_origin,
+                        allow_https_host=cookie_secure,
+                    )
+                    if parsed_origin not in allowed:
+                        return JSONResponse(
+                            status_code=403,
+                            content={"detail": "Cross-origin request blocked"},
+                        )
+            elif referer_header is not None and sec_fetch_site != "same-origin":
+                parsed_referer = _normalize_origin(referer_header)
+                allowed = _allowed_request_origins(
+                    request,
+                    configured_origin,
+                    allow_https_host=cookie_secure,
+                )
+                if parsed_referer is None or parsed_referer not in allowed:
+                    return JSONResponse(
+                        status_code=403,
+                        content={"detail": "Cross-origin request blocked"},
+                    )
+        return await call_next(request)
+
+    @app.middleware("http")
+    async def add_security_headers(request: Request, call_next):
+        response = await call_next(request)
+        path = request.url.path
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
+        response.headers.setdefault("Permissions-Policy", _PERMISSIONS_POLICY)
+        if cookie_secure:
+            response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
+        if path.startswith(("/api/media/file/", "/api/media/thumb/")):
+            response.headers.setdefault("Content-Security-Policy", _MEDIA_CSP)
+        elif _is_doc_path(path) and path != "/openapi.json":
+            response.headers.setdefault("Content-Security-Policy", _API_DOCS_CSP)
+        else:
+            response.headers.setdefault("Content-Security-Policy", default_spa_csp)
+        return response
 
     # Ensure DB exists, warn about read-only scopes if Drive deletion is enabled,
     # reconcile orphaned runs, and prune expired per-run log files
@@ -460,18 +646,6 @@ def create_web_app(
             )
         return RedirectResponse(url=auth_url, status_code=302)
 
-    @app.get("/auth/logout")
-    def auth_logout_get() -> RedirectResponse:
-        resp = RedirectResponse(url="/", status_code=302)
-        resp.delete_cookie(
-            key=SESSION_COOKIE_NAME,
-            path="/",
-            httponly=True,
-            samesite="lax",
-            secure=cookie_secure,
-        )
-        return resp
-
     @app.post("/auth/logout")
     def auth_logout_post() -> JSONResponse:
         resp = JSONResponse({"signed_out": True})
@@ -484,7 +658,6 @@ def create_web_app(
         )
         return resp
 
-    frontend_dist = _resolve_frontend_dist()
     if frontend_dist is not None and (frontend_dist / "assets").is_dir():
         app.mount(
             "/assets",

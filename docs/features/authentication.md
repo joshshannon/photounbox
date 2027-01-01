@@ -31,6 +31,14 @@ AUTH_SESSION_TTL_HOURS=168
 - Uses `AUTH_SESSION_SECRET` for HMAC signing; if left unset, a cryptographically random secret is automatically generated and persisted at `/data/.session_secret`.
 - Displays the signed-in user's Google profile avatar, name, and Sign Out menu in the Web UI top bar.
 - Leave `AUTH_ALLOWED_EMAILS` empty to allow open access on a trusted private LAN or behind your own reverse-proxy authentication.
+- Interactive API docs (`/docs`, `/redoc`, `/openapi.json`) are automatically protected by the same OIDC session check whenever `AUTH_ALLOWED_EMAILS` is configured.
+
+## CSRF Protection & Security Headers
+
+PhotoUnbox applies defense-in-depth HTTP hardening on all Web UI and API responses:
+
+- **Cross-origin CSRF protection:** Mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) on `/api/*` and `/auth/*` validate `Sec-Fetch-Site` (blocking `cross-site` and sibling-subdomain `same-site` requests) as well as `Origin` / `Referer` against `BASE_URL` and the request host. Sign-out is `POST /auth/logout` only.
+- **Security response headers:** Every response sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`, `Permissions-Policy`, and a route-appropriate `Content-Security-Policy` (including a strict `default-src 'none'` media policy on `/api/media/file/*` and `/api/media/thumb/*`), plus `Strict-Transport-Security` whenever `BASE_URL` uses `https://`.
 
 ::: warning Reverse Proxy & HTTPS
 When using built-in OIDC login behind a reverse proxy (Traefik, Caddy, Nginx, Cloudflare Tunnel, etc.), set `BASE_URL` to your external `https://...` URL so OAuth callbacks and secure session cookies match the browser origin.
