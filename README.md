@@ -70,7 +70,7 @@ Multi-arch (`linux/amd64`, `linux/arm64`) images are published to `ghcr.io/joshs
 Full guides and reference documentation are hosted at **[joshshannon.github.io/photounbox](https://joshshannon.github.io/photounbox/)**:
 
 - **[Getting Started & Step-by-Step Setup](https://joshshannon.github.io/photounbox/guide/getting-started)** — Google Cloud OAuth 2.0 (Production mode), Docker/NAS deployment, connecting accounts, and scheduling Takeout.
-- **[Why PhotoUnbox & Architecture](https://joshshannon.github.io/photounbox/guide/architecture)** — March 2025 Google Photos API changes and the 4-stage sync pipeline.
+- **[How PhotoUnbox Works](https://joshshannon.github.io/photounbox/guide/architecture)** — March 2025 Google Photos API changes and the 4-stage sync pipeline.
 - **[Deduplication & Dupes Review](https://joshshannon.github.io/photounbox/features/deduplication)** — SHA-256, edit/Portrait reconciliation, pHash quarantine, lightbox shortcuts, and `scan-dupes`.
 - **[Metadata & Organization](https://joshshannon.github.io/photounbox/features/metadata)** — EXIF/XMP/QuickTime, Favorites, People tags, and Live Photos.
 - **[Authentication & Security](https://joshshannon.github.io/photounbox/features/authentication)** — AES-256-GCM refresh token encryption and optional built-in Google OIDC login.

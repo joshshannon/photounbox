@@ -1,4 +1,4 @@
-# Why PhotoUnbox & Architecture
+# How PhotoUnbox Works
 
 PhotoUnbox is designed from the ground up to provide reliable, automated, viewer-agnostic archival of Google Photos libraries across multiple accounts.
 

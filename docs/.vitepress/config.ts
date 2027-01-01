@@ -24,7 +24,7 @@ export default defineConfig({
     siteTitle: 'PhotoUnbox',
 
     nav: [
-      { text: 'Guide', link: '/guide/getting-started', activeMatch: '/guide/' },
+      { text: 'Guide', link: '/guide/architecture', activeMatch: '/guide/' },
       { text: 'Features', link: '/features/deduplication', activeMatch: '/features/' },
       { text: 'Reference', link: '/reference/configuration', activeMatch: '/reference/' },
       { text: 'Gallery', link: '/gallery' },
@@ -36,7 +36,7 @@ export default defineConfig({
         {
           text: 'Introduction',
           items: [
-            { text: 'Why PhotoUnbox?', link: '/guide/architecture' },
+            { text: 'How PhotoUnbox Works', link: '/guide/architecture' },
             { text: 'Getting Started', link: '/guide/getting-started' },
           ],
         },
