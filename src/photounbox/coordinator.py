@@ -4,11 +4,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+import json
 import logging
+import os
 from pathlib import Path
+import shutil
+import tempfile
 import threading
 import time
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from .backup_db import BackupResult, create_db_backup
 from .config import AppConfig
@@ -28,6 +32,100 @@ from .notifier import NtfyNotifier
 from .pipeline import SyncCancelledError, SyncPipeline
 
 logger = logging.getLogger(__name__)
+
+ALERT_STATE_FILENAME = ".alert_state.json"
+DEFAULT_STORAGE_ALERT_COOLDOWN_SECONDS = 24 * 3600
+DISK_WARNING_PERCENT = 80.0
+DISK_CRITICAL_PERCENT = 92.0
+
+
+class _AlertCooldownStore:
+    """Persists storage/quota alert cooldown state in `/data/.alert_state.json` (mode 0600)."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._lock = threading.Lock()
+
+    def load(self) -> dict[str, dict[str, str]]:
+        with self._lock:
+            if not self.path.is_file():
+                return {}
+            try:
+                raw = json.loads(self.path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                return {}
+            if not isinstance(raw, dict):
+                return {}
+            cleaned: dict[str, dict[str, str]] = {}
+            for key, entry in raw.items():
+                if (
+                    isinstance(key, str)
+                    and isinstance(entry, dict)
+                    and isinstance(entry.get("level"), str)
+                    and isinstance(entry.get("last_sent_at"), str)
+                ):
+                    cleaned[key] = {
+                        "level": entry["level"],
+                        "last_sent_at": entry["last_sent_at"],
+                    }
+            return cleaned
+
+    def save(self, data: dict[str, dict[str, str]]) -> None:
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=".alert_state-",
+                suffix=".tmp",
+                dir=str(self.path.parent),
+            )
+            tmp_path = Path(tmp_name)
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                pass
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump(data, fh, sort_keys=True, separators=(",", ":"))
+                    fh.write("\n")
+                try:
+                    os.chmod(tmp_path, 0o600)
+                except OSError:
+                    pass
+                os.replace(tmp_path, self.path)
+                try:
+                    os.chmod(self.path, 0o600)
+                except OSError:
+                    pass
+            except Exception:
+                tmp_path.unlink(missing_ok=True)
+                raise
+
+
+def _should_fire_threshold_alert(
+    state: dict[str, dict[str, str]],
+    key: str,
+    level: str,
+    *,
+    now: datetime,
+    cooldown_seconds: int,
+) -> bool:
+    """Return True if a warning/critical alert should fire now (new, escalated, or cooldown elapsed)."""
+    prev = state.get(key)
+    if prev is None:
+        return True
+    prev_level = prev.get("level")
+    if prev_level != "critical" and level == "critical":
+        return True
+    raw_ts = prev.get("last_sent_at", "")
+    if raw_ts.endswith("Z"):
+        raw_ts = raw_ts[:-1] + "+00:00"
+    try:
+        prev_dt = datetime.fromisoformat(raw_ts)
+        if prev_dt.tzinfo is None:
+            prev_dt = prev_dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return True
+    return (now - prev_dt.astimezone(timezone.utc)).total_seconds() >= max(0, int(cooldown_seconds))
 
 
 class SyncAlreadyRunningError(RuntimeError):
@@ -283,8 +381,14 @@ class SyncCoordinator:
                 duration_seconds=time.monotonic() - started_monotonic,
                 failure_details=summary.collect_failure_details(),
             )
-            if not dry_run and not local_only:
-                self.check_stale_account_exports(account_filter=account_filter)
+            if not dry_run:
+                if not local_only:
+                    self.check_stale_account_exports(account_filter=account_filter)
+                self.check_storage_and_quota_alerts(
+                    account_filter=account_filter,
+                    local_only=local_only,
+                    fetcher=fetcher,
+                )
             return summary
         except SyncCancelledError as exc:
             logger.warning("Sync run %s cancelled cleanly: %s", run_id, exc)
@@ -405,6 +509,163 @@ class SyncCoordinator:
         except Exception as exc:
             logger.warning("Could not evaluate stale Takeout exports: %s", exc)
         return alerted_accounts
+
+    def check_storage_and_quota_alerts(
+        self,
+        *,
+        account_filter: Optional[str] = None,
+        local_only: bool = False,
+        fetcher: Optional[GoogleDriveFetcher] = None,
+        now_utc: Optional[datetime] = None,
+        cooldown_seconds: int = DEFAULT_STORAGE_ALERT_COOLDOWN_SECONDS,
+    ) -> list[str]:
+        """Check local volume disk usage and Google Drive quotas, sending cooldown-guarded alerts."""
+        if not self.notifier.enabled:
+            return []
+
+        now = now_utc or datetime.now(timezone.utc)
+        store = _AlertCooldownStore(self.config.data_dir / ALERT_STATE_FILENAME)
+        state = store.load()
+        state_dirty = False
+        fired_keys: list[str] = []
+
+        # 1. Local volumes (deduplicated by filesystem st_dev so shared disks fire once)
+        volume_specs = (
+            ("Photos", self.config.photos_dir),
+            ("Staging", self.config.staging_dir),
+            ("Dupes Review", self.config.dupes_review_dir),
+            ("Data", self.config.data_dir),
+            ("Backups", self.config.backup_dir),
+        )
+        by_device: dict[str, dict[str, Any]] = {}
+        for label, vol_path in volume_specs:
+            probe = vol_path
+            while not probe.exists() and probe.parent != probe:
+                probe = probe.parent
+            if not probe.exists():
+                continue
+            try:
+                dev_id = str(os.stat(probe).st_dev)
+                usage = shutil.disk_usage(probe)
+            except OSError:
+                continue
+            if usage.total <= 0:
+                continue
+            entry = by_device.get(dev_id)
+            if entry is None:
+                used_pct = round(min(100.0, (usage.used / usage.total) * 100.0), 1)
+                if used_pct >= DISK_CRITICAL_PERCENT:
+                    level = "critical"
+                elif used_pct >= DISK_WARNING_PERCENT:
+                    level = "warning"
+                else:
+                    level = "ok"
+                by_device[dev_id] = {
+                    "labels": [label],
+                    "used_percent": used_pct,
+                    "free_bytes": usage.free,
+                    "total_bytes": usage.total,
+                    "status": level,
+                }
+            else:
+                entry["labels"].append(label)
+
+        for dev_id, info in by_device.items():
+            alert_key = f"disk:{dev_id}"
+            level = info["status"]
+            if level not in ("warning", "critical"):
+                if alert_key in state:
+                    del state[alert_key]
+                    state_dirty = True
+                continue
+            if not _should_fire_threshold_alert(
+                state, alert_key, level, now=now, cooldown_seconds=cooldown_seconds
+            ):
+                continue
+            logger.warning(
+                "Local storage %s (%s) at %.1f%% used (status=%s)",
+                ", ".join(info["labels"]),
+                alert_key,
+                info["used_percent"],
+                level,
+            )
+            if self.notifier.notify_disk_space_warning(
+                volume_labels=info["labels"],
+                used_percent=info["used_percent"],
+                free_bytes=info["free_bytes"],
+                total_bytes=info["total_bytes"],
+                status=level,
+            ):
+                state[alert_key] = {"level": level, "last_sent_at": now.isoformat()}
+                state_dirty = True
+                fired_keys.append(alert_key)
+
+        # 2. Google Drive storage quotas for healthy enabled accounts
+        if not local_only and self.config.oauth_configured and self.config.db_path.exists():
+            drive_fetcher = fetcher
+            if drive_fetcher is None:
+                drive_fetcher = (
+                    self._drive_fetcher_factory(self.config)
+                    if self._drive_fetcher_factory is not None
+                    else GoogleDriveFetcher(self.config)
+                )
+            try:
+                with DedupeDB(
+                    self.config.db_path, token_encryption_key=self.config.token_encryption_key
+                ) as db:
+                    for acc in db.list_accounts(enabled_only=True):
+                        if account_filter and acc.name != account_filter:
+                            continue
+                        if acc.status == "needs_reauth" or acc.token_decryption_error:
+                            continue
+                        try:
+                            quota = drive_fetcher.get_account_quota(acc, db=db)
+                        except Exception as exc:
+                            logger.debug(
+                                "Skipping Drive quota alert check for %s: %s", acc.name, exc
+                            )
+                            continue
+                        alert_key = f"drive:{acc.name}"
+                        level = str(quota.get("status") or "unknown")
+                        if level not in ("warning", "critical"):
+                            if alert_key in state:
+                                del state[alert_key]
+                                state_dirty = True
+                            continue
+                        if not _should_fire_threshold_alert(
+                            state, alert_key, level, now=now, cooldown_seconds=cooldown_seconds
+                        ):
+                            continue
+                        used_pct = float(quota.get("used_percent") or 0.0)
+                        free_bytes = int(quota.get("free_bytes") or 0)
+                        limit_bytes = int(quota.get("limit_bytes") or 0)
+                        logger.warning(
+                            "Google Drive quota for %s at %.1f%% used (status=%s)",
+                            acc.name,
+                            used_pct,
+                            level,
+                        )
+                        if self.notifier.notify_drive_quota_warning(
+                            account_name=acc.name,
+                            used_percent=used_pct,
+                            free_bytes=free_bytes,
+                            limit_bytes=limit_bytes,
+                            status=level,
+                            email=acc.email,
+                        ):
+                            state[alert_key] = {"level": level, "last_sent_at": now.isoformat()}
+                            state_dirty = True
+                            fired_keys.append(alert_key)
+            except Exception as exc:
+                logger.warning("Could not evaluate Google Drive quota alerts: %s", exc)
+
+        if state_dirty:
+            try:
+                store.save(state)
+            except OSError as exc:
+                logger.warning("Could not persist alert cooldown state: %s", exc)
+
+        return fired_keys
 
     def run_db_backup(self, *, notify_on_failure: bool = False) -> BackupResult:
         """Create an online SQLite hot backup in BACKUP_DIR and enforce retention."""

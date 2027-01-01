@@ -618,6 +618,65 @@ class NtfyNotifier:
             actions=[("View Runs", "/runs")],
         )
 
+    def notify_disk_space_warning(
+        self,
+        *,
+        volume_labels: list[str],
+        used_percent: float,
+        free_bytes: int,
+        total_bytes: int,
+        status: str,
+    ) -> bool:
+        """Alert when a local PhotoUnbox volume crosses warning (>=80%) or critical (>=92%) usage."""
+        if not self.enabled:
+            return False
+        is_critical = status == "critical"
+        severity = "Critical" if is_critical else "Low"
+        vols_text = ", ".join(volume_labels) if volume_labels else "Storage"
+        return self.send(
+            event="storage.disk_warning",
+            title=f"PhotoUnbox: {severity} Disk Space ({vols_text})",
+            message=(
+                f"Local storage for {vols_text} is at {used_percent:.1f}% used "
+                f"({_format_bytes_human(free_bytes)} free of {_format_bytes_human(total_bytes)}).\n"
+                "Free up disk space or purge quarantined duplicates so future Takeout extractions succeed."
+            ),
+            priority="high" if is_critical else "default",
+            tags=["rotating_light", "floppy_disk"] if is_critical else ["warning", "floppy_disk"],
+            click_path="/",
+            actions=[("View Storage", "/")],
+        )
+
+    def notify_drive_quota_warning(
+        self,
+        *,
+        account_name: str,
+        used_percent: float,
+        free_bytes: int,
+        limit_bytes: int,
+        status: str,
+        email: Optional[str] = None,
+    ) -> bool:
+        """Alert when a connected Google Drive account crosses warning (>=80%) or critical (>=92%) quota."""
+        if not self.enabled:
+            return False
+        is_critical = status == "critical"
+        severity = "Critical" if is_critical else "High"
+        acct_label = f"'{account_name}' ({email})" if email else f"'{account_name}'"
+        return self.send(
+            event="storage.drive_quota_warning",
+            title=f"PhotoUnbox: {severity} Google Drive Quota ({account_name})",
+            message=(
+                f"Google Drive storage for {acct_label} is at {used_percent:.1f}% used "
+                f"({_format_bytes_human(free_bytes)} free of {_format_bytes_human(limit_bytes)}).\n"
+                "Scheduled Google Takeout exports may fail if Google Drive runs out of space."
+            ),
+            priority="high" if is_critical else "default",
+            tags=["rotating_light", "cloud"] if is_critical else ["warning", "cloud"],
+            click_path="/accounts",
+            actions=[("View Accounts", "/accounts")],
+        )
+
     def send_test(self) -> None:
         """Send a synchronous test notification, raising NotificationError on failure."""
         self.send(

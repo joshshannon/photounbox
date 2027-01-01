@@ -723,3 +723,130 @@ def test_generic_webhook_config_payload_auth_masking_and_dual_delivery(
             dual.send_test()
     assert "secret-token-xyz" not in str(exc_info.value)
     assert "https://hooks.example.com" in str(exc_info.value)
+
+
+def test_proactive_disk_and_drive_quota_alerts_cooldown_escalation_and_reset(
+    app_config: AppConfig, monkeypatch
+) -> None:
+    """Proactive storage/Drive quota alerts deduplicate shared filesystems, enforce 24h cooldown,
+    escalate warning->critical immediately, clear when healthy, and persist 0600 state."""
+    from collections import namedtuple
+    import os
+    import shutil
+    import stat
+
+    from photounbox.coordinator import ALERT_STATE_FILENAME
+
+    app_config.ntfy_url = "http://ntfy.local/photounbox"
+    app_config.data_dir.mkdir(parents=True, exist_ok=True)
+    with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as db:
+        db.upsert_account(
+            name="alice",
+            email="alice@example.com",
+            drive_folder="Takeout",
+            refresh_token="r1",
+            enabled=True,
+        )
+        db.upsert_account(
+            name="bob",
+            email="bob@example.com",
+            drive_folder="Takeout",
+            refresh_token="r2",
+            enabled=True,
+        )
+        db.update_account_status(
+            db.get_account_by_name("bob").id,  # type: ignore[union-attr]
+            status="needs_reauth",
+            last_error="revoked",
+        )
+
+    Usage = namedtuple("Usage", ["total", "used", "free"])
+    disk_usage_holder = [Usage(1000 * 1024**3, 850 * 1024**3, 150 * 1024**3)]  # 85% warning
+    monkeypatch.setattr(shutil, "disk_usage", lambda _p: disk_usage_holder[0])
+
+    quota_holder: dict[str, dict[str, Any]] = {
+        "alice": {
+            "limit_bytes": 100 * 1024**3,
+            "usage_bytes": 84 * 1024**3,
+            "free_bytes": 16 * 1024**3,
+            "used_percent": 84.0,
+            "status": "warning",
+        }
+    }
+
+    class _FakeQuotaFetcher:
+        def get_account_quota(self, account, *, db=None):
+            return quota_holder[account.name]
+
+    coordinator = SyncCoordinator(app_config)
+    sent: list[dict[str, Any]] = []
+    coordinator.notifier.send = lambda **kwargs: sent.append(kwargs) or True  # type: ignore[method-assign]
+
+    t0 = datetime(2026, 9, 1, 3, 0, 0, tzinfo=timezone.utc)
+
+    # 1. First check fires 1 deduplicated local disk warning + 1 Drive warning for alice (skips bob)
+    fired_1 = coordinator.check_storage_and_quota_alerts(
+        fetcher=_FakeQuotaFetcher(),  # type: ignore[arg-type]
+        now_utc=t0,
+    )
+    assert len(fired_1) == 2
+    assert any(k.startswith("disk:") for k in fired_1)
+    assert "drive:alice" in fired_1
+    assert "drive:bob" not in fired_1
+    assert len(sent) == 2
+    by_event = {m["event"]: m for m in sent}
+    assert by_event["storage.disk_warning"]["priority"] == "default"
+    assert "85.0%" in by_event["storage.disk_warning"]["message"]
+    assert by_event["storage.drive_quota_warning"]["priority"] == "default"
+    assert "84.0%" in by_event["storage.drive_quota_warning"]["message"]
+
+    # State file persisted in /data/.alert_state.json with 0600 permissions
+    state_file = app_config.data_dir / ALERT_STATE_FILENAME
+    assert state_file.is_file()
+    assert stat.S_IMODE(os.stat(state_file).st_mode) == 0o600
+
+    # 2. Re-running 2 hours later at same severity is suppressed by 24h cooldown
+    sent.clear()
+    fired_2 = coordinator.check_storage_and_quota_alerts(
+        fetcher=_FakeQuotaFetcher(),  # type: ignore[arg-type]
+        now_utc=t0 + timedelta(hours=2),
+    )
+    assert fired_2 == []
+    assert sent == []
+
+    # 3. Escalating Drive quota from warning -> critical fires immediately even within cooldown
+    quota_holder["alice"] = {
+        "limit_bytes": 100 * 1024**3,
+        "usage_bytes": 95 * 1024**3,
+        "free_bytes": 5 * 1024**3,
+        "used_percent": 95.0,
+        "status": "critical",
+    }
+    fired_3 = coordinator.check_storage_and_quota_alerts(
+        fetcher=_FakeQuotaFetcher(),  # type: ignore[arg-type]
+        now_utc=t0 + timedelta(hours=3),
+    )
+    assert fired_3 == ["drive:alice"]
+    assert len(sent) == 1
+    assert sent[0]["event"] == "storage.drive_quota_warning"
+    assert sent[0]["priority"] == "high"
+    assert "Critical Google Drive Quota" in sent[0]["title"]
+
+    # 4. Dropping disk usage below 80% clears cooldown state so a later spike alerts immediately
+    sent.clear()
+    disk_usage_holder[0] = Usage(1000 * 1024**3, 500 * 1024**3, 500 * 1024**3)  # 50% ok
+    assert (
+        coordinator.check_storage_and_quota_alerts(
+            local_only=True,
+            now_utc=t0 + timedelta(hours=4),
+        )
+        == []
+    )
+    disk_usage_holder[0] = Usage(1000 * 1024**3, 930 * 1024**3, 70 * 1024**3)  # 93% critical
+    fired_4 = coordinator.check_storage_and_quota_alerts(
+        local_only=True,
+        now_utc=t0 + timedelta(hours=5),
+    )
+    assert len(fired_4) == 1 and fired_4[0].startswith("disk:")
+    assert sent[0]["event"] == "storage.disk_warning"
+    assert sent[0]["priority"] == "high"

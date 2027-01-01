@@ -62,7 +62,39 @@ Click **Send Test** in **System Config → Notifications** at any time to verify
 | `sync.finished` | Manual and CLI runs always notify; scheduled cron runs notify whenever at least one Takeout batch is processed or an error occurs (quiet no-op cron runs are suppressed). |
 | `account.needs_reauth` | A connected Google account's OAuth refresh token is expired, revoked, or unreadable. |
 | `account.stale_export` | An enabled account has not processed a new Takeout export within `STALE_EXPORT_ALERT_DAYS` (default `40` days; `0` disables), helping you renew expiring 1-year Takeout schedules before gaps appear. |
+| `storage.disk_warning` | A local volume (`/photos`, `/staging`, `/dupes_review`, `/data`, `/backups`, deduplicated per filesystem) crosses **80%** (`warning`) or **92%** (`critical`) usage. Cooldown-guarded for 24 hours per volume, with immediate escalation from `warning` to `critical`. |
+| `storage.drive_quota_warning` | A connected Google Drive account's storage quota crosses **80%** (`warning`) or **92%** (`critical`) usage, warning before scheduled Takeout exports fail due to a full Drive. Cooldown-guarded for 24 hours per account, with immediate escalation from `warning` to `critical`. |
 | `backup.failed` | An automated SQLite backup fails to write or fails `PRAGMA integrity_check`. |
 | `sync.interrupted` | PhotoUnbox restarts while a sync run was still in progress and recovers it cleanly. |
+
+## Home Assistant Integration Example
+
+You can route PhotoUnbox alerts directly into **Home Assistant** using a native Webhook Trigger automation—no extra add-ons required:
+
+1. In Home Assistant, create a new automation with a **Webhook** trigger (enable `POST` and **Local only** if PhotoUnbox runs on the same LAN) and copy its webhook ID (e.g. `photounbox-alerts`).
+2. Set `WEBHOOK_URL` in PhotoUnbox:
+   ```dotenv
+   WEBHOOK_URL=http://homeassistant.local:8123/api/webhook/photounbox-alerts
+   ```
+3. Use `trigger.json` fields (`event`, `title`, `message`, `priority`, `url`) in your Home Assistant actions—for example, forwarding to the Home Assistant Companion App with tap-to-open links or triggering critical-only alerts:
+
+```yaml
+alias: PhotoUnbox Alerts
+trigger:
+  - platform: webhook
+    webhook_id: photounbox-alerts
+    allowed_methods:
+      - POST
+    local_only: true
+action:
+  - service: notify.mobile_app_phone
+    data:
+      title: "{{ trigger.json.title }}"
+      message: "{{ trigger.json.message }}"
+      data:
+        url: "{{ trigger.json.url | default('') }}"
+        clickAction: "{{ trigger.json.url | default('') }}"
+        importance: "{{ 'high' if trigger.json.priority == 'high' else 'default' }}"
+```
 
 ![PhotoUnbox Sync Runs History](/screenshots/sync-runs-dark.png)

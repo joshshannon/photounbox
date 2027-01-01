@@ -142,6 +142,40 @@ def _escape_drive_query_literal(value: str) -> str:
     return value.replace("\\", "\\\\").replace("'", "\\'")
 
 
+def _parse_storage_quota(quota_raw: dict[str, Any]) -> dict[str, Any]:
+    """Normalize Google Drive `about.storageQuota` fields and compute usage percent/status."""
+    quota_limit = _parse_optional_nonneg_int(quota_raw.get("limit"))
+    quota_usage = _parse_optional_nonneg_int(quota_raw.get("usage"))
+    quota_drive = _parse_optional_nonneg_int(quota_raw.get("usageInDrive"))
+    quota_trash = _parse_optional_nonneg_int(quota_raw.get("usageInDriveTrash"))
+
+    quota_free: Optional[int] = None
+    quota_used_percent: Optional[float] = None
+    if quota_limit is not None and quota_limit > 0 and quota_usage is not None:
+        quota_free = max(0, quota_limit - quota_usage)
+        quota_used_percent = round(min(100.0, (quota_usage / quota_limit) * 100.0), 1)
+        if quota_used_percent >= 92.0:
+            quota_status = "critical"
+        elif quota_used_percent >= 80.0:
+            quota_status = "warning"
+        else:
+            quota_status = "ok"
+    elif quota_limit is None and quota_usage is not None:
+        quota_status = "unlimited"
+    else:
+        quota_status = "unknown"
+
+    return {
+        "limit_bytes": quota_limit,
+        "usage_bytes": quota_usage,
+        "drive_bytes": quota_drive,
+        "trash_bytes": quota_trash,
+        "free_bytes": quota_free,
+        "used_percent": quota_used_percent,
+        "status": quota_status,
+    }
+
+
 class GoogleDriveFetcher:
     """Fetches and cleans up Takeout zip batches directly via Google Drive API v3."""
 
@@ -331,6 +365,25 @@ class GoogleDriveFetcher:
                 break
         return entries
 
+    def get_account_quota(
+        self,
+        account: AccountRecord,
+        *,
+        db: Optional[DedupeDB] = None,
+    ) -> dict[str, Any]:
+        """Fetch only Google Drive storageQuota for `account` (lightweight single API call)."""
+        service = self._get_service(account, db=db)
+        try:
+            about_resp = service.about().get(fields="storageQuota").execute()
+            quota_raw = about_resp.get("storageQuota") if isinstance(about_resp, dict) else {}
+            if not isinstance(quota_raw, dict):
+                quota_raw = {}
+        except HttpError as exc:
+            raise DriveFetchError(
+                f"Google Drive API error reading storage quota for {account.name}: {exc}"
+            ) from exc
+        return _parse_storage_quota(quota_raw)
+
     def inspect_account_drive(
         self,
         account: AccountRecord,
@@ -355,26 +408,7 @@ class GoogleDriveFetcher:
                 f"Google Drive API error inspecting {account.drive_folder!r} for {account.name}: {exc}"
             ) from exc
 
-        quota_limit = _parse_optional_nonneg_int(quota_raw.get("limit"))
-        quota_usage = _parse_optional_nonneg_int(quota_raw.get("usage"))
-        quota_drive = _parse_optional_nonneg_int(quota_raw.get("usageInDrive"))
-        quota_trash = _parse_optional_nonneg_int(quota_raw.get("usageInDriveTrash"))
-
-        quota_free: Optional[int] = None
-        quota_used_percent: Optional[float] = None
-        if quota_limit is not None and quota_limit > 0 and quota_usage is not None:
-            quota_free = max(0, quota_limit - quota_usage)
-            quota_used_percent = round(min(100.0, (quota_usage / quota_limit) * 100.0), 1)
-            if quota_used_percent >= 92.0:
-                quota_status = "critical"
-            elif quota_used_percent >= 80.0:
-                quota_status = "warning"
-            else:
-                quota_status = "ok"
-        elif quota_limit is None and quota_usage is not None:
-            quota_status = "unlimited"
-        else:
-            quota_status = "unknown"
+        quota_info = _parse_storage_quota(quota_raw)
 
         folder_total_files = 0
         folder_total_bytes = 0
@@ -473,15 +507,7 @@ class GoogleDriveFetcher:
             "error": None,
             "error_kind": None,
             "checked_at": now.isoformat(),
-            "quota": {
-                "limit_bytes": quota_limit,
-                "usage_bytes": quota_usage,
-                "drive_bytes": quota_drive,
-                "trash_bytes": quota_trash,
-                "free_bytes": quota_free,
-                "used_percent": quota_used_percent,
-                "status": quota_status,
-            },
+            "quota": quota_info,
             "folder": {
                 "path": account.drive_folder,
                 "found": folder_id is not None,
