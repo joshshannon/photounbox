@@ -70,7 +70,7 @@ LABEL org.opencontainers.image.title="PhotoUnbox" \
       org.opencontainers.image.description="Unbox, merge, deduplicate, and browse Google Photos Takeout archives" \
       org.opencontainers.image.url="https://github.com/joshshannon/photounbox" \
       org.opencontainers.image.source="https://github.com/joshshannon/photounbox" \
-      org.opencontainers.image.documentation="https://github.com/joshshannon/photounbox#readme" \
+      org.opencontainers.image.documentation="https://joshshannon.github.io/photounbox/" \
       org.opencontainers.image.licenses="MIT"
 
 EXPOSE 8080

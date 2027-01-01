@@ -9,12 +9,14 @@ on:
     paths-ignore:
       - 'README.md'
       - 'docs/**'
+      - '.github/workflows/docs.yml'
   pull_request:
     branches:
       - main
     paths-ignore:
       - 'README.md'
       - 'docs/**'
+      - '.github/workflows/docs.yml'
   schedule:
     # Weekly Sunday 02:00 EST / 03:00 EDT (07:00 UTC):
     # Rebuilds both :edge (main) and :latest (latest stable v*.*.* tag) with fresh Wolfi packages

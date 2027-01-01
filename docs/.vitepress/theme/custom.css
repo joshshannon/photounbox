@@ -1,0 +1,189 @@
+/**
+ * PhotoUnbox VitePress Theme
+ *
+ * Palette derived directly from docs/public/logo.png and verified against
+ * WCAG 2.1 AA (>= 4.5:1 normal text, >= 3:1 UI/large text) in both light and dark modes:
+ *
+ * Logo source swatches:
+ *   - Box deep blue shadow:   #155a9c (adjusted to #1565c0 for 5.75:1 on #fff / 5.32:1 on #f6f6f7)
+ *   - Box mid blue:           #2286e4 (used for soft tints and ambient hero glow)
+ *   - Box sky blue flap:      #65b3f3 (7.60:1 on #1b1b1f / 7.11:1 on #202127 -> dark brand-1)
+ *   - Box flap highlight:     #8ec9f5 (9.67:1 on #1b1b1f -> dark brand-2)
+ *   - Mountain bright teal:   #05bda5 (7.22:1 on #1b1b1f -> dark tip accent)
+ *   - Mountain dark teal:     #027d6f (deepened to #017566 for 5.62:1 on #fff / 5.12:1 on soft tint)
+ *   - Photo canvas cream:     #fef6e1 (used for warm light-mode warning container fill)
+ *   - Sun gold:               #fec82a (11.04:1 on #1b1b1f -> dark warning accent; #8a5600 in light mode = 5.71:1 on #fef6e1)
+ */
+
+:root {
+  /* Primary brand blue (PhotoUnbox box) */
+  --vp-c-brand-1: #1565c0;
+  --vp-c-brand-2: #1055a0;
+  --vp-c-brand-3: #1565c0;
+  --vp-c-brand-soft: rgba(34, 134, 228, 0.10);
+
+  /* Tip containers (PhotoUnbox emerald mountain teal) */
+  --vp-c-tip-1: #017566;
+  --vp-c-tip-2: #028574;
+  --vp-c-tip-3: #017566;
+  --vp-c-tip-soft: rgba(1, 189, 164, 0.10);
+
+  /* Warning containers (PhotoUnbox sun gold + photo cream canvas) */
+  --vp-c-warning-1: #8a5600;
+  --vp-c-warning-2: #9e6300;
+  --vp-c-warning-3: #8a5600;
+  --vp-c-warning-soft: #fef6e1;
+
+  /* Primary hero & CTA buttons (white text on #1565c0 = 5.75:1 AA, hover #1055a0 = 7.42:1 AAA) */
+  --vp-button-brand-border: transparent;
+  --vp-button-brand-text: #ffffff;
+  --vp-button-brand-bg: #1565c0;
+  --vp-button-brand-hover-border: transparent;
+  --vp-button-brand-hover-text: #ffffff;
+  --vp-button-brand-hover-bg: #1055a0;
+  --vp-button-brand-active-border: transparent;
+  --vp-button-brand-active-text: #ffffff;
+  --vp-button-brand-active-bg: #0c4584;
+
+  /* Home hero title: solid logo dark mountain green (5.04:1 AA on #ffffff) */
+  --vp-home-hero-name-color: #027d6f;
+  --vp-home-hero-name-background: none;
+
+  /* Home hero logo glow using the exact box blue, mountain teal, and sun gold */
+  --vp-home-hero-image-background-image: linear-gradient(
+    -45deg,
+    rgba(34, 134, 228, 0.34) 30%,
+    rgba(1, 189, 164, 0.34) 68%,
+    rgba(254, 200, 42, 0.28) 100%
+  );
+  --vp-home-hero-image-filter: blur(44px);
+}
+
+.dark {
+  /* Primary brand sky blue (logo box flap: 7.60:1 AAA on #1b1b1f, 7.11:1 AAA on #202127) */
+  --vp-c-brand-1: #65b3f3;
+  --vp-c-brand-2: #8ec9f5;
+  --vp-c-brand-3: #166cc7;
+  --vp-c-brand-soft: rgba(66, 163, 242, 0.14);
+
+  /* Tip containers (logo bright mountain teal: 7.22:1 AAA on #1b1b1f) */
+  --vp-c-tip-1: #05bda5;
+  --vp-c-tip-2: #2ad3bd;
+  --vp-c-tip-3: #05bda5;
+  --vp-c-tip-soft: rgba(5, 189, 165, 0.14);
+
+  /* Warning containers (logo sun gold: 11.04:1 AAA on #1b1b1f) */
+  --vp-c-warning-1: #fec82a;
+  --vp-c-warning-2: #fdd663;
+  --vp-c-warning-3: #fec82a;
+  --vp-c-warning-soft: rgba(254, 200, 42, 0.12);
+
+  /* Primary CTA buttons (white text on #166cc7 = 5.24:1 AA, hover #1c76d4 = 4.57:1 AA) */
+  --vp-button-brand-border: transparent;
+  --vp-button-brand-text: #ffffff;
+  --vp-button-brand-bg: #166cc7;
+  --vp-button-brand-hover-border: transparent;
+  --vp-button-brand-hover-text: #ffffff;
+  --vp-button-brand-hover-bg: #1c76d4;
+  --vp-button-brand-active-border: transparent;
+  --vp-button-brand-active-text: #ffffff;
+  --vp-button-brand-active-bg: #155a9c;
+
+  /* Home hero title: solid logo bright mountain green (7.22:1 AAA on #1b1b1f) */
+  --vp-home-hero-name-color: #05bda5;
+  --vp-home-hero-name-background: none;
+
+  /* Home hero logo glow */
+  --vp-home-hero-image-background-image: linear-gradient(
+    -45deg,
+    rgba(66, 163, 242, 0.40) 28%,
+    rgba(5, 189, 165, 0.36) 68%,
+    rgba(254, 200, 42, 0.24) 100%
+  );
+  --vp-home-hero-image-filter: blur(52px);
+}
+
+/* Subtle polish for screenshots inside docs pages */
+.vp-doc img {
+  border-radius: 10px;
+  border: 1px solid var(--vp-c-divider);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.08);
+}
+
+.dark .vp-doc img {
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+}
+
+/* Ensure wide reference tables wrap cleanly instead of clipping horizontally on desktop */
+.vp-doc table {
+  width: 100%;
+}
+
+.vp-doc td code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: normal;
+}
+
+.vp-doc td:first-child code {
+  white-space: nowrap;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+@media (min-width: 960px) {
+  .vp-doc table {
+    display: table;
+  }
+}
+
+/* Wide centered layout for the Screenshot Gallery page */
+.gallery-page .VPDoc .container,
+.gallery-page .VPDoc .content,
+.gallery-page .VPDoc .content-container {
+  max-width: 1152px !important;
+  margin: 0 auto;
+}
+
+/* Gallery grid layout */
+.screenshot-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  align-items: start;
+  gap: 24px;
+  margin-top: 20px;
+}
+
+.screenshot-card {
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--vp-c-bg-soft);
+  margin: 0;
+}
+
+.screenshot-card p {
+  margin: 0 !important;
+  line-height: 0;
+}
+
+.screenshot-card img {
+  display: block;
+  width: 100%;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+
+.screenshot-card figcaption {
+  padding: 12px 16px;
+  font-size: 0.9rem;
+  color: var(--vp-c-text-2);
+  border-top: 1px solid var(--vp-c-divider);
+}
+
+.screenshot-card figcaption strong {
+  display: block;
+  color: var(--vp-c-text-1);
+  margin-bottom: 2px;
+}

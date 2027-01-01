@@ -1,0 +1,102 @@
+# Step 2: Deploy the Container
+
+PhotoUnbox ships as a single hardened, non-root multi-arch (`linux/amd64`, `linux/arm64`) container image built on Chainguard Wolfi.
+
+## 1. Create Host Directories
+
+Create the 5 persistent host directories (no `/config` directory is needed):
+
+```bash
+mkdir -p data staging photos dupes_review backups
+```
+
+See the [Volumes reference](/reference/configuration#volumes) for details on what each directory stores.
+
+## 2. Generate `TOKEN_ENCRYPTION_KEY`
+
+PhotoUnbox encrypts all Google OAuth refresh tokens at rest inside `/data/sync.db` (and SQLite backups) using AES-256-GCM with per-account Associated Data. Generate a required 32-byte (256-bit) base64-encoded key:
+
+```bash
+openssl rand -base64 32
+```
+
+Alternatively, with Python:
+
+```bash
+python3 -c "import base64, secrets; print(base64.b64encode(secrets.token_bytes(32)).decode())"
+```
+
+::: warning Keep `TOKEN_ENCRYPTION_KEY` safe and separate from `/backups`
+PhotoUnbox refuses to start if `TOKEN_ENCRYPTION_KEY` is missing or invalid. Store this key securely alongside your other secrets (not inside `/backups`) so SQLite database backups stay encrypted at rest.
+
+If you ever rotate `TOKEN_ENCRYPTION_KEY`—or upgrade from an older unencrypted database—existing accounts automatically display a **Needs Re-auth** badge; simply click **Reconnect** on each account to re-authorize and store a newly encrypted refresh token.
+:::
+
+## 3. Configure `.env` and Start with Docker Compose
+
+Copy `.env.example` and configure at least `TOKEN_ENCRYPTION_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `BASE_URL`, and `TZ`:
+
+```bash
+cp .env.example .env
+# Edit .env with your credentials and preferences
+docker compose up -d
+```
+
+Here is a minimal `docker-compose.yml` using the prebuilt GHCR image:
+
+```yaml
+services:
+  photounbox:
+    image: ghcr.io/joshshannon/photounbox:latest
+    container_name: photounbox
+    restart: unless-stopped
+    # Runs as UID/GID 1000:1000 by default; override for NAS setups if needed
+    # user: "1000:1000"
+    ports:
+      - "8080:8080"
+    environment:
+      TOKEN_ENCRYPTION_KEY: "${TOKEN_ENCRYPTION_KEY}"
+      GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID}"
+      GOOGLE_CLIENT_SECRET: "${GOOGLE_CLIENT_SECRET}"
+      BASE_URL: "https://photounbox.example.com"
+      TZ: "America/New_York"
+      DRY_RUN: "true"
+      DELETE_FROM_DRIVE: "false"
+      # Optional: protect Web UI with built-in Sign in with Google
+      # AUTH_ALLOWED_EMAILS: "alice@example.com,bob@example.com"
+      # Optional: Ntfy push notifications
+      # NTFY_URL: "http://ntfy/photounbox"
+    volumes:
+      - ./data:/data
+      - ./staging:/staging
+      - ./photos:/photos
+      - ./dupes_review:/dupes_review
+      - ./backups:/backups
+```
+
+## Non-Root User & NAS Permissions
+
+The container runs as non-root UID/GID `1000:1000` by default. Ensure the 5 mounted host directories are writable by that UID/GID, or set Docker's standard `user: "<uid>:<gid>"` override in `docker-compose.yml` for your NAS or host:
+
+| Platform | Typical `user:` Override |
+|---|---|
+| Standard Linux host | `1000:1000` (default) |
+| Unraid | `99:100` |
+| Synology DSM | `1026:100` |
+| TrueNAS SCALE | `568:568` |
+
+## Container Image Tags
+
+Multi-arch (`linux/amd64`, `linux/arm64`) images are published to `ghcr.io/joshshannon/photounbox`:
+
+| Tag | Tracks | Notes |
+|---|---|---|
+| `:latest` | Latest stable `vX.Y.Z` release | Recommended for most deployments; automatically rebuilt weekly with fresh Chainguard Wolfi security updates. |
+| `:0.3` / `:0.3.0` | Specific minor or patch release | Pin to a minor (`:0.3`) or exact (`:0.3.0`) release (`:1` is also published once `>=1.0.0`). Latest stable tags also receive weekly Wolfi base-image rebuilds. |
+| `:edge` | `main` branch | Unreleased development builds (`:sha-<commit>` also available), automatically rebuilt weekly with fresh Wolfi packages. |
+
+::: tip Optional Built-In Google OIDC Login
+Want to lock down the Web UI and `/api/*` endpoints? Set `AUTH_ALLOWED_EMAILS=alice@example.com,bob@example.com` to enable native **Sign in with Google** using your existing OAuth credentials—no external forward-auth proxy required. See [Authentication & Security](/features/authentication).
+:::
+
+Next: [Step 3–5: Connect Accounts & Schedule Takeout](/guide/takeout-setup)

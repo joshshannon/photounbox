@@ -23,12 +23,15 @@ backups/
 *.sqlite*
 *.zip
 
-# Frontend & Playwright artifacts
+# Frontend, Docs & Playwright artifacts
 frontend/node_modules/
 frontend/dist/
 frontend/playwright-report/
 frontend/test-results/
 frontend/screenshots/
+docs/node_modules/
+docs/.vitepress/dist/
+docs/.vitepress/cache/
 
 # Python artifacts
 __pycache__/
