@@ -148,10 +148,6 @@ class ScanDupesRequest(BaseModel):
     respect_ignored: bool = True
 
 
-class ReconcileEditsRequest(BaseModel):
-    dry_run: bool = True
-
-
 class LibraryPurgeRequest(BaseModel):
     ids: list[int]
     include_live_videos: bool = True
@@ -2763,17 +2759,6 @@ def create_web_app(
             "filtered": has_filters,
             "remember_ignored_pairs": remember_ignored,
         }
-
-    @app.post("/api/library/reconcile-edits")
-    def api_reconcile_edits(
-        payload: Optional[ReconcileEditsRequest] = Body(default=None),
-    ) -> dict[str, Any]:
-        dry_run = True if payload is None else bool(payload.dry_run)
-        try:
-            summary = coordinator.run_reconcile_edits(dry_run=dry_run)
-        except SyncAlreadyRunningError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        return summary.to_dict()
 
     @app.post("/api/dupes/{record_id}/purge")
     def purge_dupe(record_id: int, request: Request) -> dict[str, Any]:

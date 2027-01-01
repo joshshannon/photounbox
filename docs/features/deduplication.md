@@ -19,13 +19,6 @@ Google Photos frequently exports both an original photo and a cloud-edited varia
 | `prefer_quarantine` | Keeps the edited version in `/photos` and moves the superseded original into `/dupes_review/`. |
 | `keep_both` | Imports both the edited photo and original into `/photos`. |
 
-If you change `EDIT_POLICY` later or want to clean up an existing library retroactively, trigger **Reconcile Edits** in the Web UI or run:
-
-```bash
-docker exec -it photounbox photounbox reconcile-edits --dry-run
-docker exec -it photounbox photounbox reconcile-edits
-```
-
 ## Stage 2: Perceptual Hashing (`pHash`) & Quarantine
 
 For still images (JPEG, PNG, HEIC, WebP, etc.), PhotoUnbox computes a 64-bit perceptual hash (`ENABLE_PHASH_DEDUPE=true`) and compares candidates within `±PHASH_WINDOW_HOURS` (default `24`) of capture time up to `PHASH_THRESHOLD` Hamming distance (default `4` out of 64 bits).

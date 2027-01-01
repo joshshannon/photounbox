@@ -58,15 +58,6 @@ docker exec -it photounbox photounbox scan-dupes --threshold 8 --window-minutes 
 | `--recompute-missing` | Compute pHash from disk for active still images missing a stored `phash` in `sync.db`. |
 | `--include-previously-kept` | Re-evaluate photos previously marked "keep together" during Dupes Review. |
 
-## `reconcile-edits`
-
-Retroactively reconcile Google Photos edits (`-edited`, `-EDIT`, `~2`/`~3`) and Pixel Portraits in your existing library using the configured `EDIT_POLICY`.
-
-```bash
-docker exec -it photounbox photounbox reconcile-edits --dry-run
-docker exec -it photounbox photounbox reconcile-edits
-```
-
 ## `backup-db`
 
 Create an integrity-verified online hot backup of `/data/sync.db` into `BACKUP_DIR`, prune old snapshots according to `BACKUP_RETENTION_COUNT`, and print JSON metadata.

@@ -1096,10 +1096,10 @@ def test_per_run_log_capture_api_and_retention_pruning(app_config: AppConfig) ->
     assert not big_log.exists()
 
 
-def test_web_ui_match_reason_filter_and_reconcile_edits_endpoint(
+def test_web_ui_match_reason_filter(
     app_config: AppConfig,
 ) -> None:
-    """Verify /api/dupes match_reason filter, purge-all with match_reason, and /api/library/reconcile-edits."""
+    """Verify /api/dupes match_reason filter distinguishes Google edits from pHash duplicates."""
     app_config.edit_policy = "prefer_skip"
     app_config.photos_dir.mkdir(parents=True, exist_ok=True)
     app_config.dupes_review_dir.mkdir(parents=True, exist_ok=True)
@@ -1230,26 +1230,6 @@ def test_web_ui_match_reason_filter_and_reconcile_edits_endpoint(
     assert phash_only["total"] == 1
     assert phash_only["dupes"][0]["match_reason"] == "phash"
     assert phash_only["dupes"][0]["loser"]["original_filename"] == "IMG_2_small.jpg"
-
-    # Dry-run reconcile preview leaves files untouched
-    preview = client.post("/api/library/reconcile-edits", json={"dry_run": True})
-    assert preview.status_code == 200
-    preview_data = preview.json()
-    assert preview_data["dry_run"] is True
-    assert preview_data["groups_matched"] == 1
-    assert preview_data["dupes_originals_cleared"] == 1
-    assert edit_lose.exists()
-
-    # Live reconcile clears the superseded Google Edit original while leaving the pHash dupe untouched
-    live = client.post("/api/library/reconcile-edits", json={"dry_run": False})
-    assert live.status_code == 200
-    assert live.json()["dupes_originals_cleared"] == 1
-    assert not edit_lose.exists()
-    assert phash_lose.exists()
-
-    status_after = client.get("/api/status").json()
-    assert status_after["library"]["superseded"] == 1
-    assert status_after["library"]["quarantined"] == 1
 
 
 def test_web_ui_live_run_progress_and_summary_overlay(app_config: AppConfig) -> None:

@@ -19,7 +19,6 @@ from .config import AppConfig
 from .dedupe_db import DedupeDB, evaluate_account_freshness, should_send_stale_export_alert
 from .drive_fetcher import GoogleDriveFetcher
 from .dupe_scanner import DupeScanSummary, scan_library_for_dupes
-from .edit_reconciler import EditReconcileSummary, reconcile_existing_edits
 from .exif_writer import ExifToolWrapper
 from .logging_utils import (
     RunFileLogHandler,
@@ -682,19 +681,6 @@ class SyncCoordinator:
                     backup_dir=str(self.config.backup_dir),
                 )
             raise
-
-    def run_reconcile_edits(self, *, dry_run: bool = False) -> EditReconcileSummary:
-        """Acquire the sync lock and run retroactive Google Photos edit reconciliation."""
-        if not self._lock.acquire(blocking=False):
-            raise SyncAlreadyRunningError("Cannot reconcile edits while a sync run is in progress.")
-        try:
-            return reconcile_existing_edits(
-                self.config,
-                dry_run=dry_run,
-                exiftool=self._exiftool,
-            )
-        finally:
-            self._lock.release()
 
     def run_scan_dupes(
         self,

@@ -77,7 +77,7 @@ Full guides and reference documentation are hosted at **[joshshannon.github.io/p
 - **[Backups & Self-Healing](https://joshshannon.github.io/photounbox/features/backups)** — Integrity-verified nightly SQLite backups, `restore-db`, and disaster recovery.
 - **[Notifications & Webhooks](https://joshshannon.github.io/photounbox/features/notifications)** — Ntfy push alerts, generic JSON webhooks (`WEBHOOK_URL`), and stale Takeout renewal reminders.
 - **[Configuration & Volumes Reference](https://joshshannon.github.io/photounbox/reference/configuration)** — Complete environment variable and volume tables.
-- **[CLI Reference](https://joshshannon.github.io/photounbox/reference/cli)** — `run`, `scan-dupes`, `reconcile-edits`, `backup-db`, `restore-db`, and `rotate-key`.
+- **[CLI Reference](https://joshshannon.github.io/photounbox/reference/cli)** — `run`, `scan-dupes`, `backup-db`, `restore-db`, and `rotate-key`.
 - **[Local Development & Testing](https://joshshannon.github.io/photounbox/development/local-dev)** — Docker dev environment, Playwright E2E, pytest, and local docs preview.
 
 ---
