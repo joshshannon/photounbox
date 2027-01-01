@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 from pathlib import Path
 import sys
 import threading
@@ -14,10 +15,12 @@ import uvicorn
 
 from . import __version__
 from .backup_db import BackupIntegrityError, resolve_backup_source, restore_db_backup
-from .config import ConfigError, load_app_config
+from .config import ConfigError, _read_secret_env, load_app_config
 from .coordinator import SyncAlreadyRunningError, SyncCoordinator
+from .dedupe_db import rotate_token_encryption_key
 from .logging_utils import configure_logging
 from .scheduler import start_backup_scheduler_thread, start_scheduler_thread
+from .token_crypto import TokenDecryptionError, TokenEncryptionError
 from .web_app import create_web_app
 
 logger = logging.getLogger(__name__)
@@ -173,6 +176,43 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip saving a pre-restore safety copy of the existing /data/sync.db.",
     )
 
+    rotate_parser = subparsers.add_parser(
+        "rotate-key",
+        help="Re-encrypt stored OAuth refresh tokens in /data/sync.db from old key to new key.",
+    )
+    rotate_parser.add_argument(
+        "--old-key",
+        default=None,
+        help="Current base64 TOKEN_ENCRYPTION_KEY (defaults to container TOKEN_ENCRYPTION_KEY / *_FILE).",
+    )
+    rotate_parser.add_argument(
+        "--old-key-file",
+        default=None,
+        help="Path to file containing the current TOKEN_ENCRYPTION_KEY.",
+    )
+    rotate_parser.add_argument(
+        "--new-key",
+        default=None,
+        help="New base64 TOKEN_ENCRYPTION_KEY (or set NEW_TOKEN_ENCRYPTION_KEY / *_FILE).",
+    )
+    rotate_parser.add_argument(
+        "--new-key-file",
+        default=None,
+        help="Path to file containing the new TOKEN_ENCRYPTION_KEY.",
+    )
+    rotate_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="Verify decryption of all stored accounts and validate the new key without modifying sync.db.",
+    )
+    rotate_parser.add_argument(
+        "--no-backup",
+        action="store_true",
+        default=False,
+        help="Skip saving a pre-rotate-sync-*.db safety backup before re-encrypting.",
+    )
+
     _add_common_flags(parser)
     return parser
 
@@ -252,6 +292,74 @@ def main(argv: Optional[list[str]] = None) -> int:
             print(f"Database restore failed: {exc}", file=sys.stderr)
             return 1
         print(json.dumps(restore_res.to_dict(), indent=2))
+        return 0
+
+    if command == "rotate-key":
+        def _read_cli_key_file(path_str: str, label: str) -> str:
+            key_path = Path(path_str)
+            try:
+                if not key_path.is_file():
+                    raise ConfigError(f"{label} {path_str!r} does not exist or is not a file.")
+                content = key_path.read_text(encoding="utf-8").strip()
+            except ConfigError:
+                raise
+            except (OSError, UnicodeDecodeError) as exc:
+                raise ConfigError(
+                    f"Could not read {label} {path_str!r}: {type(exc).__name__}"
+                ) from exc
+            if not content:
+                raise ConfigError(f"{label} {path_str!r} is empty.")
+            return content
+
+        try:
+            if args.old_key and args.old_key_file:
+                raise ConfigError("Specify either --old-key or --old-key-file, not both.")
+            if args.old_key_file:
+                old_key = _read_cli_key_file(args.old_key_file, "--old-key-file")
+            elif args.old_key:
+                old_key = args.old_key.strip()
+            else:
+                old_key = config.token_encryption_key
+
+            env_new_key = _read_secret_env(os.environ, "NEW_TOKEN_ENCRYPTION_KEY")
+            new_sources = [
+                bool(args.new_key),
+                bool(args.new_key_file),
+                bool(env_new_key),
+            ]
+            if sum(new_sources) > 1:
+                raise ConfigError(
+                    "Specify only one new key source: --new-key, --new-key-file, "
+                    "or NEW_TOKEN_ENCRYPTION_KEY(_FILE)."
+                )
+            if args.new_key_file:
+                new_key = _read_cli_key_file(args.new_key_file, "--new-key-file")
+            elif args.new_key:
+                new_key = args.new_key.strip()
+            elif env_new_key:
+                new_key = env_new_key
+            else:
+                raise ConfigError(
+                    "A new key is required via --new-key-file, --new-key, "
+                    "NEW_TOKEN_ENCRYPTION_KEY, or NEW_TOKEN_ENCRYPTION_KEY_FILE."
+                )
+
+            rotate_res = rotate_token_encryption_key(
+                config.db_path,
+                old_key=old_key,
+                new_key=new_key,
+                backup_dir=config.backup_dir,
+                create_backup=not bool(args.no_backup),
+                dry_run=bool(args.dry_run),
+            )
+        except (ConfigError, FileNotFoundError) as exc:
+            print(f"Key rotation error: {exc}", file=sys.stderr)
+            return 2
+        except (TokenDecryptionError, TokenEncryptionError, BackupIntegrityError, OSError) as exc:
+            logger.error("Key rotation failed: %s", exc)
+            print(f"Key rotation failed: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(rotate_res.to_dict(), indent=2))
         return 0
 
     if command == "reconcile-edits":

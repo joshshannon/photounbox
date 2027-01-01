@@ -439,3 +439,128 @@ def test_sqlite_db_and_wal_shm_permissions_are_0600(app_config: AppConfig) -> No
                 if candidate.exists():
                     mode = stat.S_IMODE(candidate.stat().st_mode)
                     assert mode == 0o600, f"Expected 0o600 on {candidate.name}, got {oct(mode)}"
+
+
+def test_rotate_key_cli_atomically_reencrypts_and_guards_errors(
+    app_config: AppConfig, tmp_path: Path, monkeypatch
+) -> None:
+    """photounbox rotate-key re-encrypts all accounts atomically, preserves AAD, creates a safety
+    backup, skips empty needs_reauth rows, and aborts cleanly without partial writes on error."""
+    from photounbox.cli import main as cli_main
+    from photounbox.dedupe_db import rotate_token_encryption_key
+
+    old_key = app_config.token_encryption_key
+    new_key = generate_token_encryption_key()
+    third_key = generate_token_encryption_key()
+
+    with DedupeDB(app_config.db_path, token_encryption_key=old_key) as db:
+        db.upsert_account(
+            name="alice",
+            email="alice@example.com",
+            drive_folder="Takeout",
+            refresh_token="1//alice-original-refresh",
+        )
+        db.upsert_account(
+            name="bob",
+            email="bob@example.com",
+            drive_folder="Takeout",
+            refresh_token="1//bob-original-refresh",
+        )
+        # Insert an account with an empty refresh_token (simulating scrubbed needs_reauth row)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        db._conn.execute(
+            """
+            INSERT INTO accounts (
+                name, email, drive_folder, enabled, refresh_token, token_uri, scopes_json,
+                status, last_error, created_at, updated_at
+            ) VALUES ('empty_acct', 'empty@example.com', 'Takeout', 1, '', 'https://oauth2.googleapis.com/token',
+                      '[]', 'needs_reauth', 'Reconnect required', ?, ?)
+            """,
+            (now_iso, now_iso),
+        )
+        db._conn.commit()
+
+    # Record original ciphertexts so we can assert zero modification on dry-run & failure
+    def _raw_tokens() -> dict[str, str]:
+        conn = sqlite3.connect(str(app_config.db_path))
+        try:
+            return {
+                row[0]: row[1]
+                for row in conn.execute("SELECT name, refresh_token FROM accounts").fetchall()
+            }
+        finally:
+            conn.close()
+
+    orig_raw = _raw_tokens()
+
+    monkeypatch.setenv("TOKEN_ENCRYPTION_KEY", old_key)
+    monkeypatch.setenv("DATA_DIR", str(app_config.data_dir))
+    monkeypatch.setenv("BACKUP_DIR", str(app_config.backup_dir))
+    monkeypatch.setenv("STAGING_DIR", str(app_config.staging_dir))
+    monkeypatch.setenv("PHOTOS_DIR", str(app_config.photos_dir))
+    monkeypatch.setenv("DUPES_REVIEW_DIR", str(app_config.dupes_review_dir))
+
+    # 1. Reject missing new key, identical key, and conflicting new-key sources (exit code 2)
+    assert cli_main(["rotate-key"]) == 2
+    assert cli_main(["rotate-key", "--new-key", old_key]) == 2
+    new_key_file = tmp_path / "new.key"
+    new_key_file.write_text(f"  {new_key}\n", encoding="utf-8")
+    assert cli_main(["rotate-key", "--new-key", new_key, "--new-key-file", str(new_key_file)]) == 2
+
+    # 2. Wrong old key fails with exit code 1 and leaves DB completely untouched
+    wrong_key = generate_token_encryption_key()
+    assert cli_main(["rotate-key", "--old-key", wrong_key, "--new-key-file", str(new_key_file)]) == 1
+    assert _raw_tokens() == orig_raw
+
+    # 3. Dry-run succeeds with exit code 0, creates no backup, and does not touch DB
+    assert cli_main(["rotate-key", "--new-key-file", str(new_key_file), "--dry-run"]) == 0
+    assert _raw_tokens() == orig_raw
+    assert list(app_config.backup_dir.glob("pre-rotate-sync-*.db")) == []
+
+    # 4. Live rotation via NEW_TOKEN_ENCRYPTION_KEY env var re-encrypts alice & bob, skips empty_acct,
+    #    and saves a pre-rotate-sync-*.db backup still decryptable with old_key
+    monkeypatch.setenv("NEW_TOKEN_ENCRYPTION_KEY", new_key)
+    assert cli_main(["rotate-key"]) == 0
+    monkeypatch.delenv("NEW_TOKEN_ENCRYPTION_KEY")
+
+    rotated_raw = _raw_tokens()
+    assert rotated_raw["alice"] != orig_raw["alice"]
+    assert rotated_raw["bob"] != orig_raw["bob"]
+    assert rotated_raw["empty_acct"] == ""
+    assert rotated_raw["alice"].startswith(ENCRYPTED_TOKEN_PREFIX)
+    assert b"alice-original-refresh" not in app_config.db_path.read_bytes()
+
+    # Safety backup exists and decrypts cleanly with old_key
+    safety_backups = list(app_config.backup_dir.glob("pre-rotate-sync-*.db"))
+    assert len(safety_backups) == 1
+    with DedupeDB(safety_backups[0], token_encryption_key=old_key) as backup_db:
+        assert backup_db.get_account_by_name("alice").refresh_token == "1//alice-original-refresh"
+
+    # Live DB now decrypts cleanly with new_key and fails with old_key
+    with DedupeDB(app_config.db_path, token_encryption_key=new_key) as db_new:
+        assert db_new.get_account_by_name("alice").refresh_token == "1//alice-original-refresh"
+        assert db_new.get_account_by_name("bob").refresh_token == "1//bob-original-refresh"
+        empty_acc = db_new.get_account_by_name("empty_acct")
+        assert empty_acc is not None and empty_acc.refresh_token == ""
+
+    with DedupeDB(app_config.db_path, token_encryption_key=old_key) as db_old:
+        assert db_old.get_account_by_name("alice").token_decryption_error is not None
+
+    # 5. Atomic rollback verification: if one account has corrupted ciphertext, NO account is rotated
+    conn = sqlite3.connect(str(app_config.db_path))
+    try:
+        conn.execute(
+            "UPDATE accounts SET refresh_token = 'enc:aes256gcm:v1:corrupted!!!' WHERE name = 'bob'"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    before_corrupt_attempt = _raw_tokens()
+    with pytest.raises(TokenDecryptionError, match="bob"):
+        rotate_token_encryption_key(
+            app_config.db_path,
+            old_key=new_key,
+            new_key=third_key,
+            create_backup=False,
+        )
+    assert _raw_tokens() == before_corrupt_attempt

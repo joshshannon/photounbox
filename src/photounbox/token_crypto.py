@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hmac
 import os
 from typing import Optional
 
@@ -69,6 +70,11 @@ def validate_token_encryption_key(raw_key: Optional[str]) -> str:
     """
     _decode_key_bytes(raw_key)
     return (raw_key or "").strip()
+
+
+def keys_are_equal(key_a: str, key_b: str) -> bool:
+    """Return True if two valid base64 encryption keys decode to the exact same 32-byte key."""
+    return hmac.compare_digest(_decode_key_bytes(key_a), _decode_key_bytes(key_b))
 
 
 def is_encrypted_token(value: Optional[str]) -> bool:

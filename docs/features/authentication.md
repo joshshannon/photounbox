@@ -13,10 +13,29 @@ Every connected Google account's OAuth 2.0 refresh token is encrypted at rest in
 
 ### Rotating `TOKEN_ENCRYPTION_KEY`
 
-If you rotate `TOKEN_ENCRYPTION_KEY` (or migrate from an older unencrypted database):
-1. Update `TOKEN_ENCRYPTION_KEY` in your container environment and restart PhotoUnbox.
-2. Connected accounts automatically display a **Needs Re-auth** badge in the Web UI.
-3. Click **Reconnect** on each account to authorize once and persist a newly encrypted refresh token.
+Use the built-in `photounbox rotate-key` CLI command to atomically re-encrypt every connected account's refresh token under a new key **without forcing anyone to re-authorize via OAuth**:
+
+1. **Stop PhotoUnbox** so no background sync is active during rotation:
+   ```bash
+   docker compose stop photounbox
+   ```
+2. **Generate a new 32-byte key** (`openssl rand -base64 32`) and preview the rotation with `--dry-run` (by default `rotate-key` reads the current key from `TOKEN_ENCRYPTION_KEY` / `TOKEN_ENCRYPTION_KEY_FILE`, and reads the new key from `NEW_TOKEN_ENCRYPTION_KEY`, `NEW_TOKEN_ENCRYPTION_KEY_FILE`, or `--new-key-file` so keys stay out of shell history):
+   ```bash
+   NEW_KEY=$(openssl rand -base64 32)
+   docker compose run --rm -e NEW_TOKEN_ENCRYPTION_KEY="$NEW_KEY" photounbox rotate-key --dry-run
+   ```
+3. **Run the live rotation** (automatically saves an integrity-verified `pre-rotate-sync-*.db` safety backup in `/backups` first and updates all rows in a single atomic transaction):
+   ```bash
+   docker compose run --rm -e NEW_TOKEN_ENCRYPTION_KEY="$NEW_KEY" photounbox rotate-key
+   ```
+4. **Update `TOKEN_ENCRYPTION_KEY`** (or your `TOKEN_ENCRYPTION_KEY_FILE` secret) in `.env` / Compose / Komodo to the new key and start PhotoUnbox:
+   ```bash
+   docker compose up -d photounbox
+   ```
+
+::: tip Rotating without the old key (or recovering from a lost key)
+If you ever lose the old key (or swap `TOKEN_ENCRYPTION_KEY` directly without running `rotate-key`), PhotoUnbox still starts cleanly: affected accounts display a **Needs Re-auth** badge in the Web UI and recover immediately when you click **Reconnect**.
+:::
 
 ## Built-In Google OIDC Web UI Login (Optional)
 

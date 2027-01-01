@@ -96,3 +96,27 @@ docker compose run --rm photounbox restore-db photounbox-sync-20260701-020000.db
 | `--latest` | Automatically select the newest `photounbox-sync-*.db` snapshot in `BACKUP_DIR`. |
 | `--dry-run` | Verify integrity and schema and print the planned restore JSON without modifying `/data/sync.db`. |
 | `--no-safety-backup` | Skip saving a `pre-restore-sync-*.db` safety copy of the existing `/data/sync.db` before replacing it. |
+
+## `rotate-key`
+
+Atomically re-encrypt all stored Google OAuth refresh tokens in `/data/sync.db` from the current `TOKEN_ENCRYPTION_KEY` to a new key without requiring users to re-authorize via OAuth. Always stop the running container first, then update `TOKEN_ENCRYPTION_KEY` (or `TOKEN_ENCRYPTION_KEY_FILE`) before starting it again.
+
+```bash
+# Preview decryption and validate the new key (reads current key from container env)
+docker compose run --rm -e NEW_TOKEN_ENCRYPTION_KEY="<new-base64-key>" photounbox rotate-key --dry-run
+
+# Perform atomic rotation (saves a pre-rotate-sync-*.db backup in /backups first)
+docker compose run --rm -e NEW_TOKEN_ENCRYPTION_KEY="<new-base64-key>" photounbox rotate-key
+
+# Or load keys from secret files (avoids shell history / process listings)
+docker compose run --rm photounbox rotate-key --old-key-file /run/secrets/old_key --new-key-file /run/secrets/new_key
+```
+
+| Flag | Description |
+|---|---|
+| `--old-key <key>` | Current base64 `TOKEN_ENCRYPTION_KEY` (defaults to container `TOKEN_ENCRYPTION_KEY` / `TOKEN_ENCRYPTION_KEY_FILE`). |
+| `--old-key-file <path>` | Read the current encryption key from a file. |
+| `--new-key <key>` | New base64 `TOKEN_ENCRYPTION_KEY` (alternative to `NEW_TOKEN_ENCRYPTION_KEY` / `NEW_TOKEN_ENCRYPTION_KEY_FILE`). |
+| `--new-key-file <path>` | Read the new encryption key from a file. |
+| `--dry-run` | Verify decryption of every stored account with the old key and validate the new key without modifying `/data/sync.db`. |
+| `--no-backup` | Skip saving a `pre-rotate-sync-*.db` safety backup before re-encrypting. |

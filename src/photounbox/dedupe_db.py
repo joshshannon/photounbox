@@ -11,7 +11,7 @@ import sqlite3
 from typing import Any, Callable, Optional
 from zoneinfo import ZoneInfo
 
-from .config import scope_allows_drive_delete, validate_account_name
+from .config import ConfigError, scope_allows_drive_delete, validate_account_name
 from .extractor import LIVE_PHOTO_STILL_EXTS, LIVE_PHOTO_VIDEO_EXTS, VIDEO_EXTENSIONS
 from .token_crypto import (
     ENCRYPTED_TOKEN_PREFIX,
@@ -19,6 +19,8 @@ from .token_crypto import (
     TokenDecryptionError,
     TokenEncryptionError,
     account_refresh_token_aad,
+    keys_are_equal,
+    validate_token_encryption_key,
 )
 
 LATEST_SCHEMA_VERSION = 5
@@ -2548,3 +2550,133 @@ class DedupeDB:
     def list_all(self) -> list[MediaRecord]:
         cur = self._conn.execute("SELECT * FROM media_files ORDER BY id ASC")
         return [_row_to_record(r) for r in cur.fetchall()]
+
+
+PRE_ROTATE_BACKUP_PREFIX = "pre-rotate-sync-"
+
+
+@dataclass(frozen=True)
+class KeyRotationResult:
+    """Summary returned by rotate_token_encryption_key()."""
+
+    db_path: Path
+    accounts_total: int
+    accounts_rotated: int
+    accounts_skipped_empty: int
+    backup_path: Optional[Path]
+    dry_run: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "db_path": str(self.db_path),
+            "accounts_total": self.accounts_total,
+            "accounts_rotated": self.accounts_rotated,
+            "accounts_skipped_empty": self.accounts_skipped_empty,
+            "backup_path": str(self.backup_path) if self.backup_path else None,
+            "dry_run": self.dry_run,
+        }
+
+
+def rotate_token_encryption_key(
+    db_path: Path,
+    *,
+    old_key: str,
+    new_key: str,
+    backup_dir: Optional[Path] = None,
+    create_backup: bool = True,
+    dry_run: bool = False,
+    now: Optional[datetime] = None,
+) -> KeyRotationResult:
+    """Atomically re-encrypt all stored OAuth refresh tokens in `db_path` from `old_key` to `new_key`.
+
+    Decrypts and validates every account row before modifying the database. If any account fails
+    decryption or AAD verification, no rows are modified and TokenDecryptionError is raised.
+    """
+    clean_old = validate_token_encryption_key(old_key)
+    clean_new = validate_token_encryption_key(new_key)
+    if keys_are_equal(clean_old, clean_new):
+        raise ConfigError("New TOKEN_ENCRYPTION_KEY must be different from the current key.")
+    if not db_path.is_file():
+        raise FileNotFoundError(f"SQLite database not found at {db_path}")
+
+    old_cipher = TokenCipher(clean_old)
+    new_cipher = TokenCipher(clean_new)
+    ts = now if now is not None else datetime.now(timezone.utc)
+    now_iso = ts.isoformat()
+
+    with DedupeDB(db_path, token_encryption_key=clean_old) as db:
+        rows = db._conn.execute(
+            "SELECT id, name, refresh_token FROM accounts ORDER BY id ASC"
+        ).fetchall()
+
+        accounts_total = len(rows)
+        accounts_skipped_empty = 0
+        reencrypted: list[tuple[str, str, int]] = []
+
+        for row in rows:
+            acc_id = int(row["id"])
+            acc_name = str(row["name"])
+            stored = row["refresh_token"]
+            if not stored:
+                accounts_skipped_empty += 1
+                continue
+            aad = account_refresh_token_aad(acc_name)
+            try:
+                plaintext = old_cipher.decrypt(stored, associated_data=aad)
+            except TokenDecryptionError as exc:
+                raise TokenDecryptionError(
+                    f"Failed to decrypt refresh token for account {acc_name!r} with the old key: {exc}"
+                ) from exc
+            new_ciphertext = new_cipher.encrypt(plaintext, associated_data=aad)
+            # Round-trip verify before touching SQLite
+            if new_cipher.decrypt(new_ciphertext, associated_data=aad) != plaintext:
+                raise TokenEncryptionError(
+                    f"Post-encryption verification failed for account {acc_name!r}."
+                )
+            reencrypted.append((new_ciphertext, now_iso, acc_id))
+
+        if dry_run:
+            return KeyRotationResult(
+                db_path=db_path,
+                accounts_total=accounts_total,
+                accounts_rotated=len(reencrypted),
+                accounts_skipped_empty=accounts_skipped_empty,
+                backup_path=None,
+                dry_run=True,
+            )
+
+        backup_path: Optional[Path] = None
+        if create_backup:
+            from .backup_db import create_hot_sqlite_copy
+
+            stamp = ts.strftime("%Y%m%d-%H%M%S")
+            target_dir = backup_dir if backup_dir is not None else db_path.parent
+            target_dir.mkdir(parents=True, exist_ok=True)
+            candidate = target_dir / f"{PRE_ROTATE_BACKUP_PREFIX}{stamp}.db"
+            suffix = 1
+            while candidate.exists():
+                candidate = target_dir / f"{PRE_ROTATE_BACKUP_PREFIX}{stamp}-{suffix:02d}.db"
+                suffix += 1
+            create_hot_sqlite_copy(db_path, candidate)
+            backup_path = candidate
+
+        if reencrypted:
+            with db._conn:
+                db._conn.executemany(
+                    "UPDATE accounts SET refresh_token = ?, updated_at = ? WHERE id = ?",
+                    reencrypted,
+                )
+            try:
+                db._conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            except sqlite3.Error:
+                pass
+            _tighten_sqlite_file_modes(db_path)
+
+    return KeyRotationResult(
+        db_path=db_path,
+        accounts_total=accounts_total,
+        accounts_rotated=len(reencrypted),
+        accounts_skipped_empty=accounts_skipped_empty,
+        backup_path=backup_path,
+        dry_run=False,
+    )
