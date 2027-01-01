@@ -28,6 +28,7 @@ from .drive_fetcher import (
 from .exif_writer import ExifToolError, ExifToolWrapper
 from .extractor import (
     DiscoveredMedia,
+    ExtractionByteBudget,
     ExtractionError,
     InsufficientDiskSpaceError,
     check_pre_download_disk_space,
@@ -505,6 +506,7 @@ class SyncPipeline:
         extract_workers = max(1, min(int(self.config.extract_workers), len(batch.remote_files)))
         pipeline_abort = threading.Event()
         path_locks = [threading.Lock() for _ in range(256)]
+        byte_budget = ExtractionByteBudget.from_target_dir(work_dir)
         extract_futures: list[Future[int]] = []
         futures_lock = threading.Lock()
         first_extract_error: list[BaseException] = []
@@ -519,6 +521,7 @@ class SyncPipeline:
                     cancel_event=self.cancel_event,
                     abort_event=pipeline_abort,
                     progress=self.progress,
+                    byte_budget=byte_budget,
                 )
             except BaseException as exc:
                 pipeline_abort.set()

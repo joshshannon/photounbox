@@ -1184,3 +1184,130 @@ def test_parallel_extract_batch_zips_and_worker_thread_log_capture(
     assert "Extracting p2.zip" in log_text
     assert "Extracting p3.zip" in log_text
     assert "UNRELATED_THREAD_MSG" not in log_text
+
+
+def test_zip_extraction_rejects_symlinks_special_files_and_path_traversal(tmp_path: Path) -> None:
+    """Zip extraction must block Unix symlinks, special files, zip-slip, and pre-existing symlink dirs."""
+    import stat
+    import zipfile
+    from photounbox.extractor import ExtractionError, extract_single_zip
+
+    # 1. Unix symlink member
+    sym_zip = tmp_path / "symlink.zip"
+    with zipfile.ZipFile(sym_zip, "w") as zf:
+        info = zipfile.ZipInfo("Takeout/link.jpg")
+        info.create_system = 3
+        info.external_attr = (stat.S_IFLNK | 0o777) << 16
+        zf.writestr(info, "/etc/passwd")
+    out_sym = tmp_path / "out_sym"
+    with pytest.raises(ExtractionError, match="symlink"):
+        extract_single_zip(sym_zip, out_sym)
+    assert not list(out_sym.rglob("*"))
+
+    # 2. Unix FIFO / special-file member
+    fifo_zip = tmp_path / "fifo.zip"
+    with zipfile.ZipFile(fifo_zip, "w") as zf:
+        info = zipfile.ZipInfo("Takeout/pipe")
+        info.create_system = 3
+        info.external_attr = (stat.S_IFIFO | 0o644) << 16
+        zf.writestr(info, b"")
+    with pytest.raises(ExtractionError, match="special-file"):
+        extract_single_zip(fifo_zip, tmp_path / "out_fifo")
+
+    # 3. Zip-slip, absolute, and drive-letter member names (plus direct null-byte check)
+    from photounbox.extractor import _validate_zip_member
+
+    for idx, bad_name in enumerate(("../escape.txt", "/etc/passwd", "C:/windows/evil.txt")):
+        bad_zip = tmp_path / f"bad_{idx}.zip"
+        with zipfile.ZipFile(bad_zip, "w") as zf:
+            info = zipfile.ZipInfo(bad_name)
+            zf.writestr(info, b"nope")
+        with pytest.raises(ExtractionError, match="Unsafe"):
+            extract_single_zip(bad_zip, tmp_path / f"out_bad_{idx}")
+
+    null_info = zipfile.ZipInfo("Takeout/ok.jpg")
+    null_info.filename = "Takeout/bad\x00.jpg"
+    with pytest.raises(ExtractionError, match="Unsafe"):
+        _validate_zip_member(null_info, (tmp_path / "out_null").resolve(), tmp_path / "null.zip")
+
+    # 4. Pre-existing symlink directory inside extract_dir must not be traversed
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    trapped_out = tmp_path / "out_trapped"
+    trapped_out.mkdir()
+    (trapped_out / "Takeout").symlink_to(outside)
+    normal_zip = write_zip(tmp_path / "normal.zip", {"Takeout/photo.jpg": b"data"})
+    with pytest.raises(ExtractionError, match="through symlink"):
+        extract_single_zip(normal_zip, trapped_out)
+    assert not (outside / "photo.jpg").exists()
+
+
+def test_zip_extraction_blocks_lying_header_and_zip_bomb_ceilings(tmp_path: Path) -> None:
+    """Extraction enforces actual per-member file_size, compression ratio above floor, and byte budgets."""
+    import struct
+    import zipfile
+    from photounbox.extractor import ExtractionError, extract_batch_zips, extract_single_zip
+
+    # 1. Crafted zip with lying file_size header (claims 16 bytes, stream expands to 16 KiB)
+    # Use deterministic incompressible bytes so compressed stream spans multiple ZipExtFile
+    # read buffers and triggers our runtime declared-size guard mid-stream before CRC EOF.
+    import hashlib
+
+    real_payload = b"".join(hashlib.sha256(i.to_bytes(4, "big")).digest() for i in range(512))
+    raw_zip_path = tmp_path / "lying.zip"
+    with zipfile.ZipFile(raw_zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("Takeout/bomb.txt", real_payload)
+
+    raw_bytes = bytearray(raw_zip_path.read_bytes())
+    real_len_le = struct.pack("<I", len(real_payload))
+    fake_len_le = struct.pack("<I", 16)
+    # Patch uncompressed size in both local file header (offset 22) and central directory (offset +24)
+    lh_idx = raw_bytes.index(b"PK\x03\x04")
+    assert raw_bytes[lh_idx + 22 : lh_idx + 26] == real_len_le
+    raw_bytes[lh_idx + 22 : lh_idx + 26] = fake_len_le
+    cd_idx = raw_bytes.index(b"PK\x01\x02")
+    assert raw_bytes[cd_idx + 24 : cd_idx + 28] == real_len_le
+    raw_bytes[cd_idx + 24 : cd_idx + 28] = fake_len_le
+    raw_zip_path.write_bytes(raw_bytes)
+
+    out_lying = tmp_path / "out_lying"
+    with pytest.raises(ExtractionError, match="exceeded declared size|Bad CRC-32"):
+        extract_single_zip(raw_zip_path, out_lying)
+    assert not (out_lying / "Takeout" / "bomb.txt").exists()
+
+    # 2. Small highly-compressible archive extracts cleanly under default 100 MiB floor,
+    #    but fails ratio check when floor is lowered below its uncompressed size
+    comp_zip = tmp_path / "compressible.zip"
+    with zipfile.ZipFile(comp_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("Takeout/repeat.json", b'{"title":"a"}' * 5000)  # ~65 KB -> <500 bytes compressed
+    out_small = tmp_path / "out_small"
+    assert extract_single_zip(comp_zip, out_small) == len(b'{"title":"a"}' * 5000)
+    assert (out_small / "Takeout" / "repeat.json").is_file()
+
+    with pytest.raises(ExtractionError, match="Suspected zip bomb"):
+        extract_single_zip(
+            comp_zip,
+            tmp_path / "out_ratio_fail",
+            ratio_floor_bytes=1024,
+            max_compression_ratio=20,
+        )
+    with pytest.raises(ExtractionError, match="Suspected zip bomb"):
+        check_staging_disk_space(
+            [comp_zip],
+            tmp_path,
+            ratio_floor_bytes=1024,
+            max_compression_ratio=20,
+        )
+
+    # 3. Runtime max_extract_bytes ceiling aborts mid-stream and cleans up partial file
+    cap_zip = write_zip(tmp_path / "cap.zip", {"Takeout/big.bin": b"X" * 4096})
+    out_cap = tmp_path / "out_cap"
+    with pytest.raises(ExtractionError, match="byte limit exceeded"):
+        extract_single_zip(cap_zip, out_cap, max_extract_bytes=1024)
+    assert not (out_cap / "Takeout" / "big.bin").exists()
+
+    # 4. Shared byte budget across parallel batch extraction workers
+    p1 = write_zip(tmp_path / "part1.zip", {"Takeout/a.bin": b"1" * 1000})
+    p2 = write_zip(tmp_path / "part2.zip", {"Takeout/b.bin": b"2" * 1000})
+    with pytest.raises(ExtractionError, match="byte limit exceeded"):
+        extract_batch_zips([p1, p2], tmp_path / "out_batch_cap", max_workers=2, max_extract_bytes=1500)

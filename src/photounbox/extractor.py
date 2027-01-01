@@ -5,9 +5,10 @@ from __future__ import annotations
 from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 import logging
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
+import stat
 import threading
 from typing import Optional
 import zipfile
@@ -81,6 +82,129 @@ LIVE_PHOTO_STILL_EXTS: frozenset[str] = frozenset({".heic", ".heif", ".jpg", ".j
 LIVE_PHOTO_VIDEO_EXTS: frozenset[str] = frozenset({".mov", ".mp4"})
 
 YEAR_FOLDER_RE = re.compile(r"^Photos from \d{4}$", re.IGNORECASE)
+WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+
+# Zip-bomb & extraction safety ceilings (enforced at runtime, not trusting zip headers alone)
+ZIP_BOMB_RATIO_FLOOR_BYTES = 100 * 1024 * 1024  # 100 MiB minimum before ratio checks apply
+ZIP_BOMB_MAX_COMPRESSION_RATIO = 100  # Max uncompressed:compressed ratio above floor
+ZIP_EXTRACT_FREE_SPACE_RATIO = 0.90  # Never consume >90% of available staging free space
+EXTRACT_CHUNK_BYTES = 4 * 1024 * 1024
+
+
+class ExtractionByteBudget:
+    """Thread-safe shared runtime byte ceiling across concurrent zip extraction workers."""
+
+    def __init__(self, max_bytes: int) -> None:
+        self.max_bytes = max(0, int(max_bytes))
+        self._lock = threading.Lock()
+        self._used_bytes = 0
+
+    @classmethod
+    def from_target_dir(
+        cls,
+        target_dir: Path,
+        *,
+        max_bytes: Optional[int] = None,
+        free_space_ratio: float = ZIP_EXTRACT_FREE_SPACE_RATIO,
+    ) -> "ExtractionByteBudget":
+        if max_bytes is not None:
+            return cls(max_bytes)
+        available = _available_disk_bytes(target_dir)
+        return cls(int(available * free_space_ratio))
+
+    @property
+    def used_bytes(self) -> int:
+        with self._lock:
+            return self._used_bytes
+
+    def consume(self, delta: int, *, zpath: Path) -> int:
+        if delta <= 0:
+            return self.used_bytes
+        with self._lock:
+            self._used_bytes += delta
+            if self._used_bytes > self.max_bytes:
+                raise ExtractionError(
+                    f"Extraction byte limit exceeded while extracting {zpath.name}: "
+                    f"{_format_bytes(self._used_bytes)} > limit {_format_bytes(self.max_bytes)}"
+                )
+            return self._used_bytes
+
+
+def _available_disk_bytes(target_dir: Path) -> int:
+    check_path = target_dir
+    while not check_path.exists() and check_path.parent != check_path:
+        check_path = check_path.parent
+    return shutil.disk_usage(check_path).free
+
+
+def _check_compression_ratio(
+    uncompressed_bytes: int,
+    compressed_bytes: int,
+    zpath: Path,
+    *,
+    ratio_floor_bytes: int = ZIP_BOMB_RATIO_FLOOR_BYTES,
+    max_ratio: int = ZIP_BOMB_MAX_COMPRESSION_RATIO,
+) -> None:
+    if uncompressed_bytes <= ratio_floor_bytes:
+        return
+    effective_compressed = max(1, int(compressed_bytes))
+    if uncompressed_bytes > effective_compressed * max_ratio:
+        raise ExtractionError(
+            f"Suspected zip bomb in {zpath.name}: {_format_bytes(uncompressed_bytes)} uncompressed "
+            f"from {_format_bytes(compressed_bytes)} archive exceeds {max_ratio}x ratio limit"
+        )
+
+
+def _validate_zip_member(
+    member: zipfile.ZipInfo,
+    resolved_root: Path,
+    zpath: Path,
+) -> Path:
+    """Validate zip member metadata and path against symlinks, special files, and zip-slip."""
+    raw_name = member.filename
+    if not raw_name or "\x00" in raw_name:
+        raise ExtractionError(f"Unsafe zip member path {raw_name!r} in {zpath}")
+    if raw_name.startswith(("/", "\\")) or WINDOWS_DRIVE_RE.match(raw_name):
+        raise ExtractionError(f"Unsafe absolute zip member path {raw_name!r} in {zpath}")
+
+    unix_mode = member.external_attr >> 16
+    if unix_mode != 0:
+        if stat.S_ISLNK(unix_mode):
+            raise ExtractionError(f"Unsafe zip symlink member {raw_name!r} in {zpath}")
+        if (
+            stat.S_ISFIFO(unix_mode)
+            or stat.S_ISCHR(unix_mode)
+            or stat.S_ISBLK(unix_mode)
+            or stat.S_ISSOCK(unix_mode)
+        ):
+            raise ExtractionError(f"Unsafe zip special-file member {raw_name!r} in {zpath}")
+
+    normalized = raw_name.replace("\\", "/")
+    rel_parts = [p for p in PurePosixPath(normalized).parts if p not in ("", ".")]
+    if any(p == ".." for p in rel_parts):
+        raise ExtractionError(f"Unsafe zip member path {raw_name!r} in {zpath}")
+    if not rel_parts:
+        if member.is_dir():
+            return resolved_root
+        raise ExtractionError(f"Unsafe zip member path {raw_name!r} in {zpath}")
+
+    # Verify no existing parent or target path component inside extract_dir is a symlink
+    cur = resolved_root
+    for part in rel_parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise ExtractionError(
+                f"Refusing to extract through symlink {cur} for member {raw_name!r} in {zpath}"
+            )
+
+    member_path = cur.resolve()
+    try:
+        member_path.relative_to(resolved_root)
+    except ValueError as exc:
+        raise ExtractionError(f"Unsafe zip member path {raw_name!r} in {zpath}") from exc
+    if not member.is_dir() and member_path == resolved_root:
+        raise ExtractionError(f"Unsafe zip member path {raw_name!r} in {zpath}")
+    return member_path
 
 
 class InsufficientDiskSpaceError(RuntimeError):
@@ -127,6 +251,8 @@ def check_staging_disk_space(
     target_dir: Path,
     *,
     multiplier: float = 2.5,
+    ratio_floor_bytes: int = ZIP_BOMB_RATIO_FLOOR_BYTES,
+    max_compression_ratio: int = ZIP_BOMB_MAX_COMPRESSION_RATIO,
 ) -> tuple[int, int]:
     """Verify sufficient free disk space before extracting a multi-part batch.
 
@@ -137,13 +263,21 @@ def check_staging_disk_space(
     for zpath in zip_paths:
         if not zpath.exists():
             raise ExtractionError(f"Zip archive not found: {zpath}")
-        total_compressed += zpath.stat().st_size
+        part_compressed = zpath.stat().st_size
+        total_compressed += part_compressed
         try:
             with zipfile.ZipFile(zpath, "r") as zf:
-                for info in zf.infolist():
-                    total_uncompressed += max(0, info.file_size)
+                part_uncompressed = sum(max(0, info.file_size) for info in zf.infolist())
         except zipfile.BadZipFile as exc:
             raise ExtractionError(f"Corrupt zip archive {zpath}: {exc}") from exc
+        _check_compression_ratio(
+            part_uncompressed,
+            part_compressed,
+            zpath,
+            ratio_floor_bytes=ratio_floor_bytes,
+            max_ratio=max_compression_ratio,
+        )
+        total_uncompressed += part_uncompressed
 
     required = max(
         int(total_uncompressed * 1.25),
@@ -219,6 +353,10 @@ def extract_single_zip(
     cancel_event: Optional[threading.Event] = None,
     abort_event: Optional[threading.Event] = None,
     progress: Optional[RunProgressTracker] = None,
+    max_extract_bytes: Optional[int] = None,
+    byte_budget: Optional[ExtractionByteBudget] = None,
+    ratio_floor_bytes: int = ZIP_BOMB_RATIO_FLOOR_BYTES,
+    max_compression_ratio: int = ZIP_BOMB_MAX_COMPRESSION_RATIO,
 ) -> int:
     """Extract one zip archive safely into `extract_dir` (thread-safe when `path_locks` is shared)."""
 
@@ -234,6 +372,10 @@ def extract_single_zip(
 
     extract_dir.mkdir(parents=True, exist_ok=True)
     resolved_root = extract_dir.resolve()
+    compressed_size = zpath.stat().st_size
+    budget = byte_budget or ExtractionByteBudget.from_target_dir(
+        extract_dir, max_bytes=max_extract_bytes
+    )
     logger.info("Extracting %s -> %s", zpath.name, extract_dir)
 
     extracted_bytes = 0
@@ -243,6 +385,14 @@ def extract_single_zip(
         with zipfile.ZipFile(zpath, "r") as zf:
             members = zf.infolist()
             part_uncompressed = sum(max(0, m.file_size) for m in members)
+
+            _check_compression_ratio(
+                part_uncompressed,
+                compressed_size,
+                zpath,
+                ratio_floor_bytes=ratio_floor_bytes,
+                max_ratio=max_compression_ratio,
+            )
 
             if check_part_disk_space and part_uncompressed > 0:
                 check_path = extract_dir
@@ -269,14 +419,7 @@ def extract_single_zip(
 
             for member in members:
                 _check_stop()
-                # Normalize and defend against zip-slip path traversal
-                member_path = (resolved_root / member.filename).resolve()
-                try:
-                    member_path.relative_to(resolved_root)
-                except ValueError as exc:
-                    raise ExtractionError(
-                        f"Unsafe zip member path {member.filename!r} in {zpath}"
-                    ) from exc
+                member_path = _validate_zip_member(member, resolved_root, zpath)
 
                 if member.is_dir():
                     member_path.mkdir(parents=True, exist_ok=True)
@@ -288,28 +431,57 @@ def extract_single_zip(
                     if path_locks
                     else None
                 )
+                declared_size = max(0, int(member.file_size))
 
                 def _write_member() -> None:
                     nonlocal extracted_bytes, last_reported_bytes
-                    with zf.open(member, "r") as src, open(member_path, "wb") as dst:
-                        while True:
-                            _check_stop()
-                            chunk = src.read(4 * 1024 * 1024)
-                            if not chunk:
-                                break
-                            dst.write(chunk)
-                            extracted_bytes += len(chunk)
-                            if progress is not None and (
-                                extracted_bytes - last_reported_bytes >= 2 * 1024 * 1024
-                            ):
-                                last_reported_bytes = extracted_bytes
-                                progress.update_stage_part(
-                                    "extracting",
-                                    zpath.name,
-                                    bytes_done=extracted_bytes,
-                                    bytes_total=part_uncompressed,
-                                    active=True,
+                    member_bytes = 0
+                    try:
+                        with zf.open(member, "r") as src, open(member_path, "wb") as dst:
+                            while True:
+                                _check_stop()
+                                read_size = min(
+                                    EXTRACT_CHUNK_BYTES,
+                                    (declared_size - member_bytes) + 1,
                                 )
+                                chunk = src.read(read_size)
+                                if not chunk:
+                                    break
+                                chunk_len = len(chunk)
+                                member_bytes += chunk_len
+                                if member_bytes > declared_size:
+                                    raise ExtractionError(
+                                        f"Zip member {member.filename!r} in {zpath.name} exceeded "
+                                        f"declared size ({_format_bytes(member_bytes)} > "
+                                        f"{_format_bytes(declared_size)})"
+                                    )
+                                extracted_bytes += chunk_len
+                                _check_compression_ratio(
+                                    extracted_bytes,
+                                    compressed_size,
+                                    zpath,
+                                    ratio_floor_bytes=ratio_floor_bytes,
+                                    max_ratio=max_compression_ratio,
+                                )
+                                budget.consume(chunk_len, zpath=zpath)
+                                dst.write(chunk)
+                                if progress is not None and (
+                                    extracted_bytes - last_reported_bytes >= 2 * 1024 * 1024
+                                ):
+                                    last_reported_bytes = extracted_bytes
+                                    progress.update_stage_part(
+                                        "extracting",
+                                        zpath.name,
+                                        bytes_done=extracted_bytes,
+                                        bytes_total=part_uncompressed,
+                                        active=True,
+                                    )
+                    except BaseException:
+                        try:
+                            member_path.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                        raise
 
                 if lock is not None:
                     with lock:
@@ -341,10 +513,12 @@ def extract_batch_zips(
     cancel_event: Optional[threading.Event] = None,
     progress: Optional[RunProgressTracker] = None,
     thread_name_prefix: Optional[str] = None,
+    max_extract_bytes: Optional[int] = None,
 ) -> Path:
     """Extract all zip parts of a Takeout batch into one unified working directory."""
     extract_dir.mkdir(parents=True, exist_ok=True)
     check_staging_disk_space(zip_paths, extract_dir, multiplier=disk_space_multiplier)
+    budget = ExtractionByteBudget.from_target_dir(extract_dir, max_bytes=max_extract_bytes)
 
     if progress is not None:
         parts_info: list[tuple[str, int]] = []
@@ -372,6 +546,7 @@ def extract_batch_zips(
                 check_part_disk_space=False,
                 cancel_event=cancel_event,
                 progress=progress,
+                byte_budget=budget,
             )
     else:
         path_locks = [threading.Lock() for _ in range(256)]
@@ -389,6 +564,7 @@ def extract_batch_zips(
                     cancel_event=cancel_event,
                     abort_event=abort_event,
                     progress=progress,
+                    byte_budget=budget,
                 ): zpath
                 for zpath in zip_paths
             }
