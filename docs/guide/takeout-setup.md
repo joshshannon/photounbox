@@ -20,9 +20,9 @@ Log in to [Google Takeout](https://takeout.google.com/) separately for **each** 
 1. Click **Deselect all**, then check **only Google Photos**.
 2. Click **Next step**.
 3. Configure delivery:
-   - **Destination:** **Add to Drive** (Google automatically saves zips into the `Takeout/` folder on Drive).
+   - **Destination:** **Add to Drive** (Google automatically saves archives into the `Takeout/` folder on Drive).
    - **Frequency:** **Export every 2 months for 1 year** (or monthly if offered) and choose **incremental / new and updated data** where available.
-   - **File type & size:** `.zip` (e.g. `10 GB` or `50 GB` split size—multi-part archives are handled automatically).
+   - **File type & size:** `.zip` or `.tgz` (e.g. `10 GB` or `50 GB` split size—multi-part archives in `.zip`, `.tgz`, and `.tar.gz` are all handled automatically; `.tgz` is especially well-suited for Linux/NAS hosts and large splits).
 4. Click **Create export**.
 
 ::: tip Annual Renewal Tracking

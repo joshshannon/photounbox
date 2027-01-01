@@ -13,10 +13,10 @@ docker exec -it photounbox photounbox run --dry-run
 # Sync a single connected account
 docker exec -it photounbox photounbox run --account alice --dry-run
 
-# Process only manually staged zips in /staging (skip Google Drive)
+# Process only manually staged archives in /staging (skip Google Drive)
 docker exec -it photounbox photounbox run --local-only
 
-# Keep downloaded/local .zip files in /staging after completion
+# Keep downloaded/local .zip/.tgz files in /staging after completion
 docker exec -it photounbox photounbox run --keep-staging-zips
 
 # Re-process a specific batch even if already marked completed in sync.db
@@ -27,7 +27,7 @@ docker exec -it photounbox photounbox run --force-resync --batch takeout-2026122
 |---|---|
 | `--account <name>` | Process only a single connected account name (or local staging subfolder). |
 | `--dry-run` | Override `DRY_RUN=true` for this run. |
-| `--local-only` | Skip Google Drive API polling and only process local `.zip` archives in `/staging`. |
+| `--local-only` | Skip Google Drive API polling and only process local `.zip`, `.tgz`, or `.tar.gz` archives in `/staging`. |
 | `--keep-staging-zips` | Override `KEEP_STAGING_ZIPS=true` for this run. |
 | `--force-resync` | Re-process Takeout batches even if already marked completed in `/data/sync.db`. |
 | `--batch <id>` | Limit sync to a single Takeout batch ID (e.g. `takeout-20261229T030000Z`). |

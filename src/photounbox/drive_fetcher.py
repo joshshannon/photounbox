@@ -27,13 +27,22 @@ from .logging_utils import RunProgressTracker
 
 logger = logging.getLogger(__name__)
 
-# Matches Google Takeout zip naming:
+# Matches Google Takeout archive naming:
 #   takeout-20260301T080015Z-001.zip
 #   takeout-20260301T080015Z-3-001.zip
+#   takeout-20260301T080015Z-001.tgz
+#   takeout-20260301T080015Z-3-001.tar.gz
+ARCHIVE_SUFFIXES: tuple[str, ...] = (".zip", ".tgz", ".tar.gz")
+
 TAKEOUT_ZIP_RE = re.compile(
-    r"^(takeout-\d{8}T\d{6}Z(?:-\d+)?)-(\d+)\.zip$",
+    r"^(takeout-\d{8}T\d{6}Z(?:-\d+)?)-(\d+)\.(?:zip|tgz|tar\.gz)$",
     re.IGNORECASE,
 )
+
+
+def is_supported_archive_name(filename: str) -> bool:
+    """Return True if `filename` has a supported Takeout archive extension (.zip, .tgz, .tar.gz)."""
+    return filename.lower().endswith(ARCHIVE_SUFFIXES)
 
 DOWNLOAD_CHUNK_SIZE = 16 * 1024 * 1024  # 16 MB chunks (legacy MediaIoBaseDownload fallback)
 STREAM_READ_CHUNK_SIZE = 1024 * 1024  # 1 MB streaming read buffer
@@ -54,7 +63,7 @@ class DriveAuthError(DriveFetchError):
 
 @dataclass(frozen=True)
 class RemoteZipFile:
-    """Metadata for a single .zip object in Google Drive."""
+    """Metadata for a single Takeout archive (.zip, .tgz, .tar.gz) in Google Drive."""
 
     file_id: str
     name: str
@@ -80,13 +89,16 @@ class ExportBatch:
 
 
 def parse_takeout_zip_name(filename: str) -> tuple[str, Optional[int]]:
-    """Extract (batch_id, part_number) from a Takeout zip filename.
+    """Extract (batch_id, part_number) from a Takeout archive filename (.zip, .tgz, .tar.gz).
 
-    Non-Takeout zip names return (stem, None) and are treated as single-part batches.
+    Non-Takeout archive names return (stem, None) and are treated as single-part batches.
     """
     match = TAKEOUT_ZIP_RE.match(filename)
     if match:
         return match.group(1), int(match.group(2))
+    lower = filename.lower()
+    if lower.endswith(".tar.gz"):
+        return filename[:-7], None
     return Path(filename).stem, None
 
 
@@ -378,7 +390,7 @@ class GoogleDriveFetcher:
             if size_val is not None:
                 folder_total_bytes += size_val
             name = str(item.get("name", ""))
-            if not name.lower().endswith(".zip"):
+            if not is_supported_archive_name(name):
                 continue
             folder_zip_count += 1
             if size_val is not None:
@@ -519,7 +531,7 @@ class GoogleDriveFetcher:
             if item.get("mimeType") == "application/vnd.google-apps.folder":
                 continue
             name = str(item.get("name", ""))
-            if not name.lower().endswith(".zip"):
+            if not is_supported_archive_name(name):
                 continue
             batch_id, part_num = parse_takeout_zip_name(name)
             size = int(item.get("size", -1)) if item.get("size") is not None else -1
@@ -1132,12 +1144,12 @@ def discover_local_inbox_batches(
     account_filter: Optional[str] = None,
     exclude_keys: Optional[set[tuple[str, str]]] = None,
 ) -> list[ExportBatch]:
-    """Discover manually dropped .zip archives in /staging for local-inbox fallback mode.
+    """Discover manually dropped Takeout archives (.zip, .tgz, .tar.gz) in /staging.
 
     Supported layouts inside staging_dir:
-      - /staging/*.zip                     -> account="local"
-      - /staging/<account>/*.zip           -> account=<account>
-      - /staging/<account>/<batch_id>/*.zip -> account=<account>, batch_id=<batch_id>
+      - /staging/*.(zip|tgz|tar.gz)                     -> account="local"
+      - /staging/<account>/*.(zip|tgz|tar.gz)           -> account=<account>
+      - /staging/<account>/<batch_id>/*.(zip|tgz|tar.gz) -> account=<account>, batch_id=<batch_id>
     """
     if not staging_dir.exists():
         return []
@@ -1157,18 +1169,18 @@ def discover_local_inbox_batches(
     for child in sorted(staging_dir.iterdir()):
         if child.name.startswith(".") or child.name.startswith("_work"):
             continue
-        if child.is_file() and child.suffix.lower() == ".zip":
+        if child.is_file() and is_supported_archive_name(child.name):
             _add_zip("local", child)
         elif child.is_dir():
             account_name = child.name
             for sub in sorted(child.iterdir()):
                 if sub.name.startswith(".") or sub.name.startswith("_work"):
                     continue
-                if sub.is_file() and sub.suffix.lower() == ".zip":
+                if sub.is_file() and is_supported_archive_name(sub.name):
                     _add_zip(account_name, sub)
                 elif sub.is_dir():
                     for grand in sorted(sub.iterdir()):
-                        if grand.is_file() and grand.suffix.lower() == ".zip":
+                        if grand.is_file() and is_supported_archive_name(grand.name):
                             _add_zip(account_name, grand, explicit_batch=sub.name)
 
     batches: list[ExportBatch] = []

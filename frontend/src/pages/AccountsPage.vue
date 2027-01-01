@@ -105,7 +105,8 @@
       <div class="text-h6 font-weight-bold mb-2">No Google accounts connected yet</div>
       <div class="text-body-2 text-medium-emphasis mx-auto mb-5" style="max-width: 480px">
         Connect one or more Google accounts via OAuth 2.0 to automatically fetch scheduled Google
-        Photos Takeout archives, or drop <code class="mono-code">.zip</code> files into
+        Photos Takeout archives, or drop <code class="mono-code">.zip</code> /
+        <code class="mono-code">.tgz</code> files into
         <code class="mono-code">/staging</code> for local-only mode.
       </div>
       <div
@@ -511,7 +512,7 @@
                     {{ driveStatuses[acc.id].folder!.total_files === 1 ? 'file' : 'files' }}
                     <span v-if="driveStatuses[acc.id].folder!.zip_count > 0">
                       · {{ driveStatuses[acc.id].folder!.zip_count }}
-                      {{ driveStatuses[acc.id].folder!.zip_count === 1 ? 'zip' : 'zips' }}
+                      {{ driveStatuses[acc.id].folder!.zip_count === 1 ? 'archive' : 'archives' }}
                       ({{ formatBytes(driveStatuses[acc.id].folder!.zip_bytes) }})
                     </span>
                   </div>

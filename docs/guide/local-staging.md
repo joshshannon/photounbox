@@ -1,15 +1,15 @@
 # Local Staging Mode
 
-You do not need to connect Google Drive to use PhotoUnbox. If you already downloaded Google Takeout `.zip` archives manually, drop them straight into `/staging` and run in local-only mode.
+You do not need to connect Google Drive to use PhotoUnbox. If you already downloaded Google Takeout `.zip`, `.tgz`, or `.tar.gz` archives manually, drop them straight into `/staging` and run in local-only mode.
 
 ## Directory Layout
 
-Place `.zip` files in either:
+Place `.zip`, `.tgz`, or `.tar.gz` files in either:
 
 - `/staging/` — imported under the default `local` account name
-- `/staging/<account_name>/` — imported under `<account_name>` (e.g. `/staging/alice/takeout-20260101T000000Z-001.zip`)
+- `/staging/<account_name>/` — imported under `<account_name>` (e.g. `/staging/alice/takeout-20260101T000000Z-001.tgz` or `.zip`)
 
-Multi-part Takeout exports (`-001.zip`, `-002.zip`, ...) are automatically grouped by batch ID and extracted together.
+Multi-part Takeout exports (`-001.zip`/`-002.zip` or `-001.tgz`/`-002.tgz`) are automatically grouped by batch ID and extracted together.
 
 ## Running Local-Only Syncs
 

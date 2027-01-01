@@ -1,4 +1,4 @@
-"""Disk-space guarded multi-part zip extraction and Takeout media discovery."""
+"""Disk-space guarded multi-part archive (.zip/.tgz/.tar.gz) extraction and Takeout media discovery."""
 
 from __future__ import annotations
 
@@ -9,8 +9,9 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import stat
+import tarfile
 import threading
-from typing import Optional
+from typing import Callable, Optional
 import zipfile
 
 from .config import SyncCancelledError
@@ -84,11 +85,29 @@ LIVE_PHOTO_VIDEO_EXTS: frozenset[str] = frozenset({".mov", ".mp4"})
 YEAR_FOLDER_RE = re.compile(r"^Photos from \d{4}$", re.IGNORECASE)
 WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
-# Zip-bomb & extraction safety ceilings (enforced at runtime, not trusting zip headers alone)
+# Zip-bomb & extraction safety ceilings (enforced at runtime, not trusting archive headers alone)
 ZIP_BOMB_RATIO_FLOOR_BYTES = 100 * 1024 * 1024  # 100 MiB minimum before ratio checks apply
 ZIP_BOMB_MAX_COMPRESSION_RATIO = 100  # Max uncompressed:compressed ratio above floor
 ZIP_EXTRACT_FREE_SPACE_RATIO = 0.90  # Never consume >90% of available staging free space
 EXTRACT_CHUNK_BYTES = 4 * 1024 * 1024
+TGZ_UNCOMPRESSED_ESTIMATE_RATIO = 1.25  # Conservative pre-check ratio for gzipped media tarballs
+
+
+def is_tar_gz_archive(path: Path) -> bool:
+    """Return True if `path` is a gzip-compressed tar archive (.tgz or .tar.gz)."""
+    lower = path.name.lower()
+    return lower.endswith(".tgz") or lower.endswith(".tar.gz")
+
+
+def _validate_gzip_header(apath: Path) -> None:
+    """Verify the 2-byte gzip magic header without streaming the entire archive."""
+    try:
+        with open(apath, "rb") as fh:
+            magic = fh.read(2)
+    except OSError as exc:
+        raise ExtractionError(f"Could not read tar.gz archive {apath}: {exc}") from exc
+    if magic != b"\x1f\x8b":
+        raise ExtractionError(f"Corrupt tar.gz archive {apath}: invalid gzip header")
 
 
 class ExtractionByteBudget:
@@ -207,6 +226,51 @@ def _validate_zip_member(
     return member_path
 
 
+def _validate_tar_member(
+    member: tarfile.TarInfo,
+    resolved_root: Path,
+    apath: Path,
+) -> Path:
+    """Validate tar member metadata and path against symlinks, hardlinks, special files, and traversal."""
+    raw_name = member.name
+    if not raw_name or "\x00" in raw_name:
+        raise ExtractionError(f"Unsafe tar member path {raw_name!r} in {apath}")
+    if raw_name.startswith(("/", "\\")) or WINDOWS_DRIVE_RE.match(raw_name):
+        raise ExtractionError(f"Unsafe absolute tar member path {raw_name!r} in {apath}")
+
+    if member.issym() or member.islnk():
+        raise ExtractionError(f"Unsafe tar link member {raw_name!r} in {apath}")
+    if member.isfifo() or member.isdev() or (not member.isreg() and not member.isdir()):
+        raise ExtractionError(f"Unsafe tar special-file member {raw_name!r} in {apath}")
+
+    normalized = raw_name.replace("\\", "/")
+    rel_parts = [p for p in PurePosixPath(normalized).parts if p not in ("", ".")]
+    if any(p == ".." for p in rel_parts):
+        raise ExtractionError(f"Unsafe tar member path {raw_name!r} in {apath}")
+    if not rel_parts:
+        if member.isdir():
+            return resolved_root
+        raise ExtractionError(f"Unsafe tar member path {raw_name!r} in {apath}")
+
+    # Verify no existing parent or target path component inside extract_dir is a symlink
+    cur = resolved_root
+    for part in rel_parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise ExtractionError(
+                f"Refusing to extract through symlink {cur} for member {raw_name!r} in {apath}"
+            )
+
+    member_path = cur.resolve()
+    try:
+        member_path.relative_to(resolved_root)
+    except ValueError as exc:
+        raise ExtractionError(f"Unsafe tar member path {raw_name!r} in {apath}") from exc
+    if not member.isdir() and member_path == resolved_root:
+        raise ExtractionError(f"Unsafe tar member path {raw_name!r} in {apath}")
+    return member_path
+
+
 class InsufficientDiskSpaceError(RuntimeError):
     """Raised when staging does not have enough free disk space to extract safely."""
 
@@ -265,18 +329,22 @@ def check_staging_disk_space(
             raise ExtractionError(f"Zip archive not found: {zpath}")
         part_compressed = zpath.stat().st_size
         total_compressed += part_compressed
-        try:
-            with zipfile.ZipFile(zpath, "r") as zf:
-                part_uncompressed = sum(max(0, info.file_size) for info in zf.infolist())
-        except zipfile.BadZipFile as exc:
-            raise ExtractionError(f"Corrupt zip archive {zpath}: {exc}") from exc
-        _check_compression_ratio(
-            part_uncompressed,
-            part_compressed,
-            zpath,
-            ratio_floor_bytes=ratio_floor_bytes,
-            max_ratio=max_compression_ratio,
-        )
+        if is_tar_gz_archive(zpath):
+            _validate_gzip_header(zpath)
+            part_uncompressed = int(part_compressed * TGZ_UNCOMPRESSED_ESTIMATE_RATIO)
+        else:
+            try:
+                with zipfile.ZipFile(zpath, "r") as zf:
+                    part_uncompressed = sum(max(0, info.file_size) for info in zf.infolist())
+            except zipfile.BadZipFile as exc:
+                raise ExtractionError(f"Corrupt zip archive {zpath}: {exc}") from exc
+            _check_compression_ratio(
+                part_uncompressed,
+                part_compressed,
+                zpath,
+                ratio_floor_bytes=ratio_floor_bytes,
+                max_ratio=max_compression_ratio,
+            )
         total_uncompressed += part_uncompressed
 
     required = max(
@@ -377,6 +445,21 @@ def extract_single_zip(
         extract_dir, max_bytes=max_extract_bytes
     )
     logger.info("Extracting %s -> %s", zpath.name, extract_dir)
+
+    if is_tar_gz_archive(zpath):
+        return _extract_single_tgz(
+            zpath,
+            extract_dir,
+            resolved_root=resolved_root,
+            compressed_size=compressed_size,
+            budget=budget,
+            check_part_disk_space=check_part_disk_space,
+            path_locks=path_locks,
+            check_stop=_check_stop,
+            progress=progress,
+            ratio_floor_bytes=ratio_floor_bytes,
+            max_compression_ratio=max_compression_ratio,
+        )
 
     extracted_bytes = 0
     last_reported_bytes = 0
@@ -504,6 +587,151 @@ def extract_single_zip(
     return extracted_bytes
 
 
+def _extract_single_tgz(
+    apath: Path,
+    extract_dir: Path,
+    *,
+    resolved_root: Path,
+    compressed_size: int,
+    budget: ExtractionByteBudget,
+    check_part_disk_space: bool,
+    path_locks: Optional[list[threading.Lock]],
+    check_stop: Callable[[], None],
+    progress: Optional[RunProgressTracker],
+    ratio_floor_bytes: int,
+    max_compression_ratio: int,
+) -> int:
+    """Stream-extract one gzip-compressed tar archive (.tgz / .tar.gz) with full safety checks."""
+    _validate_gzip_header(apath)
+    estimated_uncompressed = int(compressed_size * TGZ_UNCOMPRESSED_ESTIMATE_RATIO)
+
+    if check_part_disk_space and estimated_uncompressed > 0:
+        available = _available_disk_bytes(extract_dir)
+        part_required = int(estimated_uncompressed * 1.1)
+        if available < part_required:
+            raise InsufficientDiskSpaceError(
+                f"Insufficient disk space in {extract_dir} while extracting {apath.name}: "
+                f"need ~{_format_bytes(part_required)} "
+                f"(estimated_uncompressed={_format_bytes(estimated_uncompressed)}), "
+                f"available={_format_bytes(available)}"
+            )
+
+    if progress is not None:
+        progress.update_stage_part(
+            "extracting",
+            apath.name,
+            bytes_done=0,
+            bytes_total=estimated_uncompressed,
+            active=True,
+        )
+
+    extracted_bytes = 0
+    last_reported_bytes = 0
+
+    try:
+        with tarfile.open(apath, "r:gz") as tf:
+            for member in tf:
+                check_stop()
+                member_path = _validate_tar_member(member, resolved_root, apath)
+
+                if member.isdir():
+                    member_path.mkdir(parents=True, exist_ok=True)
+                    continue
+
+                member_path.parent.mkdir(parents=True, exist_ok=True)
+                lock = (
+                    path_locks[hash(member_path) % len(path_locks)]
+                    if path_locks
+                    else None
+                )
+                declared_size = max(0, int(member.size))
+                _check_compression_ratio(
+                    extracted_bytes + declared_size,
+                    compressed_size,
+                    apath,
+                    ratio_floor_bytes=ratio_floor_bytes,
+                    max_ratio=max_compression_ratio,
+                )
+
+                def _write_tar_member() -> None:
+                    nonlocal extracted_bytes, last_reported_bytes
+                    member_bytes = 0
+                    src = tf.extractfile(member)
+                    if src is None:
+                        raise ExtractionError(
+                            f"Could not extract tar member {member.name!r} from {apath.name}"
+                        )
+                    try:
+                        with src, open(member_path, "wb") as dst:
+                            while True:
+                                check_stop()
+                                read_size = min(
+                                    EXTRACT_CHUNK_BYTES,
+                                    (declared_size - member_bytes) + 1,
+                                )
+                                chunk = src.read(read_size)
+                                if not chunk:
+                                    break
+                                chunk_len = len(chunk)
+                                member_bytes += chunk_len
+                                if member_bytes > declared_size:
+                                    raise ExtractionError(
+                                        f"Tar member {member.name!r} in {apath.name} exceeded "
+                                        f"declared size ({_format_bytes(member_bytes)} > "
+                                        f"{_format_bytes(declared_size)})"
+                                    )
+                                extracted_bytes += chunk_len
+                                _check_compression_ratio(
+                                    extracted_bytes,
+                                    compressed_size,
+                                    apath,
+                                    ratio_floor_bytes=ratio_floor_bytes,
+                                    max_ratio=max_compression_ratio,
+                                )
+                                budget.consume(chunk_len, zpath=apath)
+                                dst.write(chunk)
+                                if progress is not None and (
+                                    extracted_bytes - last_reported_bytes >= 2 * 1024 * 1024
+                                ):
+                                    last_reported_bytes = extracted_bytes
+                                    progress.update_stage_part(
+                                        "extracting",
+                                        apath.name,
+                                        bytes_done=extracted_bytes,
+                                        bytes_total=max(estimated_uncompressed, extracted_bytes),
+                                        active=True,
+                                    )
+                    except BaseException:
+                        try:
+                            member_path.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                        raise
+
+                if lock is not None:
+                    with lock:
+                        _write_tar_member()
+                else:
+                    _write_tar_member()
+
+        if progress is not None:
+            final_total = max(estimated_uncompressed, extracted_bytes)
+            progress.update_stage_part(
+                "extracting",
+                apath.name,
+                bytes_done=final_total,
+                bytes_total=final_total,
+                active=False,
+                completed=True,
+            )
+    except (tarfile.TarError, EOFError, OSError) as exc:
+        if isinstance(exc, (ExtractionError, InsufficientDiskSpaceError, SyncCancelledError)):
+            raise
+        raise ExtractionError(f"Failed to extract {apath}: {exc}") from exc
+
+    return extracted_bytes
+
+
 def extract_batch_zips(
     zip_paths: list[Path],
     extract_dir: Path,
@@ -524,11 +752,18 @@ def extract_batch_zips(
         parts_info: list[tuple[str, int]] = []
         for zpath in zip_paths:
             part_uncompressed = 0
-            try:
-                with zipfile.ZipFile(zpath, "r") as zf:
-                    part_uncompressed = sum(max(0, info.file_size) for info in zf.infolist())
-            except zipfile.BadZipFile:
-                part_uncompressed = zpath.stat().st_size if zpath.exists() else 0
+            if is_tar_gz_archive(zpath):
+                part_uncompressed = (
+                    int(zpath.stat().st_size * TGZ_UNCOMPRESSED_ESTIMATE_RATIO)
+                    if zpath.exists()
+                    else 0
+                )
+            else:
+                try:
+                    with zipfile.ZipFile(zpath, "r") as zf:
+                        part_uncompressed = sum(max(0, info.file_size) for info in zf.infolist())
+                except zipfile.BadZipFile:
+                    part_uncompressed = zpath.stat().st_size if zpath.exists() else 0
             parts_info.append((zpath.name, part_uncompressed))
         progress.begin_pipeline_transfer(
             parts=parts_info,

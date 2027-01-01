@@ -16,6 +16,7 @@ from .drive_fetcher import (
     ExportBatch,
     GoogleDriveFetcher,
     discover_local_inbox_batches,
+    is_supported_archive_name,
 )
 from .exif_writer import ExifToolError, ExifToolWrapper
 from .extractor import (
@@ -229,7 +230,11 @@ def _process_zip_batch(
     )
     staging_batch_dir = config.staging_dir / batch.account / batch.batch_id
     preexisting_zips: set[Path] = (
-        {p.resolve() for p in staging_batch_dir.glob("*.zip")}
+        {
+            p.resolve()
+            for p in staging_batch_dir.iterdir()
+            if p.is_file() and is_supported_archive_name(p.name)
+        }
         if batch.is_from_drive and staging_batch_dir.is_dir()
         else set()
     )
@@ -321,20 +326,23 @@ def backfill_existing_library(
                         logger.error("Backfill source path does not exist: %s", src)
                         summary.errors += 1
                         continue
-                    if src.is_file() and src.suffix.lower() == ".zip":
+                    if src.is_file() and is_supported_archive_name(src.name):
                         zip_sources.append(src)
                     elif src.is_dir():
                         direct_zips = sorted(
                             p
                             for p in src.iterdir()
-                            if p.is_file() and p.suffix.lower() == ".zip"
+                            if p.is_file() and is_supported_archive_name(p.name)
                         )
                         if direct_zips and not discover_media_files(src):
                             zip_sources.extend(direct_zips)
                         else:
                             dir_sources.append(src)
                     else:
-                        logger.error("Unsupported backfill source path (expected .zip or directory): %s", src)
+                        logger.error(
+                            "Unsupported backfill source path (expected .zip/.tgz/.tar.gz or directory): %s",
+                            src,
+                        )
                         summary.errors += 1
 
                 if zip_sources:

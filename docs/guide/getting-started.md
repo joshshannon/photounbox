@@ -10,8 +10,8 @@ Follow these five steps to go from zero to automated multi-account Google Photos
 4. **[Schedule Google Takeout](/guide/takeout-setup#configure-scheduled-incremental-google-takeout)** — Configure recurring exports to Google Drive on each account.
 5. **[Dry-Run, Go Live & Review Dupes](/guide/takeout-setup#dry-run-go-live-review-dupes)** — Verify your first batch safely in `DRY_RUN` mode, switch to live imports, and cull any near-duplicates in Dupes Review.
 
-::: tip Just want to test with existing Takeout `.zip` files?
-You can skip Google Cloud OAuth entirely at first and drop `.zip` archives straight into `/staging/`. See [Local Staging Mode](/guide/local-staging).
+::: tip Just want to test with existing Takeout archives?
+You can skip Google Cloud OAuth entirely at first and drop `.zip` or `.tgz` archives straight into `/staging/`. See [Local Staging Mode](/guide/local-staging).
 :::
 
 ## Prerequisites

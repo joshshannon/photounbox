@@ -27,7 +27,7 @@ Secret variables (`TOKEN_ENCRYPTION_KEY`, `GOOGLE_CLIENT_SECRET`, `AUTH_SESSION_
 | `RUN_ON_STARTUP` | `false` | Run an immediate sync pass when starting in `daemon` mode. |
 | `DRY_RUN` | `false` | Simulate scheduled runs without modifying `/photos`, `/dupes_review`, SQLite, or Drive. *(Note: `.env.example` and `docker-compose.yml` default to `true` for safe first boot.)* |
 | `DELETE_FROM_DRIVE` | `false` | Delete processed Takeout zips from Google Drive **only** after a zero-error batch when `DRY_RUN=false`. |
-| `KEEP_STAGING_ZIPS` | `false` | Keep downloaded/local Takeout `.zip` archives in `/staging` after completed sync and backfill runs. Already-staged zips with matching byte sizes are reused automatically while completed batches in `sync.db` are skipped. |
+| `KEEP_STAGING_ZIPS` | `false` | Keep downloaded/local Takeout `.zip` / `.tgz` archives in `/staging` after completed sync runs. Already-staged archives with matching byte sizes are reused automatically while completed batches in `sync.db` are skipped. |
 | `DRIVE_SETTLE_SECONDS` | `300` | Wait until remote Drive zips are at least N seconds old before downloading. |
 | `DOWNLOAD_WORKERS` | `3` | Concurrent Google Drive archive part downloads per batch using HTTP streaming with automatic `Range` resume (`1` disables parallel downloads). |
 | `EXTRACT_WORKERS` | `2` | Concurrent zip extraction workers pipelined behind downloads (`2` is ideal for SSDs; set `1` on spinning HDDs to avoid seek thrashing). |
@@ -75,7 +75,7 @@ Secret variables (`TOKEN_ENCRYPTION_KEY`, `GOOGLE_CLIENT_SECRET`, `AUTH_SESSION_
 | Container Path | Purpose |
 |---|---|
 | `/data` | Persistent shared SQLite database (`sync.db`) storing encrypted OAuth accounts, dedupe hashes, run history, and per-run logs. |
-| `/staging` | Temporary per-account download & extraction workspace (also accepts manually dropped `.zip` archives). |
+| `/staging` | Temporary per-account download & extraction workspace (also accepts manually dropped `.zip`, `.tgz`, and `.tar.gz` archives). |
 | `/photos` | Clean, viewer-agnostic `YYYY/MM/` output library. |
 | `/dupes_review` | Quarantine folder for lower-resolution perceptual duplicate losers. |
 | `/backups` | Automated nightly and on-demand hot SQLite database backups (`photounbox-sync-*.db`). |

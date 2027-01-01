@@ -1311,3 +1311,252 @@ def test_zip_extraction_blocks_lying_header_and_zip_bomb_ceilings(tmp_path: Path
     p2 = write_zip(tmp_path / "part2.zip", {"Takeout/b.bin": b"2" * 1000})
     with pytest.raises(ExtractionError, match="byte limit exceeded"):
         extract_batch_zips([p1, p2], tmp_path / "out_batch_cap", max_workers=2, max_extract_bytes=1500)
+
+
+def _write_tgz(path: Path, entries: dict[str, bytes | str | dict]) -> Path:
+    import io
+    import json
+    import tarfile
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(path, "w:gz") as tf:
+        # Include a leading "./" directory entry like Linux GNU tar commonly produces
+        root_dir = tarfile.TarInfo("./")
+        root_dir.type = tarfile.DIRTYPE
+        tf.addfile(root_dir)
+        for name, content in entries.items():
+            if isinstance(content, dict):
+                data = json.dumps(content).encode("utf-8")
+            elif isinstance(content, str):
+                data = content.encode("utf-8")
+            else:
+                data = content
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+    return path
+
+
+def test_tgz_and_tar_gz_end_to_end_local_and_drive_discovery(
+    tmp_path: Path,
+    app_config: AppConfig,
+) -> None:
+    """Multi-part .tgz and .tar.gz archives work across Drive discovery, local staging, and full pipeline."""
+    from datetime import datetime, timezone
+    from photounbox.dedupe_db import AccountRecord
+    from photounbox.drive_fetcher import (
+        GoogleDriveFetcher,
+        discover_local_inbox_batches,
+        is_supported_archive_name,
+        parse_takeout_zip_name,
+    )
+
+    # 1. Filename recognition and batch/part parsing
+    assert is_supported_archive_name("takeout-20260701T030000Z-001.tgz")
+    assert is_supported_archive_name("takeout-20260701T030000Z-3-002.TAR.GZ")
+    assert not is_supported_archive_name("notes.txt")
+    assert parse_takeout_zip_name("takeout-20260701T030000Z-001.tgz") == (
+        "takeout-20260701T030000Z",
+        1,
+    )
+    assert parse_takeout_zip_name("takeout-20260701T030000Z-3-002.tar.gz") == (
+        "takeout-20260701T030000Z-3",
+        2,
+    )
+    assert parse_takeout_zip_name("manual_export.tar.gz") == ("manual_export", None)
+
+    # 2. Local staging multi-part .tgz batch (part 1 has photo, part 2 has JSON sidecar)
+    img_bytes = save_image(tmp_path / "src_tgz.jpg", seed=41).read_bytes()
+    ts = int(datetime(2025, 8, 19, 14, 30, 0, tzinfo=timezone.utc).timestamp())
+    meta_payload = make_takeout_json(
+        title="IMG_TGZ.jpg", taken_ts=ts, description="Tarball photo"
+    )
+
+    part1 = _write_tgz(
+        app_config.staging_dir / "alice" / "takeout-20260701T030000Z-001.tgz",
+        {"Takeout/Google Photos/Photos from 2025/IMG_TGZ.jpg": img_bytes},
+    )
+    part2 = _write_tgz(
+        app_config.staging_dir / "alice" / "takeout-20260701T030000Z-002.tgz",
+        {"Takeout/Google Photos/Photos from 2025/IMG_TGZ.jpg.supplemental-metadata.json": meta_payload},
+    )
+    single_tar_gz = _write_tgz(
+        app_config.staging_dir / "bob" / "custom_backup.tar.gz",
+        {
+            "Takeout/Google Photos/Photos from 2025/IMG_TARGZ.jpg": save_image(
+                tmp_path / "src_targz.jpg", seed=42
+            ).read_bytes()
+        },
+    )
+
+    batches = discover_local_inbox_batches(app_config.staging_dir)
+    assert [(b.account, b.batch_id, len(b.local_zips)) for b in batches] == [
+        ("alice", "takeout-20260701T030000Z", 2),
+        ("bob", "custom_backup", 1),
+    ]
+
+    summary = SyncPipeline(app_config).run(local_only=True)
+    assert summary.total_errors == 0
+    assert summary.to_dict()["new_imported"] == 2
+    assert summary.accounts["alice"].new_imported == 1
+    assert summary.accounts["bob"].new_imported == 1
+    assert not part1.exists()
+    assert not part2.exists()
+    assert not single_tar_gz.exists()
+
+    # Verify timestamp from part 2 JSON was applied to part 1 photo
+    imported_files = sorted(p.name for p in (app_config.photos_dir / "2025" / "08").glob("*.jpg"))
+    assert any("IMG_TGZ" in name for name in imported_files)
+
+    # 3. Google Drive list_batches and inspect_account_drive_status recognize .tgz & .tar.gz
+    fake_entries = [
+        {
+            "id": "f1",
+            "name": "takeout-20260702T030000Z-001.tgz",
+            "size": "1048576",
+            "modifiedTime": "2026-07-02T03:00:00Z",
+            "mimeType": "application/gzip",
+        },
+        {
+            "id": "f2",
+            "name": "takeout-20260702T030000Z-002.tar.gz",
+            "size": "2097152",
+            "modifiedTime": "2026-07-02T03:01:00Z",
+            "mimeType": "application/gzip",
+        },
+        {
+            "id": "f3",
+            "name": "README.txt",
+            "size": "128",
+            "modifiedTime": "2026-07-02T03:01:00Z",
+            "mimeType": "text/plain",
+        },
+    ]
+
+    class _FakeDriveService:
+        def about(self):
+            class _Get:
+                def get(self, **_kwargs):
+                    return self
+
+                def execute(self):
+                    return {"storageQuota": {"limit": "10000000", "usage": "4000000"}}
+
+            return _Get()
+
+    fetcher = GoogleDriveFetcher(app_config, service_factory=lambda _acc, _db=None: _FakeDriveService())
+    fetcher._resolve_folder_id = lambda _svc, _path: "folder-123"  # type: ignore[method-assign]
+    fetcher._list_folder_entries = lambda _svc, _fid: fake_entries  # type: ignore[method-assign]
+
+    acc = AccountRecord(
+        id=1,
+        name="alice",
+        refresh_token="dummy",
+        access_token="fake-access-token",
+        token_expiry="2099-01-01T00:00:00Z",
+        email="alice@example.com",
+        drive_folder="Takeout",
+        enabled=True,
+        scopes=["https://www.googleapis.com/auth/drive.readonly"],
+    )
+    now_utc = datetime(2026, 7, 2, 4, 0, 0, tzinfo=timezone.utc)
+    drive_batches = fetcher.list_batches(acc, now_utc=now_utc)
+    assert len(drive_batches) == 1
+    assert drive_batches[0].batch_id == "takeout-20260702T030000Z"
+    assert [rf.name for rf in drive_batches[0].remote_files] == [
+        "takeout-20260702T030000Z-001.tgz",
+        "takeout-20260702T030000Z-002.tar.gz",
+    ]
+
+    status = fetcher.inspect_account_drive(acc, now_utc=now_utc)
+    assert status["folder"]["zip_count"] == 2
+    assert status["folder"]["zip_bytes"] == 1048576 + 2097152
+    assert status["summary"]["ready_batches"] == 1
+
+
+def test_tgz_extraction_rejects_symlinks_hardlinks_traversal_and_bombs(tmp_path: Path) -> None:
+    """Tar.gz extraction enforces identical symlink, hardlink, special-file, traversal, corrupt, and bomb guards."""
+    import io
+    import tarfile
+    from photounbox.extractor import ExtractionError, extract_batch_zips, extract_single_zip
+
+    # 1. Symlink member
+    sym_tgz = tmp_path / "symlink.tgz"
+    with tarfile.open(sym_tgz, "w:gz") as tf:
+        info = tarfile.TarInfo("Takeout/link.jpg")
+        info.type = tarfile.SYMTYPE
+        info.linkname = "/etc/passwd"
+        tf.addfile(info)
+    out_sym = tmp_path / "out_sym"
+    with pytest.raises(ExtractionError, match="link member"):
+        extract_single_zip(sym_tgz, out_sym)
+    assert not list(out_sym.rglob("*"))
+
+    # 2. Hardlink member
+    lnk_tgz = tmp_path / "hardlink.tgz"
+    with tarfile.open(lnk_tgz, "w:gz") as tf:
+        info = tarfile.TarInfo("Takeout/hard.jpg")
+        info.type = tarfile.LNKTYPE
+        info.linkname = "Takeout/other.jpg"
+        tf.addfile(info)
+    with pytest.raises(ExtractionError, match="link member"):
+        extract_single_zip(lnk_tgz, tmp_path / "out_lnk")
+
+    # 3. FIFO special file
+    fifo_tgz = tmp_path / "fifo.tgz"
+    with tarfile.open(fifo_tgz, "w:gz") as tf:
+        info = tarfile.TarInfo("Takeout/pipe")
+        info.type = tarfile.FIFOTYPE
+        tf.addfile(info)
+    with pytest.raises(ExtractionError, match="special-file"):
+        extract_single_zip(fifo_tgz, tmp_path / "out_fifo")
+
+    # 4. Path traversal, absolute path, Windows drive path
+    for idx, bad_name in enumerate(("../escape.txt", "/etc/passwd", "C:/windows/evil.txt")):
+        bad_tgz = tmp_path / f"bad_{idx}.tgz"
+        with tarfile.open(bad_tgz, "w:gz") as tf:
+            info = tarfile.TarInfo(bad_name)
+            info.size = 4
+            tf.addfile(info, io.BytesIO(b"nope"))
+        with pytest.raises(ExtractionError, match="Unsafe"):
+            extract_single_zip(bad_tgz, tmp_path / f"out_bad_{idx}")
+
+    # 5. Pre-existing symlink directory inside extract_dir
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    trapped_out = tmp_path / "out_trapped"
+    trapped_out.mkdir()
+    (trapped_out / "Takeout").symlink_to(outside)
+    normal_tgz = _write_tgz(tmp_path / "normal.tgz", {"Takeout/photo.jpg": b"data"})
+    with pytest.raises(ExtractionError, match="through symlink"):
+        extract_single_zip(normal_tgz, trapped_out)
+    assert not (outside / "photo.jpg").exists()
+
+    # 6. Corrupt non-gzip file with .tgz extension rejected upfront
+    corrupt_tgz = tmp_path / "corrupt.tgz"
+    corrupt_tgz.write_bytes(b"not a gzip stream at all")
+    with pytest.raises(ExtractionError, match="invalid gzip header"):
+        check_staging_disk_space([corrupt_tgz], tmp_path)
+    with pytest.raises(ExtractionError, match="invalid gzip header"):
+        extract_single_zip(corrupt_tgz, tmp_path / "out_corrupt")
+
+    # 7. Compression ratio bomb & runtime byte budget with partial-file cleanup
+    comp_tgz = _write_tgz(tmp_path / "compressible.tgz", {"Takeout/repeat.json": b'{"a":1}' * 10000})
+    with pytest.raises(ExtractionError, match="Suspected zip bomb"):
+        extract_single_zip(
+            comp_tgz,
+            tmp_path / "out_ratio_fail",
+            ratio_floor_bytes=1024,
+            max_compression_ratio=20,
+        )
+
+    cap_tgz = _write_tgz(tmp_path / "cap.tgz", {"Takeout/big.bin": b"X" * 4096})
+    out_cap = tmp_path / "out_cap"
+    with pytest.raises(ExtractionError, match="byte limit exceeded"):
+        extract_single_zip(cap_tgz, out_cap, max_extract_bytes=1024)
+    assert not (out_cap / "Takeout" / "big.bin").exists()
+
+    p1 = _write_tgz(tmp_path / "p1.tgz", {"Takeout/a.bin": b"1" * 1000})
+    p2 = _write_tgz(tmp_path / "p2.tgz", {"Takeout/b.bin": b"2" * 1000})
+    with pytest.raises(ExtractionError, match="byte limit exceeded"):
+        extract_batch_zips([p1, p2], tmp_path / "out_batch_cap", max_workers=2, max_extract_bytes=1500)
