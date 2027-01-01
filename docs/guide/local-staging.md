@@ -27,7 +27,7 @@ docker exec -it photounbox photounbox run --local-only
 # Target a single local account folder
 docker exec -it photounbox photounbox run --local-only --account alice
 
-# Keep .zip archives in /staging after completion (useful for re-runs or metadata backfill)
+# Keep archives in /staging after completion (useful for re-runs)
 docker exec -it photounbox photounbox run --local-only --keep-staging-zips
 ```
 
@@ -36,6 +36,6 @@ docker exec -it photounbox photounbox run --local-only --keep-staging-zips
 By default (`KEEP_STAGING_ZIPS=false`), PhotoUnbox cleans up processed `.zip` archives in `/staging` after a successful batch.
 
 Setting `KEEP_STAGING_ZIPS=true` (or passing `--keep-staging-zips`):
-- Retains downloaded and local `.zip` files in `/staging` after completed sync and backfill runs.
+- Retains downloaded and local `.zip` / `.tgz` files in `/staging` after completed sync runs.
 - Automatically reuses already-staged zips with matching byte sizes on subsequent runs so Google Drive parts aren't re-downloaded.
 - Still skips already-completed batches recorded in `/data/sync.db` to prevent redundant extraction unless you explicitly pass `--force-resync`.

@@ -689,11 +689,10 @@ def test_drive_download_reuses_staged_zips_and_cli_flag(
     from photounbox import drive_fetcher as df_mod
     from photounbox.cli import build_parser
 
-    # Verify CLI --keep-staging-zips parser support on run, daemon, and backfill-metadata
+    # Verify CLI --keep-staging-zips parser support on run and daemon
     parser = build_parser()
     assert parser.parse_args(["run", "--keep-staging-zips"]).keep_staging_zips is True
     assert parser.parse_args(["daemon", "--keep-staging-zips"]).keep_staging_zips is True
-    assert parser.parse_args(["backfill-metadata", "--keep-staging-zips"]).keep_staging_zips is True
     assert parser.parse_args(["run"]).keep_staging_zips is None
 
     z1_content = b"PK\x03\x04part-one-archive-bytes"

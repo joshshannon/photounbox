@@ -12,16 +12,6 @@ During extraction, PhotoUnbox matches each media file with its corresponding Goo
 - **Favorites (`WRITE_FAVORITES_METADATA=true`):** Embeds Google Photos `favorited: true` items as standard `XMP:Rating=5`, recognized by Immich, Apple Photos, DigiKam, PhotoPrism, and Lightroom.
 - **People / face tags (`WRITE_PEOPLE_METADATA=true`):** Merges Google Photos `people` names non-destructively into `XMP-iptcExt:PersonInImage`, `XMP-dc:Subject`, and `IPTC:Keywords` on still images without overwriting existing tags.
 
-::: tip Backfilling an Existing Library
-Already imported photos before enabling Favorites or People tags? Use `backfill-metadata` to non-destructively embed missing Favorites, People tags, GPS, and descriptions into existing `/photos/` files from your Takeout archives:
-
-```bash
-docker exec -it photounbox photounbox backfill-metadata --dry-run
-docker exec -it photounbox photounbox backfill-metadata --local-only
-docker exec -it photounbox photounbox backfill-metadata --source /staging/takeout-20260101T000000Z-001.zip
-```
-:::
-
 ## Clean `YYYY/MM/` Organization & Renaming
 
 Media files are placed into a flat, viewer-agnostic chronological hierarchy:

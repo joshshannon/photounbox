@@ -7,7 +7,7 @@ if [ "$#" -eq 0 ]; then
     set -- photounbox daemon
 else
     case "$1" in
-        daemon|run|reconcile-edits|scan-dupes|backup-db|backfill-metadata|-*)
+        daemon|run|reconcile-edits|scan-dupes|backup-db|-*)
             set -- photounbox "$@"
             ;;
     esac

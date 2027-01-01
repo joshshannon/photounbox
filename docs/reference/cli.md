@@ -67,33 +67,6 @@ docker exec -it photounbox photounbox reconcile-edits --dry-run
 docker exec -it photounbox photounbox reconcile-edits
 ```
 
-## `backfill-metadata`
-
-Non-destructively embed Takeout Favorites (`XMP:Rating=5`), People/face tags, GPS coordinates, and descriptions into existing library files.
-
-```bash
-# Preview updates across all accounts
-docker exec -it photounbox photounbox backfill-metadata --dry-run
-
-# Backfill from local zips in /staging only
-docker exec -it photounbox photounbox backfill-metadata --local-only
-
-# Backfill from a specific Takeout zip or extracted directory (repeatable)
-docker exec -it photounbox photounbox backfill-metadata --source /staging/takeout-20260101T000000Z-001.zip
-
-# Limit to a single account
-docker exec -it photounbox photounbox backfill-metadata --account alice
-```
-
-| Flag | Description |
-|---|---|
-| `--source <path>` | Path to a Takeout `.zip` archive or extracted Takeout directory (repeatable; skips Drive when set). |
-| `--account <name>` | Limit Drive or `/staging` backfill to a single account name. |
-| `--local-only` | Skip Google Drive and only backfill from local `.zip` archives in `/staging`. |
-| `--dry-run` | Preview how many library files would be updated without modifying files or `sync.db`. |
-| `--include-quarantined` | Also backfill quarantined files in `/dupes_review/` (default targets active `/photos/` files). |
-| `--keep-staging-zips` | Override `KEEP_STAGING_ZIPS=true` to retain Drive-downloaded archives in `/staging`. |
-
 ## `backup-db`
 
 Create an online hot backup of `/data/sync.db` into `BACKUP_DIR`, prune old snapshots according to `BACKUP_RETENTION_COUNT`, and print JSON metadata.

@@ -143,46 +143,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Create an online hot backup of /data/sync.db into BACKUP_DIR and apply retention.",
     )
 
-    backfill_parser = subparsers.add_parser(
-        "backfill-metadata",
-        help="Embed Takeout Favorites (XMP:Rating=5), People/face tags, GPS, and descriptions into existing library files.",
-    )
-    backfill_parser.add_argument(
-        "--source",
-        action="append",
-        default=None,
-        help="Path to a Takeout .zip archive or extracted Takeout directory (repeatable; skips Drive when set).",
-    )
-    backfill_parser.add_argument(
-        "--account",
-        default=None,
-        help="Limit Drive or /staging backfill to a single account name.",
-    )
-    backfill_parser.add_argument(
-        "--local-only",
-        action="store_true",
-        default=False,
-        help="Skip Google Drive and only backfill from local .zip archives in /staging.",
-    )
-    backfill_parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        default=False,
-        help="Preview how many library files would be updated without modifying files or sync.db.",
-    )
-    backfill_parser.add_argument(
-        "--include-quarantined",
-        action="store_true",
-        default=False,
-        help="Also backfill quarantined files in /dupes_review/ (default targets active /photos/ files).",
-    )
-    backfill_parser.add_argument(
-        "--keep-staging-zips",
-        action="store_true",
-        default=None,
-        help="Override KEEP_STAGING_ZIPS=true (retain Drive-downloaded Takeout .zip archives in /staging after backfill).",
-    )
-
     _add_common_flags(parser)
     return parser
 
@@ -267,18 +227,6 @@ def main(argv: Optional[list[str]] = None) -> int:
             dry_run=bool(args.dry_run),
             recompute_missing=bool(args.recompute_missing),
             respect_ignored=not bool(args.include_previously_kept),
-        )
-        print(json.dumps(summary.to_dict(), indent=2))
-        return 0 if summary.errors == 0 else 1
-
-    if command == "backfill-metadata":
-        source_paths = [Path(p) for p in args.source] if args.source else None
-        summary = coordinator.run_backfill_metadata(
-            sources=source_paths,
-            account_filter=args.account,
-            local_only=bool(args.local_only),
-            dry_run=bool(args.dry_run),
-            include_quarantined=bool(args.include_quarantined),
         )
         print(json.dumps(summary.to_dict(), indent=2))
         return 0 if summary.errors == 0 else 1

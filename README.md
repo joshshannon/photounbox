@@ -72,11 +72,11 @@ Full guides and reference documentation are hosted at **[joshshannon.github.io/p
 - **[Getting Started & Step-by-Step Setup](https://joshshannon.github.io/photounbox/guide/getting-started)** — Google Cloud OAuth 2.0 (Production mode), Docker/NAS deployment, connecting accounts, and scheduling Takeout.
 - **[Why PhotoUnbox & Architecture](https://joshshannon.github.io/photounbox/guide/architecture)** — March 2025 Google Photos API changes and the 4-stage sync pipeline.
 - **[Deduplication & Dupes Review](https://joshshannon.github.io/photounbox/features/deduplication)** — SHA-256, edit/Portrait reconciliation, pHash quarantine, lightbox shortcuts, and `scan-dupes`.
-- **[Metadata & Organization](https://joshshannon.github.io/photounbox/features/metadata)** — EXIF/XMP/QuickTime, Favorites, People tags, Live Photos, and `backfill-metadata`.
+- **[Metadata & Organization](https://joshshannon.github.io/photounbox/features/metadata)** — EXIF/XMP/QuickTime, Favorites, People tags, and Live Photos.
 - **[Authentication & Security](https://joshshannon.github.io/photounbox/features/authentication)** — AES-256-GCM refresh token encryption and optional built-in Google OIDC login.
 - **[Backups & Notifications](https://joshshannon.github.io/photounbox/features/backups-and-alerts)** — Nightly hot SQLite backups, restore steps, and Ntfy alerts.
 - **[Configuration & Volumes Reference](https://joshshannon.github.io/photounbox/reference/configuration)** — Complete environment variable and volume tables.
-- **[CLI Reference](https://joshshannon.github.io/photounbox/reference/cli)** — `run`, `scan-dupes`, `reconcile-edits`, `backfill-metadata`, and `backup-db`.
+- **[CLI Reference](https://joshshannon.github.io/photounbox/reference/cli)** — `run`, `scan-dupes`, `reconcile-edits`, and `backup-db`.
 - **[Local Development & Testing](https://joshshannon.github.io/photounbox/development/local-dev)** — Docker dev environment, Playwright E2E, pytest, and local docs preview.
 
 ---
