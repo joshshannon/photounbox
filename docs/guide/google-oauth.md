@@ -1,4 +1,4 @@
-# Step 1: Google Cloud OAuth 2.0 Setup
+# Google Cloud OAuth 2.0 Setup
 
 To download Takeout `.zip` exports directly from Google Drive (and optionally protect the Web UI with Sign in with Google), create a single Google Cloud OAuth 2.0 Web Application client.
 
@@ -39,4 +39,4 @@ GOOGLE_DRIVE_SCOPE=https://www.googleapis.com/auth/drive.readonly
 DELETE_FROM_DRIVE=false
 ```
 
-Next: [Step 2: Deploy the Container](/guide/deployment)
+Next: [Deploy the Container](/guide/deployment)

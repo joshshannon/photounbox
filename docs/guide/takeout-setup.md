@@ -1,8 +1,8 @@
-# Steps 3–5: Connect Accounts, Schedule Takeout & Go Live
+# Connect Accounts, Schedule Takeout & Go Live
 
 Once PhotoUnbox is running, finish setup directly from the Web UI and Google Takeout.
 
-## Step 3: Connect Each Google Account in the Web UI
+## Connect Each Google Account in the Web UI
 
 1. Open your configured `BASE_URL` (e.g. `https://photounbox.example.com`) in your browser.
 2. Navigate to **Google Accounts**, enter an account label (e.g. `alice`), keep the Drive folder as `Takeout` (or customize it), and click **Connect Google**.
@@ -13,7 +13,7 @@ Once PhotoUnbox is running, finish setup directly from the Web UI and Google Tak
 
 Refresh tokens are encrypted at rest with `TOKEN_ENCRYPTION_KEY` in `/data/sync.db`, while short-lived access tokens stay in memory only and refresh automatically on every run. If a token is ever revoked (or `TOKEN_ENCRYPTION_KEY` is rotated), the account displays a **Needs Re-auth** chip with a 1-click reconnect button.
 
-## Step 4: Configure Scheduled Incremental Google Takeout
+## Configure Scheduled Incremental Google Takeout
 
 Log in to [Google Takeout](https://takeout.google.com/) separately for **each** Google account:
 
@@ -31,7 +31,7 @@ Google Takeout schedules expire after **1 year**. PhotoUnbox tracks each connect
 When you restart the schedule next year, Google starts with a **full export** again—`/data/sync.db`'s exact + perceptual deduplication makes full re-exports completely safe and idempotent.
 :::
 
-## Step 5: Dry-Run, Go Live & Review Dupes
+## Dry-Run, Go Live & Review Dupes
 
 1. Click **Run Dry-Run** in the PhotoUnbox UI (and monitor live progress on the Dashboard, **Sync Runs**, or **Logs**) to verify everything safely without modifying `/photos`, `/dupes_review`, or Google Drive.
 2. When satisfied, set `DRY_RUN=false` in your container environment (or click **Run Sync Now** for a one-off live run).

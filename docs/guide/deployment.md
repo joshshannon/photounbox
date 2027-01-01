@@ -1,8 +1,8 @@
-# Step 2: Deploy the Container
+# Deploy the Container
 
 PhotoUnbox ships as a single hardened, non-root multi-arch (`linux/amd64`, `linux/arm64`) container image built on Chainguard Wolfi.
 
-## 1. Create Host Directories
+## Create Host Directories
 
 Create the 5 persistent host directories (no `/config` directory is needed):
 
@@ -12,7 +12,7 @@ mkdir -p data staging photos dupes_review backups
 
 See the [Volumes reference](/reference/configuration#volumes) for details on what each directory stores.
 
-## 2. Generate `TOKEN_ENCRYPTION_KEY`
+## Generate `TOKEN_ENCRYPTION_KEY`
 
 PhotoUnbox encrypts all Google OAuth refresh tokens at rest inside `/data/sync.db` (and SQLite backups) using AES-256-GCM with per-account Associated Data. Generate a required 32-byte (256-bit) base64-encoded key:
 
@@ -32,7 +32,7 @@ PhotoUnbox refuses to start if `TOKEN_ENCRYPTION_KEY` is missing or invalid. Sto
 If you ever rotate `TOKEN_ENCRYPTION_KEY`—or upgrade from an older unencrypted database—existing accounts automatically display a **Needs Re-auth** badge; simply click **Reconnect** on each account to re-authorize and store a newly encrypted refresh token.
 :::
 
-## 3. Configure `.env` and Start with Docker Compose
+## Configure `.env` and Start with Docker Compose
 
 Copy `.env.example` and configure at least `TOKEN_ENCRYPTION_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `BASE_URL`, and `TZ`:
 
@@ -99,4 +99,4 @@ Multi-arch (`linux/amd64`, `linux/arm64`) images are published to `ghcr.io/joshs
 Want to lock down the Web UI and `/api/*` endpoints? Set `AUTH_ALLOWED_EMAILS=alice@example.com,bob@example.com` to enable native **Sign in with Google** using your existing OAuth credentials—no external forward-auth proxy required. See [Authentication & Security](/features/authentication).
 :::
 
-Next: [Step 3–5: Connect Accounts & Schedule Takeout](/guide/takeout-setup)
+Next: [Connect Accounts & Schedule Takeout](/guide/takeout-setup)

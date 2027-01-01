@@ -43,9 +43,9 @@ export default defineConfig({
         {
           text: 'Setup Walkthrough',
           items: [
-            { text: '1. Google Cloud OAuth', link: '/guide/google-oauth' },
-            { text: '2. Deploy Container', link: '/guide/deployment' },
-            { text: '3. Connect & Schedule Takeout', link: '/guide/takeout-setup' },
+            { text: 'Google Cloud OAuth', link: '/guide/google-oauth' },
+            { text: 'Deploy Container', link: '/guide/deployment' },
+            { text: 'Connect & Schedule Takeout', link: '/guide/takeout-setup' },
             { text: 'Local Staging Mode', link: '/guide/local-staging' },
           ],
         },
