@@ -508,6 +508,15 @@ jobs:
         run: |
           docker run -d \
             --name photounbox-ci-app \
+            --read-only \
+            --cap-drop=ALL \
+            --security-opt=no-new-privileges:true \
+            --tmpfs /tmp:noexec,nosuid,size=256m \
+            --tmpfs /data:uid=1000,gid=1000 \
+            --tmpfs /staging:uid=1000,gid=1000 \
+            --tmpfs /photos:uid=1000,gid=1000 \
+            --tmpfs /dupes_review:uid=1000,gid=1000 \
+            --tmpfs /backups:uid=1000,gid=1000 \
             -p 127.0.0.1:8080:8080 \
             -v "${{ github.workspace }}/scripts:/app/scripts:ro" \
             -e TOKEN_ENCRYPTION_KEY=cGhvdG91bmJveC1jaS1lbmNyeXB0aW9uLWtleS0wMDE= \
@@ -552,6 +561,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -592,12 +603,15 @@ jobs:
             org.opencontainers.image.revision=${{ matrix.target.sha }}
 
       - name: Build and push multi-arch image
+        id: push
         uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
           pull: true
+          sbom: true
+          provenance: mode=max
           no-cache: ${{ github.event_name == 'schedule' || inputs.no_cache == true }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -606,6 +620,19 @@ jobs:
             type=gha,scope=publish-multiarch-${{ matrix.target.cache_scope }}
             type=gha,scope=ci-amd64-${{ matrix.target.cache_scope }}
           cache-to: type=gha,scope=publish-multiarch-${{ matrix.target.cache_scope }},mode=max
+
+      - name: Resolve lowercase OCI image name for attestation
+        id: oci_name
+        run: |
+          IMAGE_NAME=$(echo "ghcr.io/${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
+          echo "image=${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ steps.oci_name.outputs.image }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
 
   cleanup:
     name: Prune Old & Orphaned GHCR Images

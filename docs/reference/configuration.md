@@ -2,6 +2,8 @@
 
 All PhotoUnbox settings are configured via environment variables and can be inspected (with secrets masked) in the Web UI under **System Config**.
 
+Secret variables (`TOKEN_ENCRYPTION_KEY`, `GOOGLE_CLIENT_SECRET`, `AUTH_SESSION_SECRET`, and `NTFY_TOKEN`) also accept a `*_FILE` variant (for example, `TOKEN_ENCRYPTION_KEY_FILE=/run/secrets/token_encryption_key`) to read the secret from a mounted file instead of a plain environment variable. Setting both `<NAME>` and `<NAME>_FILE` raises a startup configuration error.
+
 ## Google OAuth, Encryption & Access Control
 
 | Variable | Default | Description |

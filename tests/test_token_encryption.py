@@ -416,3 +416,26 @@ def test_drive_fetcher_caches_access_token_in_memory_without_persisting(
 
     assert refresh_calls == 1
     assert b"ya29.ephemeral-in-memory-token" not in app_config.db_path.read_bytes()
+
+
+def test_sqlite_db_and_wal_shm_permissions_are_0600(app_config: AppConfig) -> None:
+    """Verify sync.db and active WAL/SHM sidecar files are restricted to 0o600."""
+    import stat
+
+    with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as db:
+        db.upsert_account(
+            name="alice",
+            email="alice@example.com",
+            drive_folder="Takeout",
+            refresh_token="1//perm-test-token",
+        )
+        # Re-open while first connection holds WAL/SHM active
+        with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key):
+            for candidate in (
+                app_config.db_path,
+                Path(f"{app_config.db_path}-wal"),
+                Path(f"{app_config.db_path}-shm"),
+            ):
+                if candidate.exists():
+                    mode = stat.S_IMODE(candidate.stat().st_mode)
+                    assert mode == 0o600, f"Expected 0o600 on {candidate.name}, got {oct(mode)}"

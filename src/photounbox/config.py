@@ -126,6 +126,39 @@ def _parse_ntfy_token(value: Optional[str]) -> str:
     return cleaned
 
 
+def _read_secret_env(source: Mapping[str, str], env_name: str) -> str:
+    """Read a secret from `<ENV_NAME>` or `<ENV_NAME>_FILE` (Docker/Kubernetes secrets).
+
+    Raises ConfigError if both are set or if the referenced secret file is unreadable or empty.
+    """
+    raw_val = (source.get(env_name) or "").strip()
+    file_env = f"{env_name}_FILE"
+    raw_file = (source.get(file_env) or "").strip()
+
+    if raw_val and raw_file:
+        raise ConfigError(
+            f"Configuration conflict: set either {env_name} or {file_env}, not both."
+        )
+    if not raw_file:
+        return raw_val
+
+    secret_path = Path(raw_file)
+    try:
+        if not secret_path.is_file():
+            raise ConfigError(f"Secret file {file_env}={raw_file!r} does not exist or is not a file.")
+        content = secret_path.read_text(encoding="utf-8").strip()
+    except ConfigError:
+        raise
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConfigError(
+            f"Could not read secret file {file_env}={raw_file!r}: {type(exc).__name__}"
+        ) from exc
+
+    if not content:
+        raise ConfigError(f"Secret file {file_env}={raw_file!r} is empty.")
+    return content
+
+
 def validate_account_name(name: str) -> str:
     cleaned = name.strip()
     if not cleaned:
@@ -685,10 +718,14 @@ def load_app_config(env: Optional[Mapping[str, str]] = None) -> AppConfig:
     else:
         drive_scope = default_google_drive_scope(delete_from_drive=delete_from_drive)
     google_client_id = source.get("GOOGLE_CLIENT_ID", "").strip()
-    google_client_secret = source.get("GOOGLE_CLIENT_SECRET", "").strip()
+    google_client_secret = _read_secret_env(source, "GOOGLE_CLIENT_SECRET")
     from .token_crypto import validate_token_encryption_key
 
-    token_encryption_key = validate_token_encryption_key(source.get("TOKEN_ENCRYPTION_KEY"))
+    token_encryption_key = validate_token_encryption_key(
+        _read_secret_env(source, "TOKEN_ENCRYPTION_KEY")
+    )
+    auth_session_secret = _read_secret_env(source, "AUTH_SESSION_SECRET")
+    ntfy_token = _parse_ntfy_token(_read_secret_env(source, "NTFY_TOKEN"))
     auth_allowed_emails = _parse_email_list(source.get("AUTH_ALLOWED_EMAILS"))
     if auth_allowed_emails and not (google_client_id and google_client_secret):
         raise ConfigError(
@@ -709,10 +746,10 @@ def load_app_config(env: Optional[Mapping[str, str]] = None) -> AppConfig:
         web_host=source.get("WEB_HOST", "0.0.0.0").strip() or "0.0.0.0",
         web_port=_parse_int(source.get("WEB_PORT"), 8080, minimum=1),
         auth_allowed_emails=auth_allowed_emails,
-        auth_session_secret=source.get("AUTH_SESSION_SECRET", "").strip(),
+        auth_session_secret=auth_session_secret,
         auth_session_ttl_hours=_parse_int(source.get("AUTH_SESSION_TTL_HOURS"), 168, minimum=1),
         ntfy_url=_parse_ntfy_url(source.get("NTFY_URL")),
-        ntfy_token=_parse_ntfy_token(source.get("NTFY_TOKEN")),
+        ntfy_token=ntfy_token,
         stale_export_alert_days=_parse_int(
             source.get("STALE_EXPORT_ALERT_DAYS"), 40, minimum=0
         ),

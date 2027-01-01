@@ -486,3 +486,55 @@ def test_docker_entrypoint_handles_all_cli_subcommands() -> None:
     )
     assert res.returncode == 0, res.stderr
     assert "scan-dupes" in res.stdout
+
+
+def test_secret_file_env_vars_loading_and_validation(tmp_path: Path) -> None:
+    """Verify *_FILE secret support for Docker/K8s secrets, conflict detection, and error handling."""
+    key_file = tmp_path / "token_key"
+    key_file.write_text(f"{TEST_TOKEN_ENCRYPTION_KEY}\n", encoding="utf-8")
+    client_sec_file = tmp_path / "google_client_secret"
+    client_sec_file.write_text("GOCSPX-from-secret-file\n", encoding="utf-8")
+    session_sec_file = tmp_path / "session_secret"
+    session_sec_file.write_text("hmac-from-secret-file\n", encoding="utf-8")
+    ntfy_tok_file = tmp_path / "ntfy_token"
+    ntfy_tok_file.write_text("tk_from_secret_file\n", encoding="utf-8")
+
+    cfg = load_app_config(
+        {
+            "TOKEN_ENCRYPTION_KEY_FILE": str(key_file),
+            "GOOGLE_CLIENT_ID": "cid-123",
+            "GOOGLE_CLIENT_SECRET_FILE": str(client_sec_file),
+            "AUTH_ALLOWED_EMAILS": "alice@example.com",
+            "AUTH_SESSION_SECRET_FILE": str(session_sec_file),
+            "NTFY_URL": "https://ntfy.example.com/photounbox",
+            "NTFY_TOKEN_FILE": str(ntfy_tok_file),
+        }
+    )
+    assert cfg.token_encryption_key == TEST_TOKEN_ENCRYPTION_KEY
+    assert cfg.google_client_secret == "GOCSPX-from-secret-file"
+    assert cfg.auth_session_secret == "hmac-from-secret-file"
+    assert cfg.ntfy_token == "tk_from_secret_file"
+
+    # Setting both <NAME> and <NAME>_FILE fails fast
+    with pytest.raises(ConfigError, match="not both"):
+        load_app_config(
+            {
+                "TOKEN_ENCRYPTION_KEY": TEST_TOKEN_ENCRYPTION_KEY,
+                "TOKEN_ENCRYPTION_KEY_FILE": str(key_file),
+            }
+        )
+
+    # Missing secret file fails cleanly
+    with pytest.raises(ConfigError, match="does not exist"):
+        load_app_config({"TOKEN_ENCRYPTION_KEY_FILE": str(tmp_path / "missing_secret")})
+
+    # Empty secret file fails cleanly
+    empty_file = tmp_path / "empty_secret"
+    empty_file.write_text("   \n", encoding="utf-8")
+    with pytest.raises(ConfigError, match="is empty"):
+        load_app_config(
+            {
+                "TOKEN_ENCRYPTION_KEY_FILE": str(key_file),
+                "NTFY_TOKEN_FILE": str(empty_file),
+            }
+        )

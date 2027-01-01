@@ -542,6 +542,20 @@ SCHEMA_MIGRATIONS: tuple[tuple[int, str, Callable[[sqlite3.Connection], None]], 
 )
 
 
+def _tighten_sqlite_file_modes(db_path: Path) -> None:
+    """Best-effort 0o600 permissions on SQLite DB and WAL/SHM sidecar files."""
+    for candidate in (
+        db_path,
+        Path(f"{db_path}-wal"),
+        Path(f"{db_path}-shm"),
+    ):
+        try:
+            if candidate.exists():
+                os.chmod(candidate, 0o600)
+        except OSError:
+            pass
+
+
 class DedupeDB:
     """Persistent cross-account SQLite store for accounts, deduplication, and run history."""
 
@@ -553,14 +567,11 @@ class DedupeDB:
         )
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(self.db_path), timeout=30.0)
-        try:
-            os.chmod(self.db_path, 0o600)
-        except OSError:
-            pass
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL;")
         self._conn.execute("PRAGMA foreign_keys=ON;")
         self._run_migrations()
+        _tighten_sqlite_file_modes(self.db_path)
 
     def _run_migrations(self) -> None:
         """Apply ordered, versioned SQLite schema migrations tracked via PRAGMA user_version & schema_migrations."""

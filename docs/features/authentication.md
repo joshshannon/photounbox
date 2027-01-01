@@ -45,8 +45,10 @@ PhotoUnbox applies defense-in-depth HTTP hardening on all Web UI and API respons
 When using built-in OIDC login behind a reverse proxy (Traefik, Caddy, Nginx, Cloudflare Tunnel, etc.), set `BASE_URL` to your external `https://...` URL so OAuth callbacks and secure session cookies match the browser origin.
 :::
 
-## Hardened Non-Root Container
+## Hardened Non-Root Container & Supply Chain
 
 - Built on **Chainguard Wolfi** with a pip-free Python runtime (no `pip`, `setuptools`, `ffmpeg`, or extra package managers in the production image).
-- Runs as non-root `1000:1000` by default (overridable via Docker `user: "<uid>:<gid>"`).
-- Weekly automated base-image rebuilds refresh Wolfi security updates for `:latest`, pinned latest minor/patch tags, and `:edge`.
+- Runs as non-root `1000:1000` by default (overridable via Docker `user: "<uid>:<gid>"`) and supports `read_only: true`, `tmpfs: /tmp:noexec,nosuid`, `cap_drop: [ALL]`, and `security_opt: [no-new-privileges:true]`.
+- Supports `*_FILE` secret loading (`TOKEN_ENCRYPTION_KEY_FILE`, `GOOGLE_CLIENT_SECRET_FILE`, `AUTH_SESSION_SECRET_FILE`, `NTFY_TOKEN_FILE`) for Docker Secrets and Kubernetes mounted Secret volumes.
+- Sets `0600` permissions (best-effort on POSIX filesystems) on `/data/sync.db`, WAL/SHM sidecars, `.session_secret`, and `/backups/*.db`.
+- Weekly automated base-image rebuilds refresh Wolfi security updates for `:latest`, pinned latest minor/patch tags, and `:edge`, with CI gating on fixable HIGH/CRITICAL Trivy CVEs and publishing SPDX SBOM + SLSA build provenance attestations (`gh attestation verify oci://ghcr.io/joshshannon/photounbox:latest --owner joshshannon`).

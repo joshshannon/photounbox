@@ -9,11 +9,20 @@ services:
     restart: unless-stopped
     # Runs as non-root UID/GID 1000 by default; override if your host/NAS uses a different UID:GID
     # user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=256m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "${WEB_PORT:-8080}:8080"
     environment:
       # Required: base64-encoded 32-byte (256-bit) AES-256-GCM key to encrypt OAuth refresh tokens in /data/sync.db
       # Generate with: openssl rand -base64 32
+      # Note: TOKEN_ENCRYPTION_KEY, GOOGLE_CLIENT_SECRET, AUTH_SESSION_SECRET, and NTFY_TOKEN also support
+      # *_FILE variants (e.g. TOKEN_ENCRYPTION_KEY_FILE=/run/secrets/token_encryption_key) for Docker/K8s secrets.
       TOKEN_ENCRYPTION_KEY: "${TOKEN_ENCRYPTION_KEY:-}"
 
       # Google Cloud OAuth 2.0 Web Application credentials (Production mode)
