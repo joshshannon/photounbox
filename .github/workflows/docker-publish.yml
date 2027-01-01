@@ -403,9 +403,11 @@ jobs:
             ($vulns | map(select(.Severity == "LOW")) | length) as $low |
             ($vulns | map(select(.Severity == "UNKNOWN")) | length) as $unk |
             ($vulns | map(select((.FixedVersion // "") != "")) | length) as $fixable |
+            ($vulns | map(select((.Severity == "CRITICAL" or .Severity == "HIGH") and ((.FixedVersion // "") != ""))) | length) as $blocking |
             ($vulns | length) as $total |
 
             "### Trivy Container Vulnerability Scan (\($name) @ `\($sha)`)\n\n" +
+            (if $blocking > 0 then "> **Gate Failed:** \($blocking) fixable HIGH/CRITICAL vulnerability(ies) found.\n\n" else "> **Gate Passed:** 0 fixable HIGH/CRITICAL vulnerabilities found.\n\n" end) +
             "| Severity | Count |\n" +
             "| :--- | ---: |\n" +
             "| Critical | \($crit) |\n" +
@@ -435,6 +437,44 @@ jobs:
               "\n\n</details>\n"
             end
           ' trivy-results.json >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Enforce Trivy vulnerability gate (fixable HIGH/CRITICAL)
+        env:
+          TARGET_NAME: ${{ matrix.target.name }}
+        run: |
+          if [ ! -f trivy-results.json ]; then
+            echo "::error::Trivy report file trivy-results.json was not generated for ${TARGET_NAME}; refusing to pass security gate."
+            exit 1
+          fi
+
+          BLOCKING_COUNT=$(jq '
+            [(.Results // [])[] | (.Vulnerabilities // [])[] |
+              select((.Severity == "CRITICAL" or .Severity == "HIGH") and ((.FixedVersion // "") != ""))
+            ] | length
+          ' trivy-results.json)
+
+          UNFIXED_COUNT=$(jq '
+            [(.Results // [])[] | (.Vulnerabilities // [])[] |
+              select((.Severity == "CRITICAL" or .Severity == "HIGH") and ((.FixedVersion // "") == ""))
+            ] | length
+          ' trivy-results.json)
+
+          if [ "$BLOCKING_COUNT" -gt 0 ]; then
+            echo "::error::Trivy gate failed for ${TARGET_NAME}: found ${BLOCKING_COUNT} fixable HIGH/CRITICAL vulnerability(ies)."
+            jq -r '
+              def rank: if . == "CRITICAL" then 0 else 1 end;
+              [(.Results // [])[] | .Target as $target | (.Vulnerabilities // [])[] |
+                select((.Severity == "CRITICAL" or .Severity == "HIGH") and ((.FixedVersion // "") != "")) |
+                . + {Target: $target}
+              ]
+              | sort_by((.Severity | rank), .PkgName, .VulnerabilityID)
+              | .[]
+              | "[\(.Severity)] \(.VulnerabilityID) in \(.PkgName) (\(.InstalledVersion) -> fix: \(.FixedVersion)) [\(.Target)]"
+            ' trivy-results.json
+            exit 1
+          fi
+
+          echo "Trivy gate passed for ${TARGET_NAME}: 0 fixable HIGH/CRITICAL vulnerabilities (${UNFIXED_COUNT} unfixed HIGH/CRITICAL ignored)."
 
       - name: Read Playwright version from frontend/package.json
         if: steps.changes.outputs.run_playwright == 'true'
