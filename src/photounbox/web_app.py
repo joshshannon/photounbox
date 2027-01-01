@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import sqlite3
 import tempfile
 import threading
 from typing import Any, Iterable, Optional
@@ -28,7 +29,12 @@ from starlette.background import BackgroundTask
 
 from . import __version__
 from .auth_session import SESSION_COOKIE_NAME, SessionManager, SessionUser, sanitize_next_path
-from .backup_db import BACKUP_PREFIX, create_hot_sqlite_copy, list_db_backups
+from .backup_db import (
+    BACKUP_PREFIX,
+    BackupIntegrityError,
+    create_hot_sqlite_copy,
+    list_db_backups,
+)
 from .config import AppConfig, scope_allows_drive_delete
 from .coordinator import SyncAlreadyRunningError, SyncCoordinator
 from .dedupe_db import DedupeDB, MediaRecord
@@ -844,7 +850,7 @@ def create_web_app(
             raise HTTPException(status_code=404, detail="Database file does not exist yet")
         try:
             result = coordinator.run_db_backup()
-        except OSError as exc:
+        except (OSError, BackupIntegrityError, sqlite3.Error) as exc:
             raise HTTPException(status_code=500, detail=f"Backup failed: {exc}") from exc
         backups = [b.to_dict() for b in list_db_backups(config.backup_dir)]
         return {

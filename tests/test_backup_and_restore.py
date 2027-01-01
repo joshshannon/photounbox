@@ -366,3 +366,126 @@ def test_disaster_recovery_option_b_restores_missing_and_preserves_decisions(
     assert second_summary.total_errors == 0
     assert second_summary.accounts["alice"].restored_missing == 0
     assert second_summary.accounts["alice"].new_imported == 0
+
+
+def test_backup_integrity_check_catches_corruption_and_triggers_alert(
+    app_config: AppConfig, tmp_path: Path, monkeypatch
+) -> None:
+    """create_hot_sqlite_copy fails cleanly on integrity failure and coordinator fires notify_backup_failed."""
+    from photounbox import backup_db as backup_mod
+    from photounbox.backup_db import BackupIntegrityError, verify_sqlite_integrity
+
+    app_config.data_dir.mkdir(parents=True, exist_ok=True)
+    with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key):
+        pass
+
+    # Non-SQLite file and schema-less SQLite DB both fail verification
+    bad_file = tmp_path / "garbage.db"
+    bad_file.write_bytes(b"not a sqlite database")
+    with pytest.raises(BackupIntegrityError, match="not a valid SQLite 3 database"):
+        verify_sqlite_integrity(bad_file)
+
+    empty_sqlite = tmp_path / "other.db"
+    conn = sqlite3.connect(str(empty_sqlite))
+    conn.execute("CREATE TABLE unrelated (id INTEGER PRIMARY KEY);")
+    conn.commit()
+    conn.close()
+    verify_sqlite_integrity(empty_sqlite, require_photounbox_schema=False)
+    with pytest.raises(BackupIntegrityError, match="missing required PhotoUnbox table"):
+        verify_sqlite_integrity(empty_sqlite, require_photounbox_schema=True)
+
+    # Simulate failed PRAGMA integrity_check during backup creation -> cleans temp file & notifies
+    monkeypatch.setattr(
+        backup_mod,
+        "verify_sqlite_integrity",
+        lambda _path, **_kw: (_ for _ in ()).throw(BackupIntegrityError("database disk image is malformed")),
+    )
+    alerts: list[str] = []
+    coordinator = SyncCoordinator(app_config)
+    monkeypatch.setattr(
+        coordinator.notifier,
+        "notify_backup_failed",
+        lambda *, error_message, backup_dir: alerts.append(f"{backup_dir}:{error_message}"),
+    )
+
+    with pytest.raises(BackupIntegrityError, match="malformed"):
+        coordinator.run_db_backup(notify_on_failure=True)
+
+    assert alerts and "malformed" in alerts[0]
+    assert list_db_backups(app_config.backup_dir) == []
+    assert not list(app_config.backup_dir.glob(".photounbox-backup-*.tmp"))
+
+
+def test_restore_db_cli_verifies_cleans_sidecars_and_saves_safety_copy(
+    app_config: AppConfig, tmp_path: Path, monkeypatch
+) -> None:
+    """photounbox restore-db supports --dry-run, --latest, bare filename, safety backup, and WAL/SHM cleanup."""
+    import os
+    from photounbox.cli import main as cli_main
+
+    app_config.data_dir.mkdir(parents=True, exist_ok=True)
+    with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as db:
+        db.upsert_account(
+            name="alice",
+            email="alice@example.com",
+            drive_folder="Takeout",
+            refresh_token="ref_original",
+        )
+
+    backup_res = create_db_backup(app_config.db_path, app_config.backup_dir, retention_count=7)
+
+    # Mutate live DB after backup (add a second account) and create stale WAL/SHM sidecars
+    with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as db:
+        db.upsert_account(
+            name="bob",
+            email="bob@example.com",
+            drive_folder="Takeout",
+            refresh_token="ref_new",
+        )
+    wal_path = Path(f"{app_config.db_path}-wal")
+    shm_path = Path(f"{app_config.db_path}-shm")
+    wal_path.write_bytes(b"stale-wal-bytes")
+    shm_path.write_bytes(b"stale-shm-bytes")
+
+    monkeypatch.setenv("TOKEN_ENCRYPTION_KEY", app_config.token_encryption_key)
+    monkeypatch.setenv("DATA_DIR", str(app_config.data_dir))
+    monkeypatch.setenv("BACKUP_DIR", str(app_config.backup_dir))
+    monkeypatch.setenv("STAGING_DIR", str(app_config.staging_dir))
+    monkeypatch.setenv("PHOTOS_DIR", str(app_config.photos_dir))
+    monkeypatch.setenv("DUPES_REVIEW_DIR", str(app_config.dupes_review_dir))
+
+    # 1. Dry-run verifies without modifying DB or deleting sidecars
+    rc_dry = cli_main(["restore-db", "--latest", "--dry-run"])
+    assert rc_dry == 0
+    assert wal_path.exists() and shm_path.exists()
+    with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as db:
+        assert sorted(a.name for a in db.list_accounts()) == ["alice", "bob"]
+
+    # Re-create sidecars (closing WAL connection above may have checkpointed/removed them)
+    wal_path.write_bytes(b"stale-wal-bytes")
+    shm_path.write_bytes(b"stale-shm-bytes")
+
+    # 2. Corrupt backup is rejected with exit code 1 and leaves live DB untouched
+    corrupt_path = tmp_path / "corrupt.db"
+    corrupt_path.write_bytes(b"not sqlite")
+    assert cli_main(["restore-db", str(corrupt_path)]) == 1
+    assert wal_path.exists()
+
+    # 3. Missing args / conflicting args return exit code 2
+    assert cli_main(["restore-db"]) == 2
+    assert cli_main(["restore-db", backup_res.backup.filename, "--latest"]) == 2
+
+    # 4. Live restore using bare backup filename cleans WAL/SHM, saves safety backup, and restores alice-only state
+    rc_live = cli_main(["restore-db", backup_res.backup.filename])
+    assert rc_live == 0
+    assert not wal_path.exists()
+    assert not shm_path.exists()
+    assert (os.stat(app_config.db_path).st_mode & 0o777) == 0o600
+
+    safety_files = list(app_config.backup_dir.glob("pre-restore-sync-*.db"))
+    assert len(safety_files) == 1
+    with DedupeDB(safety_files[0], token_encryption_key=app_config.token_encryption_key) as safety_db:
+        assert sorted(a.name for a in safety_db.list_accounts()) == ["alice", "bob"]
+
+    with DedupeDB(app_config.db_path, token_encryption_key=app_config.token_encryption_key) as restored_db:
+        assert sorted(a.name for a in restored_db.list_accounts()) == ["alice"]

@@ -69,8 +69,30 @@ docker exec -it photounbox photounbox reconcile-edits
 
 ## `backup-db`
 
-Create an online hot backup of `/data/sync.db` into `BACKUP_DIR`, prune old snapshots according to `BACKUP_RETENTION_COUNT`, and print JSON metadata.
+Create an integrity-verified online hot backup of `/data/sync.db` into `BACKUP_DIR`, prune old snapshots according to `BACKUP_RETENTION_COUNT`, and print JSON metadata.
 
 ```bash
 docker exec -it photounbox photounbox backup-db
 ```
+
+## `restore-db`
+
+Verify a SQLite backup snapshot (`PRAGMA integrity_check` + PhotoUnbox schema check), save a pre-restore safety copy of the existing database, remove stale `-wal`/`-shm` sidecars, and atomically restore it over `/data/sync.db`. Always stop the running container first.
+
+```bash
+# Preview restoring the newest backup in /backups
+docker compose run --rm photounbox restore-db --latest --dry-run
+
+# Restore the newest backup in /backups
+docker compose run --rm photounbox restore-db --latest
+
+# Restore a specific backup by filename (inside BACKUP_DIR) or full path
+docker compose run --rm photounbox restore-db photounbox-sync-20260701-020000.db
+```
+
+| Flag | Description |
+|---|---|
+| `backup` | Optional positional path to a `.db` snapshot or bare filename inside `BACKUP_DIR`. |
+| `--latest` | Automatically select the newest `photounbox-sync-*.db` snapshot in `BACKUP_DIR`. |
+| `--dry-run` | Verify integrity and schema and print the planned restore JSON without modifying `/data/sync.db`. |
+| `--no-safety-backup` | Skip saving a `pre-restore-sync-*.db` safety copy of the existing `/data/sync.db` before replacing it. |

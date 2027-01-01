@@ -76,7 +76,7 @@ Full guides and reference documentation are hosted at **[joshshannon.github.io/p
 - **[Authentication & Security](https://joshshannon.github.io/photounbox/features/authentication)** — AES-256-GCM refresh token encryption and optional built-in Google OIDC login.
 - **[Backups & Notifications](https://joshshannon.github.io/photounbox/features/backups-and-alerts)** — Nightly hot SQLite backups, restore steps, and Ntfy alerts.
 - **[Configuration & Volumes Reference](https://joshshannon.github.io/photounbox/reference/configuration)** — Complete environment variable and volume tables.
-- **[CLI Reference](https://joshshannon.github.io/photounbox/reference/cli)** — `run`, `scan-dupes`, `reconcile-edits`, and `backup-db`.
+- **[CLI Reference](https://joshshannon.github.io/photounbox/reference/cli)** — `run`, `scan-dupes`, `reconcile-edits`, `backup-db`, and `restore-db`.
 - **[Local Development & Testing](https://joshshannon.github.io/photounbox/development/local-dev)** — Docker dev environment, Playwright E2E, pytest, and local docs preview.
 
 ---

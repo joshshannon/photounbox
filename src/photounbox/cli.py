@@ -13,6 +13,7 @@ from typing import Optional
 import uvicorn
 
 from . import __version__
+from .backup_db import BackupIntegrityError, resolve_backup_source, restore_db_backup
 from .config import ConfigError, load_app_config
 from .coordinator import SyncAlreadyRunningError, SyncCoordinator
 from .logging_utils import configure_logging
@@ -143,6 +144,35 @@ def build_parser() -> argparse.ArgumentParser:
         help="Create an online hot backup of /data/sync.db into BACKUP_DIR and apply retention.",
     )
 
+    restore_parser = subparsers.add_parser(
+        "restore-db",
+        help="Verify and restore a SQLite backup over /data/sync.db (run while daemon is stopped).",
+    )
+    restore_parser.add_argument(
+        "backup",
+        nargs="?",
+        default=None,
+        help="Path to a .db backup file or bare filename inside BACKUP_DIR.",
+    )
+    restore_parser.add_argument(
+        "--latest",
+        action="store_true",
+        default=False,
+        help="Restore the newest photounbox-sync-*.db snapshot in BACKUP_DIR.",
+    )
+    restore_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="Verify backup integrity and schema without modifying /data/sync.db.",
+    )
+    restore_parser.add_argument(
+        "--no-safety-backup",
+        action="store_true",
+        default=False,
+        help="Skip saving a pre-restore safety copy of the existing /data/sync.db.",
+    )
+
     _add_common_flags(parser)
     return parser
 
@@ -198,6 +228,30 @@ def main(argv: Optional[list[str]] = None) -> int:
                 indent=2,
             )
         )
+        return 0
+
+    if command == "restore-db":
+        try:
+            source_path = resolve_backup_source(
+                args.backup,
+                config.backup_dir,
+                use_latest=bool(args.latest),
+            )
+            restore_res = restore_db_backup(
+                source_path,
+                config.db_path,
+                backup_dir=config.backup_dir,
+                create_safety_backup=not bool(args.no_safety_backup),
+                dry_run=bool(args.dry_run),
+            )
+        except (ValueError, FileNotFoundError) as exc:
+            print(f"Restore error: {exc}", file=sys.stderr)
+            return 2
+        except (BackupIntegrityError, OSError) as exc:
+            logger.error("Database restore failed: %s", exc)
+            print(f"Database restore failed: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(restore_res.to_dict(), indent=2))
         return 0
 
     if command == "reconcile-edits":
