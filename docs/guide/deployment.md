@@ -119,6 +119,8 @@ Instead of passing secrets as plain environment variables, you can mount secret 
 - `GOOGLE_CLIENT_SECRET_FILE`
 - `AUTH_SESSION_SECRET_FILE`
 - `NTFY_TOKEN_FILE`
+- `WEBHOOK_URL_FILE`
+- `WEBHOOK_TOKEN_FILE`
 
 Set either `<NAME>` or `<NAME>_FILE`, not both.
 

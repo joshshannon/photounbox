@@ -34,4 +34,4 @@ Every sync run moves media through four deterministic stages:
 ### 4. Organize, Back Up & Notify
 - Renames files cleanly (`RENAME_PATTERN`), keeping Live Photo / Motion Photo pairs together, and atomically moves them into `/photos/YYYY/MM/`.
 - Saves nightly hot SQLite backups to `/backups` (`BACKUP_CRON`) so accounts, sync state, and purge decisions are preserved and `/photos` can always be rebuilt from Takeout archives.
-- Optionally sends [Ntfy notifications](/features/backups-and-alerts) for sync status, OAuth re-auth issues, stale Takeout schedules, and backup failures.
+- Optionally sends [Ntfy and generic JSON webhook notifications](/features/notifications) for sync status, OAuth re-auth issues, stale Takeout schedules, and backup failures.

@@ -1,7 +1,9 @@
-"""Lightweight stdlib-only Ntfy push notification client for PhotoUnbox."""
+"""Lightweight stdlib-only Ntfy and generic JSON webhook notification client for PhotoUnbox."""
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import json
 import logging
 from typing import Any, Optional
 from urllib.error import HTTPError, URLError
@@ -94,24 +96,49 @@ def should_notify_sync_finished(
     return False
 
 
+def _redact_url_host_only(url: str) -> str:
+    """Return `scheme://host[:port]` only, hiding secret webhook paths/tokens in logs and responses."""
+    if not url:
+        return ""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "<webhook>"
+    host = parts.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = f"{host}:{parts.port}" if parts.port is not None else host
+    if not parts.scheme or not netloc:
+        return "<webhook>"
+    return f"{parts.scheme}://{netloc}"
+
+
+def _normalize_bearer_token(raw: str) -> str:
+    cleaned = (raw or "").strip()
+    if cleaned.lower() == "bearer":
+        return ""
+    if cleaned.lower().startswith("bearer "):
+        return cleaned[7:].strip()
+    return cleaned
+
+
 class NtfyNotifier:
-    """Sends push notifications to a configured Ntfy topic URL (e.g. http://ntfy/photounbox)."""
+    """Sends push notifications to a configured Ntfy topic URL and/or generic JSON webhook."""
 
     def __init__(
         self,
         ntfy_url: str = "",
         *,
         ntfy_token: str = "",
+        webhook_url: str = "",
+        webhook_token: str = "",
         base_url: str = "",
         timeout_seconds: float = 10.0,
     ) -> None:
         self.ntfy_url = (ntfy_url or "").strip().rstrip("/")
-        raw_token = (ntfy_token or "").strip()
-        if raw_token.lower() == "bearer":
-            raw_token = ""
-        elif raw_token.lower().startswith("bearer "):
-            raw_token = raw_token[7:].strip()
-        self.ntfy_token = raw_token
+        self.ntfy_token = _normalize_bearer_token(ntfy_token)
+        self.webhook_url = (webhook_url or "").strip()
+        self.webhook_token = _normalize_bearer_token(webhook_token)
         self.base_url = (base_url or "").strip().rstrip("/")
         self.timeout_seconds = timeout_seconds
 
@@ -120,12 +147,22 @@ class NtfyNotifier:
         return cls(
             ntfy_url=config.ntfy_url,
             ntfy_token=config.ntfy_token,
+            webhook_url=config.webhook_url,
+            webhook_token=config.webhook_token,
             base_url=config.base_url,
         )
 
     @property
     def enabled(self) -> bool:
+        return bool(self.ntfy_url or self.webhook_url)
+
+    @property
+    def ntfy_enabled(self) -> bool:
         return bool(self.ntfy_url)
+
+    @property
+    def webhook_enabled(self) -> bool:
+        return bool(self.webhook_url)
 
     def _app_url(self, path: str) -> Optional[str]:
         if not self.base_url:
@@ -133,27 +170,16 @@ class NtfyNotifier:
         clean_path = path if path.startswith("/") else f"/{path}"
         return f"{self.base_url}{clean_path}"
 
-    def send(
+    def _send_ntfy(
         self,
         *,
         title: str,
         message: str,
-        priority: str = "default",
-        tags: Optional[list[str]] = None,
-        click_path: Optional[str] = None,
-        actions: Optional[list[tuple[str, str]]] = None,
-        raise_on_error: bool = False,
-    ) -> bool:
-        """POST a notification to the configured Ntfy URL.
-
-        Never raises unless `raise_on_error=True`, so Ntfy outages cannot disrupt
-        sync runs, backups, or startup.
-        """
-        if not self.enabled:
-            if raise_on_error:
-                raise NotificationError("NTFY_URL is not configured.")
-            return False
-
+        priority: str,
+        tags: Optional[list[str]],
+        click_url: Optional[str],
+        resolved_actions: list[tuple[str, str]],
+    ) -> None:
         headers: dict[str, str] = {
             "Content-Type": "text/plain; charset=utf-8",
             "Title": _ascii_header(title),
@@ -163,23 +189,14 @@ class NtfyNotifier:
             headers["Authorization"] = f"Bearer {_ascii_header(self.ntfy_token)}"
         if tags:
             headers["Tags"] = _ascii_header(",".join(tags))
-        if click_path:
-            click_url = self._app_url(click_path)
-            if click_url:
-                headers["Click"] = _ascii_header(click_url)
-        if actions:
-            formatted_actions: list[str] = []
-            for label, path in actions:
-                url = (
-                    path
-                    if path.startswith(("http://", "https://"))
-                    else self._app_url(path)
-                )
-                if url:
-                    safe_label = _ascii_header(label).replace(",", "").replace(";", "")
-                    formatted_actions.append(f"view, {safe_label}, {_ascii_header(url)}")
-            if formatted_actions:
-                headers["Actions"] = "; ".join(formatted_actions)
+        if click_url:
+            headers["Click"] = _ascii_header(click_url)
+        if resolved_actions:
+            formatted_actions = [
+                f"view, {_ascii_header(label).replace(',', '').replace(';', '')}, {_ascii_header(url)}"
+                for label, url in resolved_actions
+            ]
+            headers["Actions"] = "; ".join(formatted_actions)
 
         req = Request(
             self.ntfy_url,
@@ -192,30 +209,151 @@ class NtfyNotifier:
                 status_code = getattr(resp, "status", 200)
                 if status_code >= 400:
                     raise NotificationError(f"Ntfy returned HTTP {status_code}")
-            return True
         except HTTPError as exc:
             detail = ""
             try:
                 detail = exc.read().decode("utf-8", errors="replace").strip()
             except Exception:
                 pass
-            err_msg = f"Ntfy HTTP {exc.code}: {detail or exc.reason}"
-            if raise_on_error:
-                raise NotificationError(err_msg) from exc
-            logger.warning("Failed to send Ntfy notification (%s): %s", title, err_msg)
-            return False
+            raise NotificationError(f"Ntfy HTTP {exc.code}: {detail or exc.reason}") from exc
         except (URLError, OSError, TimeoutError) as exc:
-            err_msg = f"Could not reach Ntfy at {_redact_url_credentials(self.ntfy_url)}: {exc}"
-            if raise_on_error:
-                raise NotificationError(err_msg) from exc
-            logger.warning("Failed to send Ntfy notification (%s): %s", title, err_msg)
-            return False
+            raise NotificationError(
+                f"Could not reach Ntfy at {_redact_url_credentials(self.ntfy_url)}: {exc}"
+            ) from exc
+        except NotificationError:
+            raise
         except Exception as exc:
-            err_msg = f"Unexpected error sending Ntfy notification: {exc}"
+            raise NotificationError(f"Unexpected error sending Ntfy notification: {exc}") from exc
+
+    def _send_webhook(
+        self,
+        *,
+        event: str,
+        title: str,
+        message: str,
+        priority: str,
+        tags: Optional[list[str]],
+        click_url: Optional[str],
+        resolved_actions: list[tuple[str, str]],
+    ) -> None:
+        payload: dict[str, Any] = {
+            "app": "photounbox",
+            "event": event,
+            "title": title,
+            "message": message,
+            # Discord (`content`) and Slack/Mattermost (`text`) compatible top-level fields
+            "content": f"**{title}**\n{message}" if message else f"**{title}**",
+            "text": f"{title}\n{message}" if message else title,
+            "priority": priority,
+            "tags": list(tags) if tags else [],
+            "url": click_url,
+            "actions": [{"label": label, "url": url} for label, url in resolved_actions],
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+        headers: dict[str, str] = {
+            "Content-Type": "application/json; charset=utf-8",
+            "User-Agent": "PhotoUnbox",
+        }
+        if self.webhook_token:
+            headers["Authorization"] = f"Bearer {_ascii_header(self.webhook_token)}"
+
+        req = Request(
+            self.webhook_url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        safe_target = _redact_url_host_only(self.webhook_url)
+        try:
+            with urlopen(req, timeout=self.timeout_seconds) as resp:
+                status_code = getattr(resp, "status", 200)
+                if status_code >= 400:
+                    raise NotificationError(f"Webhook returned HTTP {status_code}")
+        except HTTPError as exc:
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8", errors="replace").strip()
+            except Exception:
+                pass
+            raise NotificationError(
+                f"Webhook ({safe_target}) HTTP {exc.code}: {detail or exc.reason}"
+            ) from exc
+        except (URLError, OSError, TimeoutError) as exc:
+            raise NotificationError(f"Could not reach webhook at {safe_target}: {exc}") from exc
+        except NotificationError:
+            raise
+        except Exception as exc:
+            raise NotificationError(f"Unexpected error sending webhook notification: {exc}") from exc
+
+    def send(
+        self,
+        *,
+        title: str,
+        message: str,
+        priority: str = "default",
+        tags: Optional[list[str]] = None,
+        click_path: Optional[str] = None,
+        actions: Optional[list[tuple[str, str]]] = None,
+        event: str = "notification",
+        raise_on_error: bool = False,
+    ) -> bool:
+        """POST a notification to all configured channels (Ntfy and/or generic JSON webhook).
+
+        Never raises unless `raise_on_error=True`, so notification outages cannot disrupt
+        sync runs, backups, or startup.
+        """
+        if not self.enabled:
             if raise_on_error:
-                raise NotificationError(err_msg) from exc
-            logger.warning("Failed to send Ntfy notification (%s): %s", title, err_msg)
+                raise NotificationError("Neither NTFY_URL nor WEBHOOK_URL is configured.")
             return False
+
+        click_url = self._app_url(click_path) if click_path else None
+        resolved_actions: list[tuple[str, str]] = []
+        if actions:
+            for label, path in actions:
+                url = path if path.startswith(("http://", "https://")) else self._app_url(path)
+                if url:
+                    resolved_actions.append((label, url))
+
+        errors: list[str] = []
+        succeeded = 0
+
+        if self.ntfy_url:
+            try:
+                self._send_ntfy(
+                    title=title,
+                    message=message,
+                    priority=priority,
+                    tags=tags,
+                    click_url=click_url,
+                    resolved_actions=resolved_actions,
+                )
+                succeeded += 1
+            except NotificationError as exc:
+                errors.append(str(exc))
+                if not raise_on_error:
+                    logger.warning("Failed to send Ntfy notification (%s): %s", title, exc)
+
+        if self.webhook_url:
+            try:
+                self._send_webhook(
+                    event=event,
+                    title=title,
+                    message=message,
+                    priority=priority,
+                    tags=tags,
+                    click_url=click_url,
+                    resolved_actions=resolved_actions,
+                )
+                succeeded += 1
+            except NotificationError as exc:
+                errors.append(str(exc))
+                if not raise_on_error:
+                    logger.warning("Failed to send webhook notification (%s): %s", title, exc)
+
+        if errors and raise_on_error:
+            raise NotificationError("; ".join(errors))
+        return succeeded > 0
 
     def notify_sync_started(
         self,
@@ -245,6 +383,7 @@ class NtfyNotifier:
         lines.append(" | ".join(meta_parts))
 
         return self.send(
+            event="sync.started",
             title=title,
             message="\n".join(lines),
             priority="low",
@@ -369,6 +508,7 @@ class NtfyNotifier:
             actions.append((f"Review Dupes ({quarantined})", "/dupes"))
 
         return self.send(
+            event="sync.finished",
             title=title,
             message="\n".join(lines),
             priority=priority,
@@ -387,6 +527,7 @@ class NtfyNotifier:
         if not self.enabled:
             return False
         return self.send(
+            event="account.needs_reauth",
             title=f"PhotoUnbox: Re-auth Required ({account_name})",
             message=(
                 f"Google Drive account '{account_name}' needs to be reconnected before future "
@@ -425,6 +566,7 @@ class NtfyNotifier:
                 "Verify that a scheduled Google Photos Takeout export is active for this account."
             )
         return self.send(
+            event="account.stale_export",
             title=f"PhotoUnbox: Takeout Renewal Needed ({account_name})",
             message=detail,
             priority="default",
@@ -446,6 +588,7 @@ class NtfyNotifier:
         if not self.enabled:
             return False
         return self.send(
+            event="backup.failed",
             title="PhotoUnbox: Database Backup Failed",
             message=(
                 f"Failed to create scheduled SQLite backup in {backup_dir}.\n"
@@ -463,6 +606,7 @@ class NtfyNotifier:
             return False
         run_word = "run was" if count == 1 else "runs were"
         return self.send(
+            event="sync.interrupted",
             title="PhotoUnbox: Interrupted Sync Detected",
             message=(
                 f"PhotoUnbox restarted while {count} sync {run_word} still in progress. "
@@ -477,8 +621,9 @@ class NtfyNotifier:
     def send_test(self) -> None:
         """Send a synchronous test notification, raising NotificationError on failure."""
         self.send(
+            event="test",
             title="PhotoUnbox: Test Notification",
-            message="Ntfy notifications are configured and working for PhotoUnbox.",
+            message="Notifications are configured and working for PhotoUnbox.",
             priority="default",
             tags=["bell"],
             click_path="/config",

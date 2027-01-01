@@ -587,3 +587,139 @@ def test_per_account_stale_export_alerts_reset_and_web_api(
     assert alerted_after_alice_renewed == ["bob"]
     assert len(sent) == 1
     assert sent[0]["title"] == "PhotoUnbox: Takeout Renewal Needed (bob)"
+
+
+def test_generic_webhook_config_payload_auth_masking_and_dual_delivery(
+    app_config: AppConfig, tmp_path: Path, monkeypatch
+) -> None:
+    """WEBHOOK_URL + WEBHOOK_TOKEN support JSON alert payloads, *_FILE loading, secret masking,
+    host-only error redaction, independent dual delivery with Ntfy, and /api/notifications/test."""
+    import json
+    from unittest.mock import patch
+    from urllib.error import URLError
+
+    from fastapi.testclient import TestClient
+
+    from photounbox.notifier import NotificationError
+    from photounbox.web_app import create_web_app
+
+    # 1. Config parsing, *_FILE support, and embedded user:pass@ rejection
+    url_file = tmp_path / "webhook_url.txt"
+    url_file.write_text("https://hooks.example.com/api/webhooks/12345/secret-token-xyz\n", encoding="utf-8")
+    tok_file = tmp_path / "webhook_token.txt"
+    tok_file.write_text("Bearer wh_secret_987\n", encoding="utf-8")
+
+    cfg = load_app_config(
+        _env(
+            WEBHOOK_URL_FILE=str(url_file),
+            WEBHOOK_TOKEN_FILE=str(tok_file),
+        )
+    )
+    assert cfg.webhook_url == "https://hooks.example.com/api/webhooks/12345/secret-token-xyz"
+    assert cfg.webhook_token == "wh_secret_987"
+    assert cfg.webhook_enabled is True
+    assert cfg.notifications_enabled is True
+    assert cfg.ntfy_enabled is False
+
+    # Embedded user:pass@ and invalid schemes are rejected without leaking credentials
+    with pytest.raises(ConfigError, match="WEBHOOK_URL"):
+        load_app_config(_env(WEBHOOK_URL="https://user:supersecret@hooks.example.com/hook"))
+    with pytest.raises(ConfigError, match="WEBHOOK_URL"):
+        load_app_config(_env(WEBHOOK_URL="ftp://hooks.example.com/hook"))
+
+    # 2. Both WEBHOOK_URL and WEBHOOK_TOKEN are masked in public /api/config
+    app_config.ntfy_url = ""
+    app_config.webhook_url = "https://hooks.example.com/api/webhooks/12345/secret-token-xyz"
+    app_config.webhook_token = "wh_secret_987"
+    app_config.base_url = "https://photounbox.example.com"
+
+    coordinator = SyncCoordinator(app_config)
+    app = create_web_app(app_config, coordinator)
+    client = TestClient(app)
+
+    cfg_body = client.get("/api/config").json()
+    assert cfg_body["ntfy_enabled"] is False
+    assert cfg_body["webhook_enabled"] is True
+    assert cfg_body["notifications_enabled"] is True
+    assert "secret-token-xyz" not in json.dumps(cfg_body)
+    assert "wh_secret_987" not in json.dumps(cfg_body)
+    notif_section = {s["id"]: s for s in cfg_body["sections"]}["notifications"]
+    by_env = {i["env"]: i for i in notif_section["items"]}
+    assert by_env["WEBHOOK_URL"]["value"] == "Configured"
+    assert by_env["WEBHOOK_URL"]["value_type"] == "secret"
+    assert by_env["WEBHOOK_TOKEN"]["value"] == "Configured"
+
+    # 3. POST /api/notifications/test sends structured JSON payload + Bearer auth to WEBHOOK_URL
+    captured: list[dict[str, Any]] = []
+
+    class _FakeResp:
+        status = 204
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def _fake_urlopen(req, timeout=10.0):
+        captured.append(
+            {
+                "url": req.full_url,
+                "method": req.get_method(),
+                "headers": {k.lower(): v for k, v in req.header_items()},
+                "body": req.data.decode("utf-8"),
+            }
+        )
+        return _FakeResp()
+
+    with patch("photounbox.notifier.urlopen", side_effect=_fake_urlopen):
+        test_resp = client.post("/api/notifications/test")
+    assert test_resp.status_code == 200
+    assert "secret-token-xyz" not in test_resp.text
+    assert "https://hooks.example.com" in test_resp.json()["message"]
+
+    assert len(captured) == 1
+    req_info = captured[0]
+    assert req_info["url"] == app_config.webhook_url
+    assert req_info["method"] == "POST"
+    assert req_info["headers"]["content-type"] == "application/json; charset=utf-8"
+    assert req_info["headers"]["authorization"] == "Bearer wh_secret_987"
+    payload = json.loads(req_info["body"])
+    assert payload["app"] == "photounbox"
+    assert payload["event"] == "test"
+    assert payload["title"] == "PhotoUnbox: Test Notification"
+    assert payload["content"].startswith("**PhotoUnbox: Test Notification**")
+    assert payload["text"].startswith("PhotoUnbox: Test Notification")
+    assert payload["url"] == "https://photounbox.example.com/config"
+    assert payload["actions"] == [
+        {"label": "Open Config", "url": "https://photounbox.example.com/config"}
+    ]
+    assert payload["timestamp"]
+
+    # 4. Dual delivery (Ntfy + Webhook): failure in Ntfy does not block webhook delivery,
+    #    and webhook connection errors redact secret path tokens to host-only
+    captured.clear()
+    dual = NtfyNotifier(
+        ntfy_url="http://ntfy.local/photounbox",
+        webhook_url="https://hooks.example.com/api/webhooks/12345/secret-token-xyz",
+        base_url="https://photounbox.example.com",
+    )
+
+    def _fail_ntfy_pass_webhook(req, timeout=10.0):
+        if "ntfy.local" in req.full_url:
+            raise URLError("ntfy down")
+        captured.append({"url": req.full_url, "body": json.loads(req.data.decode("utf-8"))})
+        return _FakeResp()
+
+    with patch("photounbox.notifier.urlopen", side_effect=_fail_ntfy_pass_webhook):
+        ok = dual.notify_backup_failed(error_message="disk full", backup_dir="/backups")
+    assert ok is True
+    assert len(captured) == 1
+    assert captured[0]["body"]["event"] == "backup.failed"
+    assert "disk full" in captured[0]["body"]["message"]
+
+    with patch("photounbox.notifier.urlopen", side_effect=URLError("connection refused")):
+        with pytest.raises(NotificationError) as exc_info:
+            dual.send_test()
+    assert "secret-token-xyz" not in str(exc_info.value)
+    assert "https://hooks.example.com" in str(exc_info.value)

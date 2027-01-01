@@ -62,7 +62,7 @@ from .google_oauth import (
     OAuthFlowError,
 )
 from .logging_utils import get_recent_logs, prune_old_run_logs, read_run_log, run_log_path
-from .notifier import NotificationError
+from .notifier import NotificationError, _redact_url_host_only
 from .organizer import (
     atomic_move_file,
     cleanup_empty_dirs,
@@ -921,23 +921,30 @@ def create_web_app(
             "version": __version__,
             "oauth_redirect_uri": config.oauth_redirect_uri,
             "ntfy_enabled": config.ntfy_enabled,
+            "webhook_enabled": config.webhook_enabled,
+            "notifications_enabled": config.notifications_enabled,
             "sections": config.to_public_config_sections(),
         }
 
     @app.post("/api/notifications/test")
     def api_test_notification() -> dict[str, Any]:
-        if not config.ntfy_enabled:
+        if not config.notifications_enabled:
             raise HTTPException(
                 status_code=400,
-                detail="NTFY_URL is not configured in the container environment.",
+                detail="Neither NTFY_URL nor WEBHOOK_URL is configured in the container environment.",
             )
         try:
             coordinator.notifier.send_test()
         except NotificationError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+        targets: list[str] = []
+        if config.ntfy_enabled:
+            targets.append(config.ntfy_url)
+        if config.webhook_enabled:
+            targets.append(f"webhook ({_redact_url_host_only(config.webhook_url)})")
         return {
             "ok": True,
-            "message": f"Test notification sent to {config.ntfy_url}",
+            "message": f"Test notification sent to {' and '.join(targets)}",
         }
 
     # ------------------------------------------------------------------

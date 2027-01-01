@@ -109,20 +109,43 @@ def _parse_ntfy_url(value: Optional[str]) -> str:
     return cleaned
 
 
-def _parse_ntfy_token(value: Optional[str]) -> str:
+def _parse_bearer_token(value: Optional[str], *, env_name: str) -> str:
     if value is None or value.strip() == "":
         return ""
     cleaned = value.strip()
     if "\r" in cleaned or "\n" in cleaned or "\x00" in cleaned:
         raise ConfigError(
-            "Invalid NTFY_TOKEN: must be a single-line token without control characters."
+            f"Invalid {env_name}: must be a single-line token without control characters."
         )
     if cleaned.lower() == "bearer":
-        raise ConfigError("Invalid NTFY_TOKEN: token value cannot be empty.")
+        raise ConfigError(f"Invalid {env_name}: token value cannot be empty.")
     if cleaned.lower().startswith("bearer "):
         cleaned = cleaned[7:].strip()
     if not cleaned:
-        raise ConfigError("Invalid NTFY_TOKEN: token value cannot be empty.")
+        raise ConfigError(f"Invalid {env_name}: token value cannot be empty.")
+    return cleaned
+
+
+def _parse_ntfy_token(value: Optional[str]) -> str:
+    return _parse_bearer_token(value, env_name="NTFY_TOKEN")
+
+
+def _parse_webhook_url(value: Optional[str]) -> str:
+    if value is None or value.strip() == "":
+        return ""
+    cleaned = value.strip()
+    if "\r" in cleaned or "\n" in cleaned or "\x00" in cleaned:
+        raise ConfigError("Invalid WEBHOOK_URL: must not contain control characters.")
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ConfigError(
+            "Invalid WEBHOOK_URL: must start with http:// or https:// and include a valid host."
+        )
+    if parsed.username is not None or parsed.password is not None:
+        raise ConfigError(
+            "Invalid WEBHOOK_URL: do not embed credentials (user:pass@) in WEBHOOK_URL; "
+            "set WEBHOOK_TOKEN instead."
+        )
     return cleaned
 
 
@@ -192,9 +215,11 @@ class AppConfig:
     auth_session_secret: str = ""
     auth_session_ttl_hours: int = 168
 
-    # Notifications (Ntfy) & stale Takeout renewal alerts
+    # Notifications (Ntfy & generic JSON webhook) & stale Takeout renewal alerts
     ntfy_url: str = ""
     ntfy_token: str = ""
+    webhook_url: str = ""
+    webhook_token: str = ""
     stale_export_alert_days: int = 40
 
     # Schedule & pipeline behavior
@@ -248,6 +273,14 @@ class AppConfig:
     @property
     def ntfy_enabled(self) -> bool:
         return bool(self.ntfy_url)
+
+    @property
+    def webhook_enabled(self) -> bool:
+        return bool(self.webhook_url)
+
+    @property
+    def notifications_enabled(self) -> bool:
+        return bool(self.ntfy_url or self.webhook_url)
 
     def is_email_allowed(self, email: Optional[str]) -> bool:
         if not email:
@@ -672,6 +705,20 @@ class AppConfig:
                         "Not set",
                         "Optional Bearer access token (tk_...) for authenticated Ntfy servers (never exposed via API)",
                     ),
+                    _secret_item(
+                        "WEBHOOK_URL",
+                        "Generic Webhook URL",
+                        bool(self.webhook_url),
+                        "Not set",
+                        "Optional HTTP(S) webhook endpoint receiving JSON alert payloads (Discord, Slack, Gotify, Apprise, Home Assistant; masked in UI)",
+                    ),
+                    _secret_item(
+                        "WEBHOOK_TOKEN",
+                        "Webhook Bearer Token",
+                        bool(self.webhook_token),
+                        "Not set",
+                        "Optional Authorization: Bearer token sent with WEBHOOK_URL requests (never exposed via API)",
+                    ),
                     _val_item(
                         "STALE_EXPORT_ALERT_DAYS",
                         "Stale Takeout Alert Threshold",
@@ -680,7 +727,7 @@ class AppConfig:
                         else "Disabled (0)",
                         f"{defaults.stale_export_alert_days} days",
                         self.stale_export_alert_days != defaults.stale_export_alert_days,
-                        "Flag an enabled account and send an Ntfy renewal reminder after this many days without a new Takeout export (0 disables)",
+                        "Flag an enabled account and send a renewal reminder after this many days without a new Takeout export (0 disables)",
                     ),
                 ],
             },
@@ -726,6 +773,11 @@ def load_app_config(env: Optional[Mapping[str, str]] = None) -> AppConfig:
     )
     auth_session_secret = _read_secret_env(source, "AUTH_SESSION_SECRET")
     ntfy_token = _parse_ntfy_token(_read_secret_env(source, "NTFY_TOKEN"))
+    webhook_url = _parse_webhook_url(_read_secret_env(source, "WEBHOOK_URL"))
+    webhook_token = _parse_bearer_token(
+        _read_secret_env(source, "WEBHOOK_TOKEN"),
+        env_name="WEBHOOK_TOKEN",
+    )
     auth_allowed_emails = _parse_email_list(source.get("AUTH_ALLOWED_EMAILS"))
     if auth_allowed_emails and not (google_client_id and google_client_secret):
         raise ConfigError(
@@ -750,6 +802,8 @@ def load_app_config(env: Optional[Mapping[str, str]] = None) -> AppConfig:
         auth_session_ttl_hours=_parse_int(source.get("AUTH_SESSION_TTL_HOURS"), 168, minimum=1),
         ntfy_url=_parse_ntfy_url(source.get("NTFY_URL")),
         ntfy_token=ntfy_token,
+        webhook_url=webhook_url,
+        webhook_token=webhook_token,
         stale_export_alert_days=_parse_int(
             source.get("STALE_EXPORT_ALERT_DAYS"), 40, minimum=0
         ),

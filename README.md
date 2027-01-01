@@ -74,7 +74,8 @@ Full guides and reference documentation are hosted at **[joshshannon.github.io/p
 - **[Deduplication & Dupes Review](https://joshshannon.github.io/photounbox/features/deduplication)** — SHA-256, edit/Portrait reconciliation, pHash quarantine, lightbox shortcuts, and `scan-dupes`.
 - **[Metadata & Organization](https://joshshannon.github.io/photounbox/features/metadata)** — EXIF/XMP/QuickTime, Favorites, People tags, and Live Photos.
 - **[Authentication & Security](https://joshshannon.github.io/photounbox/features/authentication)** — AES-256-GCM refresh token encryption and optional built-in Google OIDC login.
-- **[Backups & Notifications](https://joshshannon.github.io/photounbox/features/backups-and-alerts)** — Nightly hot SQLite backups, restore steps, and Ntfy alerts.
+- **[Backups & Self-Healing](https://joshshannon.github.io/photounbox/features/backups)** — Integrity-verified nightly SQLite backups, `restore-db`, and disaster recovery.
+- **[Notifications & Webhooks](https://joshshannon.github.io/photounbox/features/notifications)** — Ntfy push alerts, generic JSON webhooks (`WEBHOOK_URL`), and stale Takeout renewal reminders.
 - **[Configuration & Volumes Reference](https://joshshannon.github.io/photounbox/reference/configuration)** — Complete environment variable and volume tables.
 - **[CLI Reference](https://joshshannon.github.io/photounbox/reference/cli)** — `run`, `scan-dupes`, `reconcile-edits`, `backup-db`, `restore-db`, and `rotate-key`.
 - **[Local Development & Testing](https://joshshannon.github.io/photounbox/development/local-dev)** — Docker dev environment, Playwright E2E, pytest, and local docs preview.

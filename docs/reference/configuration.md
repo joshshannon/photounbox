@@ -52,8 +52,10 @@ Secret variables (`TOKEN_ENCRYPTION_KEY`, `GOOGLE_CLIENT_SECRET`, `AUTH_SESSION_
 | Variable | Default | Description |
 |---|---|---|
 | `NTFY_URL` | *(empty)* | Optional combined Ntfy server URL and topic (e.g. `http://ntfy/photounbox`) for sync, OAuth re-auth, renewal, backup failure, and restart alerts. Embedded credentials (`user:pass@`) and query strings are rejected. |
-| `NTFY_TOKEN` | *(empty)* | Optional Ntfy Bearer access token (`tk_...`) sent via `Authorization: Bearer` for authenticated Ntfy servers (masked in **System Config** and never exposed via API). |
-| `STALE_EXPORT_ALERT_DAYS` | `40` | Flag enabled accounts with a **Takeout Stale** badge in the UI and send a per-account Ntfy renewal reminder after N days without a processed Takeout export (`0` disables). |
+| `NTFY_TOKEN` | *(empty)* | Optional Ntfy Bearer access token (`tk_...`) sent via `Authorization: Bearer` for authenticated Ntfy servers (masked in **System Config** and never exposed via API; supports `NTFY_TOKEN_FILE`). |
+| `WEBHOOK_URL` | *(empty)* | Optional generic HTTP(S) webhook URL receiving structured JSON alert payloads (Discord, Slack, Gotify, Apprise, Home Assistant, etc.; masked in **System Config**; supports `WEBHOOK_URL_FILE`). |
+| `WEBHOOK_TOKEN` | *(empty)* | Optional Bearer token sent via `Authorization: Bearer` on `WEBHOOK_URL` requests (masked in **System Config**; supports `WEBHOOK_TOKEN_FILE`). |
+| `STALE_EXPORT_ALERT_DAYS` | `40` | Flag enabled accounts with a **Takeout Stale** badge in the UI and send a per-account renewal reminder after N days without a processed Takeout export (`0` disables). |
 
 ## Runtime, Paths & Logging
 

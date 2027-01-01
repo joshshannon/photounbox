@@ -263,7 +263,7 @@
                   color="primary"
                   size="x-small"
                   prepend-icon="mdi-bell-ring-outline"
-                  :disabled="!configData?.ntfy_enabled"
+                  :disabled="!(configData?.notifications_enabled || configData?.ntfy_enabled)"
                   :loading="sendingTestNotification"
                   data-testid="ntfy-test-btn"
                   @click="sendTestNotification"

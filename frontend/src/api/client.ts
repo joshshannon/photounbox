@@ -157,6 +157,8 @@ export interface PublicConfigResponse {
   version: string
   oauth_redirect_uri: string
   ntfy_enabled?: boolean
+  webhook_enabled?: boolean
+  notifications_enabled?: boolean
   sections: ConfigSection[]
 }
 
